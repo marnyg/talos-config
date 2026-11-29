@@ -71,6 +71,32 @@ def read(path: Path) -> tuple[dict[str, dict[str, np.ndarray]], list[str]]:
     return mods, skipped
 
 
+def best_rank(A: np.ndarray, B: np.ndarray, r: int) -> tuple[np.ndarray, np.ndarray, float]:
+    """B @ A ([out,K] @ [K,in]) -> its best rank-r factors (A' [r,in], B' [out,r]) and the energy share kept."""
+    # Only K x K work besides four skinny GEMMs: with Gb = B^T B = Vb Db Vb^T
+    # and Sb = Vb Db^1/2 Vb^T (likewise Sa from A A^T), B = Qb Sb and
+    # A = Sa Qa^T with orthonormal Qb = B Sb^+, Qa^T = Sa^+ A, so B A has the
+    # singular values of the core Sb Sa. Pseudo-inverses keep it exact for
+    # rank-deficient stacks (the same LoRA twice).
+    def sqrt_pinv(g):
+        w, v = np.linalg.eigh(g)
+        w = np.clip(w, 0.0, None)
+        keep = w > w.max(initial=0.0) * 1e-12
+        root = np.sqrt(w)
+        inv = np.where(keep, 1.0 / np.where(keep, root, 1.0), 0.0)
+        return (v * root) @ v.T, (v * inv) @ v.T
+
+    B32, A32 = B.astype(np.float32), A.astype(np.float32)
+    sb, sb_pinv = sqrt_pinv((B32.T @ B32).astype(np.float64))
+    sa, sa_pinv = sqrt_pinv((A32 @ A32.T).astype(np.float64))
+    u, s, vt = np.linalg.svd(sb @ sa)
+    root = np.sqrt(s[:r])
+    B2 = B32 @ (sb_pinv @ u[:, :r] * root).astype(np.float32)               # [out, r]
+    A2 = (root[:, None] * vt[:r] @ sa_pinv).astype(np.float32) @ A32         # [r, in]
+    share = float((s[:r] ** 2).sum() / max((s ** 2).sum(), 1e-30))
+    return A2, B2, share
+
+
 class Packer:
     """Packs LoRAs into the two flat inputs `install_lora`'s layout describes."""
 
@@ -79,23 +105,31 @@ class Packer:
         self._files: dict[Path, tuple[dict, list[str]]] = {}
 
     def load(self, path: Path):
+        """Cached per (path, mtime): a file replaced on disk is read again."""
         path = Path(path)
-        if path not in self._files:
-            self._files[path] = read(path)
-        return self._files[path]
+        key = (path, path.stat().st_mtime_ns)
+        if key not in self._files:
+            self._files = {k: v for k, v in self._files.items() if k[0] != path}
+            self._files[key] = read(path)
+        return self._files[key]
 
     def pack(self, loras: list[tuple[Path, float]]) -> tuple[np.ndarray, np.ndarray, list[str]]:
-        """[(file, strength)] -> (A, B) as bf16 bits (uint16), plus warnings."""
+        """[(file, strength)] -> (A, B) as bf16 bits (uint16), plus warnings.
+
+        Any number of LoRAs. Per target the combined delta sum_i s_i B_i A_i
+        has rank K = sum of the ranks touching it; within the budget R the
+        factors are stacked as they are (exact). Above it, the delta is
+        replaced by its best rank-R approximation (Eckart-Young), computed
+        without forming the out x in matrix: QR of B and of A^T, then the
+        SVD of the small K x K core. The warning reports the share of the
+        delta's energy (squared Frobenius norm) that was kept.
+        """
         a = np.zeros(self.sizes[0], dtype=np.float32)
         b = np.zeros(self.sizes[1], dtype=np.float32)
-        warnings, row = [], 0
+        warnings: list[str] = []
+        factors: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}  # path -> [(A [r,in], sB [out,r])]
         for path, strength in loras:
             mods, skipped = self.load(path)
-            ranks = {m["A"].shape[0] for m in mods.values() if "A" in m}
-            r = max(ranks, default=0)
-            if row + r > self.rank:
-                raise ValueError(f"{Path(path).name}: rank {r} does not fit; {self.rank - row} of the "
-                                 f"rank budget {self.rank} left")
             unknown = sorted(p for p in mods if p not in self.layout)
             if unknown:
                 warnings.append(f"{Path(path).name}: {len(unknown)} unknown modules, e.g. {unknown[:3]}")
@@ -104,15 +138,31 @@ class Packer:
             for p, m in mods.items():
                 if p not in self.layout or "A" not in m or "B" not in m:
                     continue
-                a_off, b_off, n_in, n_out = self.layout[p]
+                _, _, n_in, n_out = self.layout[p]
                 lr = m["A"].shape[0]
                 scale = strength * (float(m["alpha"].reshape(-1)[0]) / lr if "alpha" in m else 1.0)
-                av = a[a_off:a_off + n_in * self.rank].reshape(n_in, self.rank)
-                bv = b[b_off:b_off + self.rank * n_out].reshape(self.rank, n_out)
-                av[:, row:row + lr] = m["A"].reshape(lr, n_in).T
-                bv[row:row + lr, :] = m["B"].reshape(n_out, lr).T * scale
-            row += r
+                factors.setdefault(p, []).append((m["A"].reshape(lr, n_in), m["B"].reshape(n_out, lr) * scale))
+
+        kept = []
+        for p, fs in factors.items():
+            a_off, b_off, n_in, n_out = self.layout[p]
+            A = np.concatenate([f[0] for f in fs], axis=0)  # [K, in]
+            B = np.concatenate([f[1] for f in fs], axis=1)  # [out, K]
+            if A.shape[0] > self.rank:
+                A, B, share = best_rank(A, B, self.rank)
+                kept.append(share)
+            k = A.shape[0]
+            a[a_off:a_off + n_in * self.rank].reshape(n_in, self.rank)[:, :k] = A.T
+            b[b_off:b_off + self.rank * n_out].reshape(self.rank, n_out)[:k, :] = B.T
+        if kept:
+            warnings.append(f"combined rank above the budget {self.rank} on {len(kept)} layers: "
+                            f"best rank-{self.rank} approximation keeps {100 * min(kept):.1f}% (worst layer) / "
+                            f"{100 * float(np.mean(kept)):.1f}% (mean) of the delta's energy")
         return float32_to_bfloat16_as_uint16(a), float32_to_bfloat16_as_uint16(b), warnings
+
+    def rank_of(self, path: Path) -> int:
+        mods, _ = self.load(path)
+        return max((m["A"].shape[0] for m in mods.values() if "A" in m), default=0)
 
     @staticmethod
     def to_device(bits: np.ndarray, dev):

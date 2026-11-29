@@ -78,10 +78,13 @@ Pieces, each checked against ComfyUI v0.45.5 on the same prompt and noise:
 ```
 
 Not merged into the weights: `krea2.install_lora` wraps every projection a
-Krea 2 LoRA can touch (232 of them) in `y = W x + B (A x)`, with all A/B
+Krea 2 LoRA can touch (264 of them) in `y = W x + B (A x)`, with all A/B
 packed into two flat BF16 graph inputs (`lora.py`) under a fixed rank
 budget (`--lora-rank`, default 64). Switching LoRAs or strengths is an
-upload, not a recompile; LoRAs stack in disjoint rank rows. Reads
+upload, not a recompile. Any number of LoRAs: within the budget they
+stack exactly; above it each layer gets the best rank-R approximation of
+the summed delta (`lora.best_rank`, from K x K Gram matrices: 9 ms for the
+largest layer). Three rank-32 style LoRAs keep >= 99.8% of the energy. Reads
 diffusers/ai-toolkit, ComfyUI and kohya (`lora_down`/`lora_up`/`alpha`)
 names; `diff_b` bias deltas are skipped with a warning.
 
