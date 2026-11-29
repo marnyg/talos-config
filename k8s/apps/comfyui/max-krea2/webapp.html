@@ -88,11 +88,12 @@ function card(m,top){
 }
 
 // ---- LoRA rows
-let available=[];
+let kinds={};  // name -> adapter kind ('LoRA' is the only one that can be applied)
 function fill(sel){const v=sel.value||sel.dataset.want||'';sel.innerHTML='<option value="">none</option>';
-  const names=available.includes(v)||!v?available:[...available,v];
-  names.forEach(n=>{const o=document.createElement('option');o.value=n;
-    o.textContent=short(n)+(available.includes(n)?'':' (gone)');sel.append(o)});sel.value=v}
+  const names=Object.keys(kinds);if(v&&!(v in kinds))names.push(v);
+  names.forEach(n=>{const o=document.createElement('option');o.value=n;const k=kinds[n];
+    o.textContent=short(n)+(!k?' (gone)':k!=='LoRA'?` (${k}, not supported)`:'');
+    if(k&&k!=='LoRA')o.disabled=true;sel.append(o)});sel.value=v}
 function addRow(name='',strength=1){
   const r=document.createElement('div');r.className='lrow';
   r.innerHTML='<label>LoRA<select class="lora"></select></label>'+
@@ -105,9 +106,10 @@ function addRow(name='',strength=1){
   sl.min=Math.min(-2,strength);sl.max=Math.max(3,strength);sl.value=strength;show();
   sl.oninput=show;sl.ondblclick=()=>{sl.value=1;show()};
   r.querySelector('button').onclick=()=>r.remove();$('loras').append(r);}
-async function refresh(){available=await (await fetch('/loras')).json();
+async function refresh(){kinds=await (await fetch('/loras')).json();
   document.querySelectorAll('.lora').forEach(fill);
-  $('status').textContent=`${available.length} LoRAs on disk`;}
+  const n=Object.values(kinds),bad=n.filter(k=>k!=='LoRA').length;
+  $('status').textContent=`${n.length-bad} LoRAs on disk`+(bad?`, ${bad} other adapter(s) not supported`:'');}
 function loras(){return [...document.querySelectorAll('.lrow')].map(r=>[r.querySelector('select').value,
   +r.querySelector('input').value]).filter(([n,s])=>n&&s)}
 

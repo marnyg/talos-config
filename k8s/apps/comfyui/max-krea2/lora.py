@@ -10,6 +10,7 @@ reported and skipped.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -52,13 +53,37 @@ def module_path(name: str) -> str:
 def _numpy(wd) -> np.ndarray:
     buf = wd.to_buffer()
     if wd.dtype == DType.bfloat16:
-        u16 = buf.view(DType.uint16).to_numpy()
+        shape = tuple(int(d) for d in wd.shape)
+        # an explicit shape: Buffer.view() without one fails on 0-d tensors
+        # (kohya/LyCORIS store `alpha` as a bf16 scalar)
+        u16 = buf.view(DType.uint16, shape or (1,)).to_numpy().reshape(shape)
         return (u16.astype(np.uint32) << 16).view(np.float32)
     return buf.to_numpy().astype(np.float32)
 
 
+_KINDS = (("lokr_w1", "LoKr"), ("lokr_w2", "LoKr"), ("hada_w1_a", "LoHa"), ("lora_A.weight", "LoRA"),
+          ("lora_down.weight", "LoRA"), (".diff", "full weight diff"))
+
+
+def adapter_kind(path: Path) -> str:
+    """'LoRA', 'LoKr', 'LoHa', 'full weight diff' or 'unknown', from the
+    safetensors header alone (no tensor data is read)."""
+    with open(path, "rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
+    found = {kind for k in keys for suffix, kind in _KINDS if k.endswith(suffix)}
+    for kind in ("LoKr", "LoHa", "full weight diff", "LoRA"):  # anything non-low-rank wins
+        if kind in found:
+            return kind
+    return "unknown"
+
+
 def read(path: Path) -> tuple[dict[str, dict[str, np.ndarray]], list[str]]:
     """LoRA file -> {module path: {A, B[, alpha]}} and the skipped keys."""
+    kind = adapter_kind(path)
+    if kind != "LoRA":
+        raise ValueError(f"{Path(path).name} is a {kind} adapter, not a low-rank LoRA: its delta is not "
+                         "low-rank, so the rank-limited side path cannot apply it")
     mods: dict[str, dict] = {}
     skipped = []
     for key, w in load_weights([Path(path)]).items():

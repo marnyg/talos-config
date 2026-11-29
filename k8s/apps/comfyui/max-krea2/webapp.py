@@ -25,6 +25,7 @@ import numpy as np
 from max.driver import Accelerator
 from PIL import Image
 
+import lora
 import pipeline
 import text_encoder
 
@@ -54,12 +55,26 @@ cond_cache: dict[str, np.ndarray] = {}
 lora_state = {"key": None, "inputs": None, "notes": []}
 
 
-def list_loras() -> list[str]:
-    """Re-read on every call, so new files on disk show up. Skipped: the
-    turbo LoRA (turns the *raw* model turbo; the base here already is) and
-    style_reference (drives the reference-image path, not ported)."""
-    return sorted(p.stem for p in (M / "loras").glob("krea2_*.safetensors")
-                  if "turbo_lora" not in p.stem and "style_reference" not in p.stem)
+_kinds: dict[tuple, str] = {}
+
+
+def list_loras() -> dict[str, str]:
+    """{name: adapter kind}, re-read on every call so new files on disk show
+    up (kinds come from the safetensors header, cached per mtime). Skipped:
+    the turbo LoRA (turns the *raw* model turbo; the base here already is)
+    and style_reference (drives the reference-image path, not ported)."""
+    out = {}
+    for p in sorted((M / "loras").glob("krea2_*.safetensors")):
+        if "turbo_lora" in p.stem or "style_reference" in p.stem:
+            continue
+        key = (p, p.stat().st_mtime_ns)
+        if key not in _kinds:
+            try:
+                _kinds[key] = lora.adapter_kind(p)
+            except Exception:
+                _kinds[key] = "unreadable"
+        out[p.stem] = _kinds[key]
+    return out
 
 
 def lora_file(name: str) -> Path:
@@ -243,10 +258,13 @@ def parse(req: dict) -> dict:
     if w * h > MAX_PIXELS:
         raise ValueError(f"{w}x{h} is {w * h / 1e6:.2f} MP; the GPU fits up to "
                          f"{MAX_PIXELS / 1e6:.2f} MP (1536x1536) beside the desktop")
-    have = set(list_loras())
+    have = list_loras()
     missing = [n for n, _ in req.get("loras", []) if n not in have]
     if missing:
         raise ValueError(f"LoRA not on disk (any more): {missing}; press \u21bb")
+    other = [f"{n} ({have[n]})" for n, _ in req.get("loras", []) if have[n] != "LoRA"]
+    if other:
+        raise ValueError(f"not a low-rank LoRA, cannot be applied: {', '.join(other)}")
     return dict(prompt=prompt, seed=int(req.get("seed", -1)), steps=max(1, min(50, int(req.get("steps", 8)))),
                 width=w, height=h,
                 loras=tuple((str(n), round(float(s), 3)) for n, s in req.get("loras", []) if float(s)))
