@@ -1,7 +1,8 @@
 # Krea 2 on MAX/Mojo — spike
 
-Spike `talos-config-j1kd`; optimization pass `5zih`. This is a partial Krea 2
-DiT port, not a complete text-to-image pipeline. `krea2.py` follows ComfyUI
+Spike `talos-config-j1kd`; optimization pass `5zih`; end-to-end pipeline
+`02g7`. `generate.py` turns a prompt into a PNG entirely on MAX (see
+[Text to image](#text-to-image)). `krea2.py`, the DiT, follows ComfyUI
 v0.45.5 and supports its `fp8_scaled` and mixed `nvfp4` Krea checkpoints.
 `--quant fp8_scaled` is pure MAX Python graph API; every other mode calls
 custom Mojo kernels in `kernels/`.
@@ -17,6 +18,56 @@ custom Mojo kernels in `kernels/`.
 
 ComfyUI's own DiT forward for the NVFP4 checkpoint at that shape takes
 0.92 s on the same card (RTX 5070 Ti, desktop running).
+
+## Text to image
+
+```sh
+./run.sh generate.py --prompt "a red fox in fresh snow at dawn" --seed 1 --out /tmp/fox.png
+```
+
+The bench.py `krea2_turbo` graph, 1024², 8 steps: NVFP4 DiT, Qwen3-VL-4B
+`fp8_scaled` text encoder, Qwen-Image VAE, all from `~/disks/1TB-2024/ai/models`.
+
+| Stage | MAX | ComfyUI (`ref_pipeline.py`) |
+|---|---:|---:|
+| text encode (warm / first call) | 0.04 / 0.34 s | 1.8 s incl. load |
+| sampling, 8 steps | 6.9 s (0.84 s/step) | 8.3 s |
+| VAE decode | 0.22 s | 0.4 s |
+| process wall, cold | 29 s | |
+
+The wall time is loading: text encoder 6.4 s, DiT 9.7 s, VAE 3.3 s with
+MAX's compile cache warm (the first-ever compile takes minutes). The
+encoder (4.25 GiB, FP8 kept in memory) and the DiT do not fit the desktop's
+GPU together, so the prompt is encoded and the encoder freed (`del` returns
+all of it) before the DiT loads. A resident server would have to reload
+the encoder per prompt or move it off the GPU.
+
+Pieces, each checked against ComfyUI v0.45.5 on the same prompt and noise:
+
+- `text_encoder.py`: MAX's encoder-only Qwen3 (`qwen3_modulev3`), cut to
+  the 35 layers the 12 taps need, projections swapped for
+  `RuntimeDequantFP8Linear`. Text-only Qwen3-VL MRoPE is plain RoPE
+  (theta 5e6). Tokens identical; conditioning cosine **0.99994**. MAX's
+  `RotaryEmbedding` keeps its table on the CPU and `Module.to()` skips it,
+  so `DeviceRope` moves it. No `(text:1.2)` weight syntax.
+- `pipeline.py`: the `simple` scheduler over `ModelSamplingFlux` (shift
+  1.15; sigmas within 6e-8 of ComfyUI's) and Euler on the velocity;
+  Wan 2.1 latent mean/std; MAX's own Qwen-Image VAE decoder with
+  ComfyUI's key names mapped (PSNR **52 dB** on ComfyUI's latent).
+- End to end against ComfyUI: final latent cosine **0.995**, image PSNR
+  27.8 dB; the rest is the DiT's documented NVFP4 global-scale difference.
+  The image is visibly the same picture.
+
+```sh
+~/disks/1TB-2024/ai/venv/bin/python ref_pipeline.py --out /tmp/krea2-e2e.npz
+./run.sh test_text_encoder.py --ref /tmp/krea2-e2e.npz
+./run.sh generate.py --ref /tmp/krea2-e2e.npz --vae-only --out /tmp/vae.png
+./run.sh generate.py --ref /tmp/krea2-e2e.npz --out /tmp/max.png  # prompt + noise from the ref
+```
+
+The MAX venv needs cuDNN for the VAE's convolutions (`nvidia-cudnn-cu13`,
+pinned; `run.sh` puts it on the library path). Seeds use NumPy's RNG, so a
+seed does not reproduce ComfyUI's image; `--ref` reuses its noise instead.
 
 ## Reproduce
 
@@ -167,7 +218,7 @@ Current limitations:
   `tc` needs M/N divisible by 64 and K divisible by 32.
 - The fused kernels are straightforward synchronous tile copies and BF16 MMA,
   not pipelined. The `runtime` paths avoid them rather than fix them.
-- No automatic offload or complete sampler/text-encoder/VAE pipeline.
+- No automatic offload; only the euler/simple, cfg 1 text-to-image path.
 - The FP8 full-model paths need the desktop's GPU footprint under ~1 GiB
   (see below); NVFP4 does not.
 
@@ -293,4 +344,4 @@ against ComfyUI's normal dynamic-scale reference. Against ComfyUI's matching
 0.993576 / 0.1267 and 0.997914 / 0.0826). This is numerical
 validation, not bit equality; the remaining difference includes the documented
 global-scale restriction and accumulation/rounding differences across 28
-blocks. The port is still DiT-only: no sampler, text encoder or VAE.
+blocks. For the whole pipeline around it, see [Text to image](#text-to-image).

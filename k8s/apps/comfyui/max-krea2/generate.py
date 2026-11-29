@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Krea 2 text-to-image on MAX: sampler + DiT + VAE decode.
 
-Text encoding is not ported yet (talos-config-02g7.2): the conditioning
-comes from a ComfyUI dump (`ref_pipeline.py`, which can also stop after
-the text encoder with --cond-only).
+    ./run.sh generate.py --prompt "a red fox in fresh snow" --seed 1 --out /tmp/fox.png
+
+The text encoder (4.25 GiB) and the DiT do not fit the desktop's GPU
+together, so the prompt is encoded first and the encoder freed before the
+DiT loads. --cond takes the conditioning from a ComfyUI dump instead.
 
     # reference (ComfyUI venv), then the MAX image and its parity:
     ~/disks/1TB-2024/ai/venv/bin/python ref_pipeline.py --out /tmp/krea2-e2e.npz
+    ./run.sh generate.py --ref /tmp/krea2-e2e.npz --out /tmp/krea2-max.png
     ./run.sh generate.py --cond /tmp/krea2-e2e.npz --ref /tmp/krea2-e2e.npz --out /tmp/krea2-max.png
     # VAE alone, on ComfyUI's final latent:
     ./run.sh generate.py --ref /tmp/krea2-e2e.npz --vae-only --out /tmp/krea2-max-vae.png
 """
 import argparse
+import gc
 import os
 import time
 from pathlib import Path
@@ -24,7 +28,9 @@ import pipeline
 
 MODELS = Path(os.path.expanduser("~/disks/1TB-2024/ai/models"))
 ap = argparse.ArgumentParser()
-ap.add_argument("--cond", help=".npz with `cond` [1, seq, 30720] (ref_pipeline.py)")
+ap.add_argument("--prompt", help="default: the --ref prompt")
+ap.add_argument("--cond", help=".npz with `cond` [1, seq, 30720] (ref_pipeline.py) instead of --prompt")
+ap.add_argument("--clip", default=str(MODELS / "text_encoders/qwen3vl_4b_fp8_scaled.safetensors"))
 ap.add_argument("--ref", help="ref_pipeline.py dump: reuse its noise and compare every stage")
 ap.add_argument("--quant", default="nvfp4", choices=("nvfp4", "nvfp4_fused", "fp8_rt", "fp8_mojo_tc"))
 ap.add_argument("--ckpt", help="DiT checkpoint (default: the krea2_turbo file matching --quant)")
@@ -71,7 +77,23 @@ if a.vae_only:
     print("wrote", a.out)
     raise SystemExit(0)
 
-cond = np.load(a.cond)["cond"].astype(np.float32)
+t_start = time.monotonic()
+if a.cond:
+    cond = np.load(a.cond)["cond"].astype(np.float32)
+else:
+    import text_encoder
+
+    prompt = a.prompt or (str(ref["prompt"]) if ref is not None else None)
+    if not prompt:
+        raise SystemExit("need --prompt, --cond or --ref")
+    te = text_encoder.Krea2TextEncoder(Path(a.clip), dev)
+    t0 = time.monotonic()
+    cond = te.encode(prompt)
+    print(f"text encode {time.monotonic() - t0:.2f}s, {cond.shape[1]} tokens")
+    del te
+    gc.collect()  # frees its 4.25 GiB before the DiT loads
+    if ref is not None and cond.shape == ref["cond"].shape:
+        print(f"cond cos vs ComfyUI {cosine(cond, ref['cond']):.6f}")
 lh, lw = a.height // 8, a.width // 8
 if ref is not None:
     noise = ref["noise"]
@@ -112,4 +134,4 @@ if ref is not None:
     print(f"final latent cos {cosine(pipeline.latent_out(latent), ref['samples']):.6f}")
 image_report(img_f, img)
 Image.fromarray(img).save(a.out)
-print("wrote", a.out)
+print(f"wrote {a.out} ({time.monotonic() - t_start:.1f}s wall incl. loading)")
