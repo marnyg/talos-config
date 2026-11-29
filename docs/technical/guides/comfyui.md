@@ -110,20 +110,24 @@ Reading it:
 
 `k8s/apps/comfyui/max-krea2/` contains a separate Krea 2 DiT port
 (`j1kd`) using MAX 26.7's Python graph API and custom Mojo kernels. It is
-not a ComfyUI replacement or an end-to-end image pipeline. After an
-optimization pass, one real Krea projection takes 36–38 ms in fused
-tensor-core Mojo against 9.2–9.6 ms in ComfyUI/PyTorch, with about half
-the allocation of bound-weight dequant+cuBLAS.
+not a ComfyUI replacement or an end-to-end image pipeline. One real Krea
+projection takes 9.2–9.6 ms in ComfyUI/PyTorch; MAX's fused tensor-core Mojo
+kernels need 5–6x that, so since the 2026-11-29 optimization pass (`5zih`)
+the full model dequantizes each weight on every forward with a small Mojo
+kernel and hands the GEMM to cuBLAS (10.3 ms, 192 MiB transient).
 
-The full 28-block DiT runs at 1024² in both formats. FP8 takes 6.41 s per
-step and needs the desktop's GPU footprint under ~1 GiB: MAX's pool equals
-free VRAM at startup, its 12.24 GiB of weights are fully resident, and MAX
-has no weight offload. **Mixed NVFP4 takes 3.21 s per step and fits with the
-desktop active**, retaining 5.0 GiB of pool after setup. It combines MAX's
-native W4A4 matmuls with a packed custom W4A16 kernel; full-model cosine is
-0.993576 against ComfyUI's dynamic-scale NVFP4 reference and 0.997914 against
-its unit-scale variant. ComfyUI remains faster (0.90 s/it NVFP4, 0.64 s/it
-int8_convrot) and is the tool to use. Setup, tests, scale caveats and all
+The full 28-block DiT runs at 1024² in both formats. **Mixed NVFP4 takes
+0.82 s per step with the desktop active** (3.21 s before the pass), retaining
+5.25 GiB of pool after setup; ComfyUI's DiT forward for the same checkpoint
+and shape takes 0.92 s. It combines MAX's native W4A4 matmuls with the
+per-forward W4A16 path; full-model cosine is 0.993824 against ComfyUI's
+dynamic-scale NVFP4 reference and 0.997868 against its unit-scale variant.
+FP8 takes 6.41 s per step with the fused kernel and needs the desktop's GPU
+footprint under ~1 GiB: MAX's pool equals free VRAM at startup, its
+12.24 GiB of weights are fully resident, and MAX has no weight offload. The
+per-forward FP8 path is 4.4x faster at 512² (0.44 s vs 1.96 s) but has not
+been run at 1024². ComfyUI's `int8_convrot` (0.64 s/it) is still the fastest
+Krea option and ComfyUI the tool to use. Setup, tests, scale caveats and all
 measurements are in `max-krea2/README.md`. Nothing deployed uses MAX.
 
 ### H3 Image MAX/Mojo and three-GPU comparison
@@ -134,15 +138,28 @@ results; the full 50-block MAX model runs only on the 5070 Ti because its
 11.69 GiB of packed weights cannot reside on an 8 GB card. ComfyUI's offload
 still runs the full model on w1/w2.
 
+The table is the 2026-11-28 three-GPU run. The 2026-11-29 optimization pass
+(`5zih`) re-measured the desktop only:
+
+| Case, RTX 5070 Ti | MAX before | MAX now | Comfy |
+|---|---:|---:|---:|
+| One real W4A8 projection | 0.27 ms | 0.165 ms | 0.183 ms |
+| Two-block DiT, 320 tokens | 15 ms | 6.6 ms | 7.52 ms |
+| Full 50-block DiT, 320 tokens | 321 ms | 104 ms | 102.5 ms |
+| Full 50-block DiT, 1280 tokens (1024²) | OOM | 295 ms | 248.7 ms |
+| Full 50-block DiT, 4352 tokens (2048²) | OOM | 1209 ms | 868 ms |
+
 | Case | 5070 Ti MAX / Comfy | 3070 (w2) MAX / Comfy | 3070 Mobile (w1) MAX / Comfy |
 |---|---:|---:|---:|
 | One real W4A8 projection | 0.27 / 0.183 ms | 0.575 / 0.940 ms | 1.294 / 1.400 ms |
 | Two-block DiT, 320 tokens | 15 / 7.52 ms | 35 / 18.77 ms | 65 / 30.81 ms |
 | Full 50-block DiT, 320 tokens | 321 / 102.5 ms | does not fit / runs with offload | does not fit / runs with offload |
 
-The full MAX model's 2048²-equivalent graph requests an 18.76 GB allocation
-and OOMs even on the 5070 Ti. Raw numbers, memory metrics and reproduction
-notes are in `max-h3/benchmarks/three-gpu.json` and `max-h3/README.md`.
+The 18.76 GB allocation that used to OOM the 2048²-equivalent graph was the
+AdaLN modulation expanded per token for all 50 blocks at once; two small
+Mojo kernels now index each block's table instead. Raw numbers, memory
+metrics and reproduction notes are in `max-h3/benchmarks/` and
+`max-h3/README.md`.
 The full-pipeline 2048² comparison remains the table above, not these
 DiT-only shapes.
 

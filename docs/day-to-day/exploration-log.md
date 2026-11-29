@@ -295,6 +295,25 @@ enabled by `JSON_SECRET_KEY`) does the rest; no login form ever.
   bit-exact in the projection benchmark, but ruled out for the full model
   because MAX materializes every bound BF16 weight at setup and OOMs.
 
+- 2026-11-29 (`5zih`) — Landed on per-forward dequant + cuBLAS for every
+  weight-only projection, reversing the entry above: the OOM came from MAX
+  folding weight-only subgraphs into setup, and one never-read runtime input
+  on the dequant op stops the folding. 28 blocks at 1024²: 3.21 s -> 0.82 s,
+  ComfyUI's DiT forward 0.92 s. Do not resume the fused BF16 kernels for
+  speed; they are 5-6x a cuBLAS GEMM and only save the 192 MiB transient.
+- 2026-11-29 — Tried the graph's `x @ w.T` on a weight computed in the
+  forward. Ruled out: MAX copies the whole weight to transpose it (1.3 ms
+  per 100M values). `krea2_matmul_bt` calls MAX's matmul with the transpose
+  in the GEMM; bit-identical at 4352 tokens, not at 320.
+- 2026-11-29 — Tried sharing one activation quantization between Q/K/V and
+  between the MLP's gate/up for the native W4A4 layers. Ruled out: identical
+  output, no time change (0.859 vs 0.864 s); MAX already does it or it is
+  free.
+- 2026-11-29 — Hand-written BF16 arithmetic in a Mojo kernel is not the
+  graph's unless the fused multiply-add is spelled out (`a.fma(b, c)`): MAX
+  compiles `a*b - c*d` to one rounded product and one FMA, and left to
+  contraction the compiler fused the other product in half the outputs.
+
 ## MiniMax H3 Image on MAX/Mojo (2026-11-28, `vnb4`)
 
 - Landed on direct signed-INT8 PTX for W4A8. MAX 26.7's `TensorCore` rejects
@@ -327,3 +346,39 @@ enabled by `JSON_SECRET_KEY`) does the rest; no login form ever.
   The full model still cannot fit their 8 GB cards because MAX has no offload.
   Do not extrapolate GPU timings across devices: the measured three-GPU matrix
   lives in `max-h3/benchmarks/three-gpu.json`.
+- 2026-11-29 (`5zih`) — The W4A8 projection kernel is bound by loads, not by
+  decode arithmetic or the MMA. Tried, in order: a 256x16 decode table and
+  word-wide tile copies with blocking loads (no gain: 1.75 -> 1.79 ms for
+  qkv at 320 tokens), `cp.async` double-buffered tiles (-> 0.90 ms), a
+  register budget via `nvvm.maxntid` 512 on 256-thread blocks so two blocks
+  fit an SM (-> 0.73), XOR-swizzled row-major tiles + `ldmatrix`
+  (-> 0.58), scales read before the first output store (-> 0.55). All
+  bit-exact. Full 50 blocks: 321 -> 113 ms.
+- 2026-11-29 — Ruled out for that kernel, each measured: K-chunk-major shared
+  tiles (conflict-free reads, but `cp.async` to scattered destinations costs
+  ~0.5 ms); a lane copying whole rows (fewer instructions, 2.4x slower at
+  4352 tokens: one cache line per lane); every other tile shape (BM
+  64/128/320/384/512, BN 32/128, BK 128) at 320 or at 4352 tokens;
+  shifts-and-selects decode instead of table bytes (equal); a second K step
+  of weight lookahead (1%, kept); `nvvm.maxnreg` metadata (crashes the Mojo
+  compiler) and `maxntid` 768 (spills, 4x slower).
+- 2026-11-29 — Tried fusing ConvRot and activation quantization to cut block
+  barriers (78 -> 2 per row via warp-private tiles + `syncwarp`). Kept, one
+  kernel instead of two, but no faster than the same fusion with barriers:
+  the stage is bound by arithmetic per value. A register/shuffle rotation
+  without shared memory was costed and not built (more selects than the
+  shared-memory butterflies it removes).
+- 2026-11-29 — `3yur`'s 18.76 GB request root-caused: per-token AdaLN tensors
+  (16 x [tokens, 5376] BF16 per block) depend only on graph inputs, so MAX
+  computes all 50 blocks' worth up front. Two Mojo kernels index the block's
+  table by token instead; 1280 and 4352 tokens now run (295 ms, 1209 ms;
+  Comfy 249 ms, 868 ms) and 320 tokens went 113 -> 104 ms. Cost: the full
+  model is no longer bit-identical to the old graph past 14 blocks although
+  every op is, in isolation and side by side on real activations. Not pinned
+  down; parity against Comfy stays in the same band.
+- 2026-11-29 — At 4352 tokens the projection kernel does 1.2e14 MAC/s against
+  1.8e14 with loads and decode stubbed out; Comfy's whole forward is 1.39x
+  faster there. What is left is activation traffic (each 64-column block
+  re-reads its activation tile). Wider blocks need 512 threads and lose more
+  to occupancy than they gain; closing the gap needs a different loop
+  structure, not more tuning of this one.
