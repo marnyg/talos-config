@@ -66,11 +66,13 @@ def euler(velocity, x: np.ndarray, sigmas: np.ndarray, callback=None) -> np.ndar
 
 # ---- DiT -------------------------------------------------------------------
 
-def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0):
+def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, lokr: dict | None = None):
     """Compile Krea2DiT on `dev`; returns the compiled callable.
 
-    lora_rank > 0 adds the LoRA side path (krea2.install_lora); then this
-    returns (callable, lora.Packer) and the callable takes the packed A, B.
+    lora_rank > 0 adds the LoRA side path (krea2.install_lora); `lokr`
+    ({path: (a1, b1, a2, b2)}, lora.lokr_shapes) adds the LoKr path. With
+    either, this returns (callable, lora.Packer) and the callable takes the
+    packed inputs (LoRA A, B[, LoKr w1, w2]).
     """
     from max.experimental import functional as F
 
@@ -86,7 +88,7 @@ def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0):
     sd = krea2.remap_keys(sd)
     with F.lazy():
         model = krea2.Krea2DiT(layers=layers, quant=quant)
-        layout = krea2.install_lora(model, lora_rank) if lora_rank else {}
+        layout = krea2.install_lora(model, lora_rank, lokr) if (lora_rank or lokr) else {}
         model.to(dev)
     sd = {krea2.lora_weight_key(k, layout): v for k, v in sd.items()}
     params = set(dict(model.parameters))
@@ -94,9 +96,9 @@ def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0):
         raise KeyError(f"DiT weights missing from {ckpt}: {sorted(params - set(sd))[:8]}")
     run = model.compile(*model.input_types(dev), weights=sd,
                         custom_extensions=[krea2.KERNELS] if quant != "fp8_scaled" else ())
-    print(f"DiT ({quant}, {layers} blocks{f', LoRA rank {lora_rank}' if lora_rank else ''}) "
-          f"ready in {time.monotonic() - t0:.1f}s")
-    if lora_rank:
+    print(f"DiT ({quant}, {layers} blocks{f', LoRA rank {lora_rank}' if lora_rank else ''}"
+          f"{f', LoKr on {len(lokr)} layers' if lokr else ''}) ready in {time.monotonic() - t0:.1f}s")
+    if layout:
         import lora
 
         return run, lora.Packer(layout, lora_rank, model.lora_sizes)

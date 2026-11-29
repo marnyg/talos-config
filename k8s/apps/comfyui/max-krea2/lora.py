@@ -96,6 +96,57 @@ def read(path: Path) -> tuple[dict[str, dict[str, np.ndarray]], list[str]]:
     return mods, skipped
 
 
+def _header(path: Path) -> dict:
+    with open(path, "rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        return {k: v for k, v in json.loads(f.read(n)).items() if k != "__metadata__"}
+
+
+def lokr_shapes(path: Path) -> dict[str, tuple[int, int, int, int]]:
+    """LoKr file -> {module path: (a1, b1, a2, b2)}, from the header alone.
+    The compiled graph's LoKr layout; files sharing it share the graph."""
+    h = _header(Path(path))
+    shapes = {}
+    for mod in sorted({k.rsplit(".", 1)[0] for k in h if ".lokr_" in k}):
+        def shape(name):
+            if f"{mod}.lokr_{name}" in h:
+                return h[f"{mod}.lokr_{name}"]["shape"]
+            if f"{mod}.lokr_{name}_a" in h:
+                return [h[f"{mod}.lokr_{name}_a"]["shape"][0], h[f"{mod}.lokr_{name}_b"]["shape"][1]]
+            raise ValueError(f"{Path(path).name}: {mod} has no lokr_{name}")
+        if f"{mod}.lokr_t2" in h:
+            raise ValueError(f"{Path(path).name}: Tucker-decomposed LoKr (lokr_t2) is for convolutions")
+        (a1, b1), (a2, b2) = shape("w1"), shape("w2")
+        shapes[module_path(mod)] = (a1, b1, a2, b2)
+    return shapes
+
+
+def read_lokr(path: Path) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:
+    """LoKr file -> {module path: (w1, w2, scale)}. ComfyUI's math: a factor
+    stored decomposed is multiplied out, and scale = alpha / dim only then
+    (dim = rank of the decomposed factor), else 1."""
+    raw: dict[str, dict[str, np.ndarray]] = {}
+    for key, w in load_weights([Path(path)]).items():
+        mod, name = key.rsplit(".", 1)
+        raw.setdefault(mod, {})[name] = _numpy(w.data())
+    out = {}
+    for mod, t in raw.items():
+        if not any(n.startswith("lokr_") for n in t):
+            continue
+        dim = None
+        if "lokr_w1" in t:
+            w1 = t["lokr_w1"]
+        else:
+            w1, dim = t["lokr_w1_a"] @ t["lokr_w1_b"], t["lokr_w1_b"].shape[0]
+        if "lokr_w2" in t:
+            w2 = t["lokr_w2"]
+        else:
+            w2, dim = t["lokr_w2_a"] @ t["lokr_w2_b"], t["lokr_w2_b"].shape[0]
+        scale = float(t["alpha"].reshape(-1)[0]) / dim if ("alpha" in t and dim) else 1.0
+        out[module_path(mod)] = (w1, w2, scale)
+    return out
+
+
 def best_rank(A: np.ndarray, B: np.ndarray, r: int) -> tuple[np.ndarray, np.ndarray, float]:
     """B @ A ([out,K] @ [K,in]) -> its best rank-r factors (A' [r,in], B' [out,r]) and the energy share kept."""
     # Only K x K work besides four skinny GEMMs: with Gb = B^T B = Vb Db Vb^T
@@ -123,36 +174,46 @@ def best_rank(A: np.ndarray, B: np.ndarray, r: int) -> tuple[np.ndarray, np.ndar
 
 
 class Packer:
-    """Packs LoRAs into the two flat inputs `install_lora`'s layout describes."""
+    """Packs adapters into the flat inputs `install_lora`'s layout describes:
+    LoRA A, B, and with a LoKr path also LoKr w1, w2."""
 
-    def __init__(self, layout: dict, rank: int, sizes: tuple[int, int]) -> None:
+    def __init__(self, layout: dict, rank: int, sizes: tuple[int, ...]) -> None:
         self.layout, self.rank, self.sizes = layout, rank, sizes
-        self._files: dict[Path, tuple[dict, list[str]]] = {}
+        self.lokr_layout = {p: v[4][2:] for p, v in layout.items() if v[4]}  # path -> (a1, b1, a2, b2)
+        self._files: dict[tuple, object] = {}
 
-    def load(self, path: Path):
+    def _cached(self, path: Path, reader):
         """Cached per (path, mtime): a file replaced on disk is read again."""
         path = Path(path)
         key = (path, path.stat().st_mtime_ns)
         if key not in self._files:
             self._files = {k: v for k, v in self._files.items() if k[0] != path}
-            self._files[key] = read(path)
+            self._files[key] = reader(path)
         return self._files[key]
 
-    def pack(self, loras: list[tuple[Path, float]]) -> tuple[np.ndarray, np.ndarray, list[str]]:
-        """[(file, strength)] -> (A, B) as bf16 bits (uint16), plus warnings.
+    def load(self, path: Path):
+        return self._cached(path, read)
+
+    def pack(self, adapters: list[tuple[Path, float]]) -> tuple[tuple[np.ndarray, ...], list[str]]:
+        """[(file, strength)] -> (bf16 bits (uint16) per graph input, warnings).
 
         Any number of LoRAs. Per target the combined delta sum_i s_i B_i A_i
         has rank K = sum of the ranks touching it; within the budget R the
         factors are stacked as they are (exact). Above it, the delta is
-        replaced by its best rank-R approximation (Eckart-Young), computed
-        without forming the out x in matrix: QR of B and of A^T, then the
-        SVD of the small K x K core. The warning reports the share of the
-        delta's energy (squared Frobenius norm) that was kept.
+        replaced by its best rank-R approximation (Eckart-Young, `best_rank`).
+        The warning reports the share of the delta's energy (squared
+        Frobenius norm) that was kept.
+
+        At most one LoKr, and only into a graph built for its factor shapes
+        (`lokr_shapes`); it is applied exactly.
         """
         a = np.zeros(self.sizes[0], dtype=np.float32)
         b = np.zeros(self.sizes[1], dtype=np.float32)
         warnings: list[str] = []
         factors: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}  # path -> [(A [r,in], sB [out,r])]
+        lokrs = [(p, s) for p, s in adapters if adapter_kind(p) == "LoKr"]
+        loras = [(p, s) for p, s in adapters if (p, s) not in lokrs]
+        extra = self._pack_lokr(lokrs, warnings)
         for path, strength in loras:
             mods, skipped = self.load(path)
             unknown = sorted(p for p in mods if p not in self.layout)
@@ -163,14 +224,14 @@ class Packer:
             for p, m in mods.items():
                 if p not in self.layout or "A" not in m or "B" not in m:
                     continue
-                _, _, n_in, n_out = self.layout[p]
+                _, _, n_in, n_out, _ = self.layout[p]
                 lr = m["A"].shape[0]
                 scale = strength * (float(m["alpha"].reshape(-1)[0]) / lr if "alpha" in m else 1.0)
                 factors.setdefault(p, []).append((m["A"].reshape(lr, n_in), m["B"].reshape(n_out, lr) * scale))
 
         kept = []
         for p, fs in factors.items():
-            a_off, b_off, n_in, n_out = self.layout[p]
+            a_off, b_off, n_in, n_out, _ = self.layout[p]
             A = np.concatenate([f[0] for f in fs], axis=0)  # [K, in]
             B = np.concatenate([f[1] for f in fs], axis=1)  # [out, K]
             if A.shape[0] > self.rank:
@@ -183,7 +244,35 @@ class Packer:
             warnings.append(f"combined rank above the budget {self.rank} on {len(kept)} layers: "
                             f"best rank-{self.rank} approximation keeps {100 * min(kept):.1f}% (worst layer) / "
                             f"{100 * float(np.mean(kept)):.1f}% (mean) of the delta's energy")
-        return float32_to_bfloat16_as_uint16(a), float32_to_bfloat16_as_uint16(b), warnings
+        bits = (float32_to_bfloat16_as_uint16(a), float32_to_bfloat16_as_uint16(b))
+        return bits + extra, warnings
+
+    def _pack_lokr(self, lokrs: list[tuple[Path, float]], warnings: list[str]) -> tuple[np.ndarray, ...]:
+        if not self.lokr_layout:
+            if lokrs:
+                raise ValueError(f"{Path(lokrs[0][0]).name} is a LoKr; this graph has no LoKr path")
+            return ()
+        w1 = np.zeros(self.sizes[2], dtype=np.float32)
+        w2 = np.zeros(self.sizes[3], dtype=np.float32)
+        if len(lokrs) > 1:
+            raise ValueError("one LoKr at a time (two Kronecker products do not sum to one)")
+        for path, strength in lokrs:
+            shapes = lokr_shapes(path)
+            bad = sorted(p for p, sh in shapes.items() if p in self.lokr_layout and self.lokr_layout[p] != sh)
+            if bad:
+                raise ValueError(f"{Path(path).name}: factor shapes differ from this graph's LoKr layout "
+                                 f"on {len(bad)} layers, e.g. {bad[:2]}")
+            absent = sorted(set(shapes) - set(self.lokr_layout))
+            if absent:
+                warnings.append(f"{Path(path).name}: {len(absent)} LoKr layers not in this graph, "
+                                f"skipped, e.g. {absent[:2]}")
+            for p, (f1, f2, scale) in self._cached(path, read_lokr).items():
+                if p not in self.lokr_layout:
+                    continue
+                k1, k2, a1, b1, a2, b2 = self.layout[p][4]
+                w1[k1:k1 + a1 * b1] = (f1.reshape(a1, b1) * (strength * scale)).reshape(-1)
+                w2[k2:k2 + a2 * b2] = f2.reshape(a2, b2).reshape(-1)
+        return float32_to_bfloat16_as_uint16(w1), float32_to_bfloat16_as_uint16(w2)
 
     def rank_of(self, path: Path) -> int:
         mods, _ = self.load(path)

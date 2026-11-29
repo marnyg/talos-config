@@ -58,7 +58,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <div id="loras"></div>
 <button class="small" id="addlora" title="add a LoRA">+ LoRA</button>
 <button class="small" id="refresh" title="re-read the LoRA folder">↻</button>
-<div style="font-size:12px;color:#888;width:100%">LoRAs want their style named in the prompt (e.g. "neon drip style, ..."). Any number; up to a combined rank of 64 (two rank-32 LoRAs) they are exact, beyond that each layer gets the best rank-64 approximation of their sum.</div>
+<div style="font-size:12px;color:#888;width:100%">LoRAs want their style named in the prompt (e.g. "neon drip style, ..."). One LoKr at a time; the first LoKr job loads a LoKr-capable model (first time ever: ~10 min compile, then ~20 s), which stays and makes all steps ~25% slower. Any number; up to a combined rank of 64 (two rank-32 LoRAs) they are exact, beyond that each layer gets the best rank-64 approximation of their sum.</div>
 <div id="status"></div>
 </div>
 <div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="jobs"></div></div>
@@ -88,12 +88,13 @@ function card(m,top){
 }
 
 // ---- LoRA rows
-let kinds={};  // name -> adapter kind ('LoRA' is the only one that can be applied)
+let kinds={};  // name -> adapter kind; LoRA and LoKr can be applied
+const ok=k=>k==='LoRA'||k==='LoKr';
 function fill(sel){const v=sel.value||sel.dataset.want||'';sel.innerHTML='<option value="">none</option>';
   const names=Object.keys(kinds);if(v&&!(v in kinds))names.push(v);
   names.forEach(n=>{const o=document.createElement('option');o.value=n;const k=kinds[n];
-    o.textContent=short(n)+(!k?' (gone)':k!=='LoRA'?` (${k}, not supported)`:'');
-    if(k&&k!=='LoRA')o.disabled=true;sel.append(o)});sel.value=v}
+    o.textContent=short(n)+(!k?' (gone)':k==='LoKr'?' (LoKr)':!ok(k)?` (${k}, not supported)`:'');
+    if(k&&!ok(k))o.disabled=true;sel.append(o)});sel.value=v}
 function addRow(name='',strength=1){
   const r=document.createElement('div');r.className='lrow';
   r.innerHTML='<label>LoRA<select class="lora"></select></label>'+
@@ -108,8 +109,8 @@ function addRow(name='',strength=1){
   r.querySelector('button').onclick=()=>r.remove();$('loras').append(r);}
 async function refresh(){kinds=await (await fetch('/loras')).json();
   document.querySelectorAll('.lora').forEach(fill);
-  const n=Object.values(kinds),bad=n.filter(k=>k!=='LoRA').length;
-  $('status').textContent=`${n.length-bad} LoRAs on disk`+(bad?`, ${bad} other adapter(s) not supported`:'');}
+  const n=Object.values(kinds),bad=n.filter(k=>!ok(k)).length;
+  $('status').textContent=`${n.length-bad} LoRAs on disk`+(bad?`, ${bad} not supported`:'');}
 function loras(){return [...document.querySelectorAll('.lrow')].map(r=>[r.querySelector('select').value,
   +r.querySelector('input').value]).filter(([n,s])=>n&&s)}
 

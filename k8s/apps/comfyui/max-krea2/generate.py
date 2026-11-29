@@ -40,7 +40,7 @@ ap.add_argument("--width", type=int, default=1024)
 ap.add_argument("--height", type=int, default=1024)
 ap.add_argument("--steps", type=int, default=8)
 ap.add_argument("--lora", action="append", default=[], metavar="NAME[:STRENGTH]",
-                help="file, or name under models/loras (repeatable; ranks add up)")
+                help="LoRA or (one) LoKr: file, or name under models/loras (repeatable)")
 ap.add_argument("--lora-rank", type=int, default=64, help="rank budget of the LoRA side path")
 ap.add_argument("--vae-only", action="store_true", help="decode the reference's final latent only")
 ap.add_argument("--out", required=True, help="output PNG")
@@ -111,16 +111,19 @@ if ref is not None:
 
 extra = ()
 if a.lora:
-    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, lora_rank=a.lora_rank)
+    import lora
+
     loras = []
     for spec in a.lora:
         name, _, strength = spec.partition(":")
         path = Path(name) if Path(name).exists() else MODELS / f"loras/{name.removesuffix('.safetensors')}.safetensors"
         loras.append((path, float(strength or 1.0)))
-    a_bits, b_bits, warnings = packer.pack(loras)
+    lokr = next((lora.lokr_shapes(p) for p, _ in loras if lora.adapter_kind(p) == "LoKr"), None)
+    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, lora_rank=a.lora_rank, lokr=lokr)
+    bits, warnings = packer.pack(loras)
     for w in warnings:
         print("LoRA:", w)
-    extra = (packer.to_device(a_bits, dev), packer.to_device(b_bits, dev))
+    extra = tuple(packer.to_device(x, dev) for x in bits)
 else:
     run = pipeline.load_dit(Path(a.ckpt), a.quant, dev)
 vae = pipeline.VAEDecoder(Path(a.vae), dev)

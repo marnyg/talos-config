@@ -67,6 +67,23 @@ if a.lora:
 
     path, _, strength = a.lora.partition(":")
     lsd = comfy.utils.load_torch_file(path)
+    if any(".lokr_" in k for k in lsd):  # exact LoKr: y += s * kron(w1, w2) @ x, dense, per call
+        modules = dict(m.named_modules())
+        hooked = 0
+        for k in [k for k in lsd if k.endswith(".lokr_w1")]:
+            name = k[:-len(".lokr_w1")].removeprefix("diffusion_model.")
+            if name not in modules:
+                continue
+            w1 = lsd[k].float().cuda() * float(strength or 1.0)
+            w2 = lsd[k[:-len("w1")] + "w2"].float().cuda()
+
+            def lokr_hook(module, args, output, w1=w1, w2=w2):
+                return output + (args[0].float() @ torch.kron(w1, w2).T).to(output.dtype)
+
+            modules[name].register_forward_hook(lokr_hook)
+            hooked += 1
+        print("LoKr hooks:", hooked)
+        lsd = {}
     key_map = comfy.utils.krea2_to_diffusers({"layers": a.layers})  # diffusers.weight -> comfy.weight
     modules = dict(m.named_modules())
     hooked = 0

@@ -46,13 +46,19 @@ print("GPU", gib(), flush=True)
 # ---- models ------------------------------------------------------------------
 
 # DiT first: it is the big contiguous one.
-dit, packer = pipeline.load_dit(M / "diffusion_models/krea2_turbo_nvfp4.safetensors", "nvfp4", dev,
-                                lora_rank=LORA_RANK)
+DIT_PATH = M / "diffusion_models/krea2_turbo_nvfp4.safetensors"
+# The resident DiT: plain (LoRA side path only) or with a LoKr path for one
+# factor layout. Only one fits; a LoKr job switches to the LoKr variant,
+# which then also serves plain jobs (zero LoKr inputs, ~25% slower) rather
+# than switching back and forth.
+model = {"lokr": None}
+model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, "nvfp4", dev, lora_rank=LORA_RANK)
 vae = pipeline.VAEDecoder(M / "vae/qwen_image_vae.safetensors", dev)
 TE_PATH = M / "text_encoders/qwen3vl_4b_fp8_scaled.safetensors"
 te = None
 cond_cache: dict[str, np.ndarray] = {}
-lora_state = {"key": None, "inputs": None, "notes": []}
+lora_state = {"key": None, "inputs": None, "bits": None, "notes": []}
+SUPPORTED = ("LoRA", "LoKr")
 
 
 _kinds: dict[tuple, str] = {}
@@ -84,16 +90,26 @@ def lora_file(name: str) -> Path:
 def lora_inputs(spec: tuple) -> tuple:
     """((name, strength), ...) -> packed device inputs; repacked when the
     selection or a selected file (mtime) changes."""
-    key = tuple((n, s, lora_file(n).stat().st_mtime_ns) for n, s in spec)
+    key = (id(model["dit"]),) + tuple((n, s, lora_file(n).stat().st_mtime_ns) for n, s in spec)
     if key != lora_state["key"]:
-        lora_state["inputs"] = None
+        lora_state.update(inputs=None, bits=None)
         gc.collect()
-        a_bits, b_bits, notes = packer.pack([(lora_file(n), s) for n, s in spec])
+        bits, notes = model["packer"].pack([(lora_file(n), s) for n, s in spec])
         for w in notes:
             print("  LoRA:", w, flush=True)
-        lora_state.update(key=key, notes=notes,
-                          inputs=(packer.to_device(a_bits, dev), packer.to_device(b_bits, dev)))
+        lora_state.update(key=key, notes=notes, bits=bits)
+    if lora_state["inputs"] is None:  # first use, or released for the encoder
+        lora_state["inputs"] = tuple(model["packer"].to_device(x, dev) for x in lora_state["bits"])
     return lora_state["inputs"]
+
+
+def release_inputs() -> None:
+    """Drop the adapter inputs from the GPU (1.9 GB with the LoKr path); the
+    packed host copy stays, so lora_inputs() re-uploads them cheaply."""
+    if lora_state.get("inputs") is not None:
+        lora_state["inputs"] = None
+        gc.collect()
+        dev.synchronize()
 
 
 def encode(prompt: str) -> np.ndarray:
@@ -126,6 +142,35 @@ class Cancelled(Exception):
     pass
 
 
+def warm(dit):
+    """First executions set up ~1 GiB of persistent state: run them before
+    the text encoder takes its 3.5 GiB, or the DiT's first step runs out."""
+    x = np.zeros((1, 16, 64, 64), dtype=np.float32)  # 512²: the state does not depend on size
+    pipeline.DiTVelocity(dit, dev, np.zeros((1, 16, 30720), dtype=np.float32), 64, 64, lora_inputs(()))(x, 1.0)
+    dev.synchronize()
+
+
+def ensure_dit(loras: tuple, phase) -> None:
+    """Load the LoKr variant if a selected LoKr needs a layout not resident,
+    or reload whatever is needed after a failed run dropped the DiT."""
+    lokrs = [n for n, _ in loras if list_loras().get(n) == "LoKr"]
+    shapes = lora.lokr_shapes(lora_file(lokrs[0])) if lokrs else None
+    have = model["lokr"] or {}
+    if model["dit"] is not None and (shapes is None or all(have.get(p) == sh for p, sh in shapes.items())):
+        return
+    shapes = shapes or model["lokr"]  # after a failure: reload the same variant
+    phase("loading the LoKr model (first time ever: ~25 min compile)" if shapes else "reloading the model")
+    model["dit"] = model["packer"] = None
+    lora_state.update(key=None, inputs=None, bits=None)
+    evict_te()
+    gc.collect()
+    dev.synchronize()
+    print(f"  loading DiT ({f'LoKr layout, {len(shapes)} layers' if shapes else 'plain'}),", gib(), flush=True)
+    model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, "nvfp4", dev, lora_rank=LORA_RANK, lokr=shapes)
+    model["lokr"] = shapes
+    warm(model["dit"])
+
+
 def generate(job: dict, save: bool = True) -> dict:
     """Runs on the worker thread only (the GPU is not shared)."""
     p, t = job["params"], {}
@@ -135,23 +180,29 @@ def generate(job: dict, save: bool = True) -> dict:
             raise Cancelled()
         job["phase"], job["step"] = name, step
 
+    # Encode first, while whatever DiT is resident stays: the encoder (3.5 GB)
+    # does not fit beside the LoKr variant plus the adapter inputs, so those
+    # leave the GPU while it runs; a model switch comes after.
+    phase("text encoder" if p["prompt"] not in cond_cache else "prompt")
+    t0 = time.monotonic()
+    if p["prompt"] not in cond_cache and te is None:
+        release_inputs()
+    cond = encode(p["prompt"])
+    t["text"] = time.monotonic() - t0
+    lh, lw = p["height"] // 8, p["width"] // 8
+    if lh * lw > 96 * 96 or model["lokr"] or any(list_loras().get(n) == "LoKr" for n, _ in p["loras"]):
+        evict_te()  # above 768² the DiT never fits beside it, the LoKr variant never does
+    ensure_dit(p["loras"], phase)
     phase("LoRAs")
     t0 = time.monotonic()
     extra = lora_inputs(p["loras"])
     t["lora"] = time.monotonic() - t0
-    phase("text encoder" if p["prompt"] not in cond_cache else "prompt")
-    t0 = time.monotonic()
-    cond = encode(p["prompt"])
-    t["text"] = time.monotonic() - t0
-    lh, lw = p["height"] // 8, p["width"] // 8
-    if lh * lw > 96 * 96:  # above 768² the DiT never fits beside the encoder
-        evict_te()
     noise = np.random.default_rng(p["seed"]).standard_normal((1, 16, lh, lw), dtype=np.float32)
     while True:
         try:
             gc.collect()
             dev.synchronize()  # reclaim what a previous (failed) run left pending
-            velocity = pipeline.DiTVelocity(dit, dev, cond, lh, lw, extra)
+            velocity = pipeline.DiTVelocity(model["dit"], dev, cond, lh, lw, extra)
             phase("sampling", 0)
             t0 = time.monotonic()
             latent = pipeline.euler(velocity, noise, pipeline.flux_sigmas(p["steps"]),
@@ -168,6 +219,11 @@ def generate(job: dict, save: bool = True) -> dict:
             raise
         except Exception as e:
             if not (is_oom(e) and evict_te()):
+                # a failed first execution leaves the compiled model unusable
+                # ("Model setup failed"): drop it, the next job reloads it
+                model["dit"] = model["packer"] = None
+                lora_state.update(key=None, inputs=None, bits=None)
+                gc.collect()
                 raise
     if not save:
         return {}
@@ -182,10 +238,8 @@ def generate(job: dict, save: bool = True) -> dict:
 
 # First executions set up ~1 GiB of persistent state: do them before the
 # text encoder takes its 3.5 GiB, or the DiT's first step runs out.
-_x = np.zeros((1, 16, 128, 128), dtype=np.float32)
-pipeline.DiTVelocity(dit, dev, np.zeros((1, 16, 30720), dtype=np.float32), 128, 128, lora_inputs(()))(_x, 1.0)
-dev.synchronize()
-vae.decode(_x)
+warm(model["dit"])
+vae.decode(np.zeros((1, 16, 128, 128), dtype=np.float32))
 dev.synchronize()
 generate({"params": dict(prompt="warm-up", seed=0, steps=1, width=1024, height=1024, loras=())}, save=False)
 cond_cache.clear()
@@ -262,9 +316,11 @@ def parse(req: dict) -> dict:
     missing = [n for n, _ in req.get("loras", []) if n not in have]
     if missing:
         raise ValueError(f"LoRA not on disk (any more): {missing}; press \u21bb")
-    other = [f"{n} ({have[n]})" for n, _ in req.get("loras", []) if have[n] != "LoRA"]
+    other = [f"{n} ({have[n]})" for n, _ in req.get("loras", []) if have[n] not in SUPPORTED]
     if other:
-        raise ValueError(f"not a low-rank LoRA, cannot be applied: {', '.join(other)}")
+        raise ValueError(f"unsupported adapter type: {', '.join(other)}")
+    if sum(have[n] == "LoKr" for n, _ in req.get("loras", [])) > 1:
+        raise ValueError("one LoKr at a time (any number of LoRAs alongside)")
     return dict(prompt=prompt, seed=int(req.get("seed", -1)), steps=max(1, min(50, int(req.get("steps", 8)))),
                 width=w, height=h,
                 loras=tuple((str(n), round(float(s), 3)) for n, s in req.get("loras", []) if float(s)))
@@ -331,6 +387,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-threading.Thread(target=worker, daemon=True).start()
+# The worker owns the main thread, so model loads and fresh compiles (the
+# first LoKr job: ~10 min, mostly one core) run where MAX's own entry points
+# run them; HTTP is served from a background thread.
+server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
 print(f"ready on http://127.0.0.1:{PORT}  ({gib()}), images in {OUT}", flush=True)
-ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+try:
+    worker()
+except KeyboardInterrupt:
+    pass

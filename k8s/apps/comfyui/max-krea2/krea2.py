@@ -559,13 +559,14 @@ class Krea2DiT(Module[..., Tensor]):
             TensorType(DType.float32, ["batch", self.tdim], device),                # sinusoid timestep embedding
             TensorType(DType.float32, ["seq_len", HEAD_DIM // 2], device),          # rope cos, text then image
             TensorType(DType.float32, ["seq_len", HEAD_DIM // 2], device),          # rope sin
-        ) + tuple(TensorType(BF16, [n], device) for n in (self.lora_sizes or ()))  # packed LoRA A, B
+        ) + tuple(TensorType(BF16, [n], device) for n in (self.lora_sizes or ()))  # packed LoRA A, B[, LoKr w1, w2]
 
     def forward(self, img: Tensor, context: Tensor, temb: Tensor, rope_cos: Tensor, rope_sin: Tensor,
-                lora_a: Tensor | None = None, lora_b: Tensor | None = None) -> Tensor:
+                lora_a: Tensor | None = None, lora_b: Tensor | None = None,
+                lokr_w1: Tensor | None = None, lokr_w2: Tensor | None = None) -> Tensor:
         # float32 at the graph boundary, bf16 inside: a cast outside a compiled
         # graph goes through MAX's eager compile pool.
-        _LORA.update(a=lora_a, b=lora_b)  # read by LoraLinear while this traces
+        _LORA.update(a=lora_a, b=lora_b, w1=lokr_w1, w2=lokr_w2)  # read by LoraLinear while this traces
         img, context, temb = img.cast(BF16), context.cast(BF16), temb.cast(BF16)
         img = self.first(img)
         t = self.tmlp_out(F.gelu(self.tmlp_in(F.unsqueeze(temb, 1)), approximate="tanh"))  # [B, 1, features]
@@ -592,21 +593,48 @@ class Krea2DiT(Module[..., Tensor]):
 
 _LORA: dict[str, Tensor | None] = {}
 
+# LoKr (LyCORIS Kronecker): dW = kron(w1, w2), w1 [a1, b1] small, w2 [a2, b2]
+# full, out = a1 a2, in = b1 b2. Not low-rank (rank 64 keeps ~20% of a real
+# one), so it gets its own path: with x as [b1, b2] (row-major),
+# kron(w1, w2) x = vec(w1 X w2^T), i.e. two small batched GEMMs per
+# projection. w1 (strength folded in) [a1, b1] and w2 [a2, b2] are packed
+# as stored into two more flat inputs. The layout is fixed by the factor
+# shapes, so a graph serves every LoKr with that factorization.
+
 
 class LoraLinear(Module[[Tensor], Tensor]):
-    def __init__(self, base: Module, rank: int, a_off: int, b_off: int, n_in: int, n_out: int) -> None:
+    def __init__(self, base: Module, rank: int, a_off: int, b_off: int, n_in: int, n_out: int,
+                 lokr: tuple[int, int, int, int, int, int] | None = None) -> None:
         self.base = base
         self.rank, self.a_off, self.b_off, self.n_in, self.n_out = rank, a_off, b_off, n_in, n_out
+        # (w1 offset, w2 offset, a1, b1, a2, b2), or zeros: no LoKr path
+        self.k1_off, self.k2_off, self.a1, self.b1, self.a2, self.b2 = lokr or (0, 0, 0, 0, 0, 0)
 
     def forward(self, x: Tensor) -> Tensor:
         y = self.base(x)
         r, n_in, n_out = self.rank, self.n_in, self.n_out
-        a = F.reshape(_LORA["a"][self.a_off:self.a_off + n_in * r], [n_in, r])
-        b = F.reshape(_LORA["b"][self.b_off:self.b_off + r * n_out], [r, n_out])
         lead = list(x.shape[:-1])
-        x2 = F.reshape(x, [functools.reduce(operator.mul, lead), n_in]).cast(BF16)
-        d = F.reshape((x2 @ a) @ b, [*lead, n_out])
-        return y + d.cast(y.dtype)
+        m = functools.reduce(operator.mul, lead)
+        x2 = F.reshape(x, [m, n_in]).cast(BF16)
+        d = None
+        if r:
+            a = F.reshape(_LORA["a"][self.a_off:self.a_off + n_in * r], [n_in, r])
+            b = F.reshape(_LORA["b"][self.b_off:self.b_off + r * n_out], [r, n_out])
+            d = (x2 @ a) @ b
+        if self.a1:
+            # w1 first (tiny, broadcast over tokens), then one GEMM against w2
+            # in [N, K] layout with the transpose inside the GEMM: no permute,
+            # and no transposed copy of the runtime w2 (MAX makes one for
+            # `x @ w.T`, ~1.2 GB per forward over all layers here).
+            a1, b1, a2, b2 = self.a1, self.b1, self.a2, self.b2
+            w1 = F.reshape(_LORA["w1"][self.k1_off:self.k1_off + a1 * b1], [a1, b1])
+            w2 = F.reshape(_LORA["w2"][self.k2_off:self.k2_off + a2 * b2], [a2, b2])
+            z = w1 @ F.reshape(x2, [m, b1, b2])                                  # [m, a1, b2]
+            k = F.reshape(matmul_transposed(F.reshape(z, [m * a1, b2]), w2), [m, n_out])
+            d = k if d is None else d + k
+        if d is None:
+            return y
+        return y + F.reshape(d, [*lead, n_out]).cast(y.dtype)
 
 
 def lora_targets(model: "Krea2DiT"):
@@ -637,18 +665,31 @@ def lora_targets(model: "Krea2DiT"):
     yield "last.linear", model.last, "linear", f, model.in_dim
 
 
-def install_lora(model: "Krea2DiT", rank: int) -> dict[str, tuple[int, int, int, int]]:
+def install_lora(model: "Krea2DiT", rank: int, lokr: dict | None = None) -> dict[str, tuple]:
     """Wrap every target in LoraLinear (call inside F.lazy(), before .to()).
 
-    Returns the layout {path: (a_off, b_off, in, out)} for the host packer.
+    `lokr`: {path: (a1, b1, a2, b2)} adds the Kronecker path to those
+    targets. Returns the layout {path: (a_off, b_off, in, out, lokr)}, lokr
+    being (w1_off, w2_off, a1, b1, a2, b2) or None, for the host packer.
     Parameter paths gain a `.base`: remap checkpoints with `lora_weight_key`.
     """
-    layout, a, b = {}, 0, 0
-    for path, parent, attr, n_in, n_out in list(lora_targets(model)):
-        setattr(parent, attr, LoraLinear(getattr(parent, attr), rank, a, b, n_in, n_out))
-        layout[path] = (a, b, n_in, n_out)
+    layout, a, b, k1, k2 = {}, 0, 0, 0, 0
+    targets = list(lora_targets(model))
+    unknown = set(lokr or ()) - {t[0] for t in targets}
+    if unknown:
+        raise KeyError(f"LoKr targets this model does not have: {sorted(unknown)[:4]}")
+    for path, parent, attr, n_in, n_out in targets:
+        kr = None
+        if lokr and path in lokr:
+            a1, b1, a2, b2 = lokr[path]
+            if (a1 * a2, b1 * b2) != (n_out, n_in):
+                raise ValueError(f"LoKr {path}: {a1}x{b1} (x) {a2}x{b2} is not {n_out}x{n_in}")
+            kr = (k1, k2, a1, b1, a2, b2)
+            k1, k2 = k1 + a1 * b1, k2 + a2 * b2
+        setattr(parent, attr, LoraLinear(getattr(parent, attr), rank, a, b, n_in, n_out, kr))
+        layout[path] = (a, b, n_in, n_out, kr)
         a, b = a + n_in * rank, b + rank * n_out
-    model.lora_sizes = (a, b)
+    model.lora_sizes = (a, b) + ((k1, k2) if lokr else ())
     return layout
 
 

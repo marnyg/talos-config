@@ -120,6 +120,35 @@ names; `diff_b` bias deltas are skipped with a warning.
   the style still shows). End to end the two images agree in style and
   composition, not numerically (latent cosine 0.87).
 
+### LoKr
+
+LyCORIS LoKr files (`lokr_w1`/`lokr_w2`, `dW = kron(w1, w2)`) are not
+low-rank: for `krea2_snofs_krea_v1_6` (w1 4x4, w2 up to 4096x1536) the best
+rank-64 approximation keeps ~20% of the delta's energy, rank 512 ~60%. So
+they get their own exact path in `LoraLinear`: with x viewed as [b1, b2],
+`kron(w1, w2) x = vec(w1 X w2^T)`, two batched GEMMs per projection, w1 and
+w2 packed into two more flat graph inputs. A graph is compiled per factor
+layout (`lora.lokr_shapes`), so every factor-4 Krea 2 LoKr shares one; one
+LoKr at a time, any number of LoRAs alongside. ComfyUI's scaling: alpha/dim
+only for decomposed factors, else 1.
+
+- Exactness: against a dense `torch.kron` forward hook on ComfyUI's 2-block
+  W4A16 model (`ref_dump_nvfp4.py --lora`), the LoKr contribution matches at
+  cosine 0.996 with equal norm at strength 3 (0.92 at strength 1, where the
+  delta is closer to the noise floor); the residual equals the no-adapter
+  floor (`parity.py --lora`).
+- Form: w1 first (a broadcast matmul over tokens), then one GEMM against
+  w2 kept in [N, K] layout through `krea2_matmul_bt`, so neither a permute
+  nor a transposed copy of the runtime w2 is made.
+- Cost: LoKr inputs 1.9 GB on the GPU (w2 is 781M values), sampling 10.3 s
+  for 8 steps at 1024² against ~7 s (+45%). First compile of the
+  28-block LoKr graph ~25 min (mostly one core, ~42 GB RAM), then ~20 s.
+- Memory: LoKr DiT 7.6 GB + inputs 1.9 GB leave no room for the text
+  encoder (3.5 GB), so the playground encodes a new prompt before switching
+  models, with the adapter inputs released from the GPU meanwhile (their
+  packed host copy is re-uploaded), and never keeps the encoder beside the
+  LoKr variant. The variant then stays and serves plain jobs too.
+
 The MAX venv needs cuDNN for the VAE's convolutions (`nvidia-cudnn-cu13`,
 pinned; `run.sh` puts it on the library path). Seeds use NumPy's RNG, so a
 seed does not reproduce ComfyUI's image; `--ref` reuses its noise instead.

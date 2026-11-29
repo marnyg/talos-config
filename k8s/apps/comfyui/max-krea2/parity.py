@@ -46,11 +46,17 @@ lora_inputs = ()
 if a.lora:
     import pipeline
 
-    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, layers=a.layers, lora_rank=64)
+    import lora
+
     path, _, strength = a.lora.partition(":")
-    a_bits, b_bits, warnings = packer.pack([(Path(path), float(strength or 1.0))])
+    lokr = None
+    if lora.adapter_kind(Path(path)) == "LoKr":  # only the layers this model has
+        lokr = {p: v for p, v in lora.lokr_shapes(Path(path)).items()
+                if not p.startswith("blocks.") or int(p.split(".")[1]) < a.layers}
+    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, layers=a.layers, lora_rank=64, lokr=lokr)
+    bits, warnings = packer.pack([(Path(path), float(strength or 1.0))])
     print("LoRA warnings:", warnings)
-    lora_inputs = (packer.to_device(a_bits, dev), packer.to_device(b_bits, dev))
+    lora_inputs = tuple(packer.to_device(x, dev) for x in bits)
 
 t0 = time.monotonic()
 sd = {}
