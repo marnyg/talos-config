@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Krea 2 text-to-image on MAX: sampler + DiT + VAE decode.
+
+Text encoding is not ported yet (talos-config-02g7.2): the conditioning
+comes from a ComfyUI dump (`ref_pipeline.py`, which can also stop after
+the text encoder with --cond-only).
+
+    # reference (ComfyUI venv), then the MAX image and its parity:
+    ~/disks/1TB-2024/ai/venv/bin/python ref_pipeline.py --out /tmp/krea2-e2e.npz
+    ./run.sh generate.py --cond /tmp/krea2-e2e.npz --ref /tmp/krea2-e2e.npz --out /tmp/krea2-max.png
+    # VAE alone, on ComfyUI's final latent:
+    ./run.sh generate.py --ref /tmp/krea2-e2e.npz --vae-only --out /tmp/krea2-max-vae.png
+"""
+import argparse
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+from max.driver import Accelerator
+from PIL import Image
+
+import pipeline
+
+MODELS = Path(os.path.expanduser("~/disks/1TB-2024/ai/models"))
+ap = argparse.ArgumentParser()
+ap.add_argument("--cond", help=".npz with `cond` [1, seq, 30720] (ref_pipeline.py)")
+ap.add_argument("--ref", help="ref_pipeline.py dump: reuse its noise and compare every stage")
+ap.add_argument("--quant", default="nvfp4", choices=("nvfp4", "nvfp4_fused", "fp8_rt", "fp8_mojo_tc"))
+ap.add_argument("--ckpt", help="DiT checkpoint (default: the krea2_turbo file matching --quant)")
+ap.add_argument("--vae", default=str(MODELS / "vae/qwen_image_vae.safetensors"))
+ap.add_argument("--seed", type=int, default=0, help="numpy noise seed when --ref is not given")
+ap.add_argument("--width", type=int, default=1024)
+ap.add_argument("--height", type=int, default=1024)
+ap.add_argument("--steps", type=int, default=8)
+ap.add_argument("--vae-only", action="store_true", help="decode the reference's final latent only")
+ap.add_argument("--out", required=True, help="output PNG")
+a = ap.parse_args()
+if not a.ckpt:
+    name = "krea2_turbo_nvfp4" if a.quant.startswith("nvfp4") else "krea2_turbo_fp8_scaled"
+    a.ckpt = MODELS / f"diffusion_models/{name}.safetensors"
+ref = np.load(a.ref) if a.ref else None
+
+
+def cosine(x, y):
+    x, y = x.astype(np.float64).ravel(), y.astype(np.float64).ravel()
+    return float(x @ y / (np.linalg.norm(x) * np.linalg.norm(y)))
+
+
+def image_report(img_f, img_u8):
+    if ref is None:
+        return
+    d = img_f - ref["image_f"]
+    psnr = 10 * np.log10(1.0 / max(float((d ** 2).mean()), 1e-12))
+    print(f"image vs ComfyUI: PSNR {psnr:.2f} dB, mean|d| {np.abs(d).mean() * 255:.2f}/255, "
+          f"max|d| {np.abs(img_u8.astype(int) - ref['image'].astype(int)).max()}/255")
+
+
+dev = Accelerator()
+print("device", dev, dev.stats)
+
+if a.vae_only:
+    vae = pipeline.VAEDecoder(Path(a.vae), dev)
+    for i in range(2):
+        t0 = time.monotonic()
+        img_f = vae.decode_float(ref["samples"], vae_space=True)
+        print(f"decode {i}: {time.monotonic() - t0:.2f}s")
+    img = (img_f * 255.0).round().clip(0, 255).astype(np.uint8)
+    image_report(img_f, img)
+    Image.fromarray(img).save(a.out)
+    print("wrote", a.out)
+    raise SystemExit(0)
+
+cond = np.load(a.cond)["cond"].astype(np.float32)
+lh, lw = a.height // 8, a.width // 8
+if ref is not None:
+    noise = ref["noise"]
+    if noise.shape[-2:] != (lh, lw):
+        raise SystemExit(f"--ref noise is {noise.shape[-2:]}, not {(lh, lw)}: pass the matching --width/--height")
+else:
+    noise = np.random.default_rng(a.seed).standard_normal((1, 16, lh, lw), dtype=np.float32)
+
+sigmas = pipeline.flux_sigmas(a.steps)
+if ref is not None:
+    print("sigmas max|d| vs ComfyUI:", float(np.abs(sigmas - ref["sigmas"]).max()))
+
+run = pipeline.load_dit(Path(a.ckpt), a.quant, dev)
+vae = pipeline.VAEDecoder(Path(a.vae), dev)
+velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw)
+
+
+def report(i, x, denoised):
+    if ref is not None:
+        print(f"  step {i}: sigma {sigmas[i]:.4f}  x cos {cosine(x, ref['x'][i]):.6f}  "
+              f"denoised cos {cosine(denoised, ref['denoised'][i]):.6f}")
+
+
+# Noise scaling for CONST at sigma_0 = 1 on an empty latent: x = noise.
+x0 = noise.astype(np.float32) * sigmas[0]
+velocity(x0, sigmas[0])  # warm-up: first execution of a fresh graph pays setup
+velocity.times.clear()
+t0 = time.monotonic()
+latent = pipeline.euler(velocity, x0, sigmas, callback=report)
+t_sample = time.monotonic() - t0
+t0 = time.monotonic()
+img_f = vae.decode_float(latent)
+t_vae = time.monotonic() - t0
+img = (img_f * 255.0).round().clip(0, 255).astype(np.uint8)
+print(f"sample {t_sample:.2f}s ({a.steps} steps, median {np.median(velocity.times):.3f} s/step), "
+      f"VAE decode {t_vae:.2f}s")
+if ref is not None:
+    print(f"final latent cos {cosine(pipeline.latent_out(latent), ref['samples']):.6f}")
+image_report(img_f, img)
+Image.fromarray(img).save(a.out)
+print("wrote", a.out)

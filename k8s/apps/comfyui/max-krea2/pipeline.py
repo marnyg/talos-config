@@ -1,0 +1,203 @@
+"""The pieces around the Krea 2 DiT: sampler and VAE decode (MAX).
+
+Mirrors what ComfyUI v0.45.5 does for the bench.py krea2_turbo graph:
+
+- sampling: `ModelSamplingFlux` (shift 1.15) + `CONST` prediction, the
+  `simple` scheduler and the `euler` sampler at cfg 1. With CONST the
+  model output is the velocity, so an Euler step is x += v * (s' - s).
+- latent format: Wan 2.1 (16 channels, per-channel mean/std).
+- VAE: the Qwen-Image VAE (Wan 2.1 architecture) from MAX's own
+  `autoencoder_kl_qwen_image`, decoder only, with ComfyUI's checkpoint
+  names mapped onto the diffusers names MAX expects.
+
+Talos spike talos-config-j1kd, task talos-config-02g7.
+"""
+from __future__ import annotations
+
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+from max.dtype import DType
+from max.engine import InferenceSession
+from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph.weights import load_weights
+
+import krea2
+
+# comfy/latent_formats.py Wan21
+LATENTS_MEAN = np.array([
+    -0.7571, -0.7089, -0.9113, 0.1075, -0.1745, 0.9653, -0.1517, 1.5508,
+    0.4134, -0.0715, 0.5517, -0.3632, -0.1922, -0.9497, 0.2503, -0.2921,
+], dtype=np.float32).reshape(1, 16, 1, 1)
+LATENTS_STD = np.array([
+    2.8184, 1.4541, 2.3275, 2.6558, 1.2196, 1.7708, 2.6052, 2.0743,
+    3.2687, 2.1526, 2.8652, 1.5579, 1.6382, 1.1253, 2.8251, 1.9160,
+], dtype=np.float32).reshape(1, 16, 1, 1)
+
+
+def latent_out(latent: np.ndarray) -> np.ndarray:
+    """Wan21.process_out: model-space latent -> VAE-space latent."""
+    return latent * LATENTS_STD + LATENTS_MEAN
+
+
+# ---- sampler -------------------------------------------------------------
+
+def flux_sigmas(steps: int, shift: float = 1.15, timesteps: int = 10000) -> np.ndarray:
+    """`simple` scheduler over ModelSamplingFlux, float32 like torch."""
+    t = np.arange(1, timesteps + 1, dtype=np.float32) / np.float32(timesteps)
+    e = np.float32(math.exp(shift))
+    table = e / (e + (np.float32(1.0) / t - np.float32(1.0)))
+    ss = timesteps / steps
+    sigs = [table[-(1 + int(x * ss))] for x in range(steps)] + [np.float32(0.0)]
+    return np.array(sigs, dtype=np.float32)
+
+
+def euler(velocity, x: np.ndarray, sigmas: np.ndarray, callback=None) -> np.ndarray:
+    """k-diffusion sample_euler for a CONST (flow) model; velocity(x, sigma) -> v."""
+    for i in range(len(sigmas) - 1):
+        v = velocity(x, sigmas[i])
+        if callback is not None:
+            callback(i, x, x - v * sigmas[i])
+        x = x + v * (sigmas[i + 1] - sigmas[i])
+    return x
+
+
+# ---- DiT -------------------------------------------------------------------
+
+def load_dit(ckpt: Path, quant: str, dev, layers: int = 28):
+    """Compile Krea2DiT on `dev`; returns the compiled callable."""
+    from max.experimental import functional as F
+
+    t0 = time.monotonic()
+    sd = {}
+    for k, w in load_weights([Path(ckpt)]).items():
+        if k.startswith("blocks.") and int(k.split(".")[1]) >= layers:
+            continue
+        w = w.data()
+        if quant.startswith("nvfp4"):
+            w = krea2.prepare_nvfp4_weight(k, w)
+        sd[k] = w
+    sd = krea2.remap_keys(sd)
+    with F.lazy():
+        model = krea2.Krea2DiT(layers=layers, quant=quant)
+        model.to(dev)
+    params = set(dict(model.parameters))
+    if params - set(sd):
+        raise KeyError(f"DiT weights missing from {ckpt}: {sorted(params - set(sd))[:8]}")
+    run = model.compile(*model.input_types(dev), weights=sd,
+                        custom_extensions=[krea2.KERNELS] if quant != "fp8_scaled" else ())
+    print(f"DiT ({quant}, {layers} blocks) ready in {time.monotonic() - t0:.1f}s")
+    return run
+
+
+class DiTVelocity:
+    """velocity(x, sigma) for the sampler: host latent in, host velocity out."""
+
+    def __init__(self, run, dev, cond: np.ndarray, height: int, width: int) -> None:
+        from max.experimental.tensor import Tensor
+
+        self._tensor, self.run, self.dev = Tensor, run, dev
+        self.h, self.w = height, width
+        b, txt, _ = cond.shape
+        cos, sin = krea2.rope_tables(txt, height // 2, width // 2)
+        self.ctx = self._gpu(cond.reshape(b, txt, 12, 2560))
+        self.cos, self.sin = self._gpu(cos), self._gpu(sin)
+        self.times: list[float] = []
+
+    def _gpu(self, arr):
+        return self._tensor.from_dlpack(np.ascontiguousarray(arr, dtype=np.float32)).to(self.dev)
+
+    def __call__(self, x: np.ndarray, sigma) -> np.ndarray:
+        t0 = time.monotonic()
+        temb = krea2.timestep_embedding(np.array([sigma], dtype=np.float32))
+        out = self.run(self._gpu(krea2.patchify(x)), self.ctx, self._gpu(temb), self.cos, self.sin)
+        v = krea2.unpatchify(out.to_numpy(), self.h, self.w)
+        self.times.append(time.monotonic() - t0)
+        return v
+
+
+# ---- VAE -------------------------------------------------------------------
+
+_RESNET = {"residual.0.": "norm1.", "residual.2.": "conv1.", "residual.3.": "norm2.",
+           "residual.6.": "conv2.", "shortcut.": "conv_shortcut."}
+
+
+def comfy_vae_decoder_key(key: str) -> str | None:
+    """ComfyUI/Wan VAE checkpoint name -> MAX QwenImageDecoder3d name (None: unused)."""
+    if key.startswith("conv2."):
+        return "post_quant_conv." + key[len("conv2."):]
+    if not key.startswith("decoder.") or ".time_conv." in key:
+        return None
+    k = key[len("decoder."):]
+    for a, b in (("conv1.", "conv_in."), ("head.0.", "norm_out."), ("head.2.", "conv_out.")):
+        if k.startswith(a):
+            return b + k[len(a):]
+
+    def resnet(prefix: str, rest: str) -> str:
+        for a, b in _RESNET.items():
+            if rest.startswith(a):
+                return prefix + b + rest[len(a):]
+        raise KeyError(key)
+
+    part, idx, rest = k.split(".", 2)
+    idx = int(idx)
+    if part == "middle":
+        if idx == 1:
+            return "mid_block.attentions.0." + rest
+        return resnet(f"mid_block.resnets.{idx // 2}.", rest)
+    if part == "upsamples":
+        level, j = divmod(idx, 4)
+        if j == 3:
+            return f"up_blocks.{level}.upsamplers.0.{rest}"
+        return resnet(f"up_blocks.{level}.resnets.{j}.", rest)
+    raise KeyError(key)
+
+
+class VAEDecoder:
+    """Qwen-Image VAE decoder, T=1: model latent [1,16,h,w] -> uint8 HWC image."""
+
+    def __init__(self, ckpt: Path, dev, dtype: DType = DType.bfloat16) -> None:
+        from max.pipelines.architectures.autoencoders.autoencoder_kl_qwen_image import (
+            QwenImageDecoder3d,
+            _transform_decoder_weights,
+        )
+        from max.pipelines.architectures.autoencoders.model_config import (
+            AutoencoderKLQwenImageConfigBase,
+        )
+
+        t0 = time.monotonic()
+        raw = {}
+        for k, w in load_weights([Path(ckpt)]).items():
+            name = comfy_vae_decoder_key(k)
+            if name is not None:
+                raw[name] = w.data()
+        sd = _transform_decoder_weights(raw, dtype)
+        device = DeviceRef.from_device(dev)
+        decoder = QwenImageDecoder3d(AutoencoderKLQwenImageConfigBase(device=device, dtype=dtype))
+        decoder.load_state_dict(sd, weight_alignment=1, strict=True)
+        with Graph("krea2_vae_decoder", input_types=(
+                TensorType(DType.float32, ["batch", 16, "height", "width"], device=device),)) as g:
+            z = g.inputs[0].tensor
+            g.output(ops.cast(decoder(ops.cast(z, dtype)), DType.float32))
+        self.dev = dev
+        self.model = InferenceSession(devices=[dev]).load(g, weights_registry=decoder.state_dict())
+        print(f"VAE decoder ready in {time.monotonic() - t0:.1f}s")
+
+    def decode_float(self, latent: np.ndarray, vae_space: bool = False) -> np.ndarray:
+        """Model-space latent -> float image [H, W, 3] in [0, 1] (ComfyUI's VAEDecode).
+
+        `vae_space`: the latent already went through `latent_out` (as
+        ComfyUI's sampler output does).
+        """
+        from max.driver import Buffer
+
+        z = latent if vae_space else latent_out(latent)
+        buf = Buffer.from_numpy(np.ascontiguousarray(z, dtype=np.float32)).to(self.dev)
+        out = self.model.execute(buf)[0].to_numpy()  # [1, 3, H, W], about [-1, 1]
+        img = np.clip((np.clip(out, -1.0, 1.0) + 1.0) / 2.0, 0.0, 1.0)
+        return img[0].transpose(1, 2, 0)
+
+    def decode(self, latent: np.ndarray) -> np.ndarray:
+        return (self.decode_float(latent) * 255.0).round().clip(0, 255).astype(np.uint8)
