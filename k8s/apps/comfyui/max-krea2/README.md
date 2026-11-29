@@ -37,10 +37,15 @@ The bench.py `krea2_turbo` graph, 1024², 8 steps: NVFP4 DiT, Qwen3-VL-4B
 
 The wall time is loading: text encoder 6.4 s, DiT 9.7 s, VAE 3.3 s with
 MAX's compile cache warm (the first-ever compile takes minutes). The
-encoder (4.25 GiB, FP8 kept in memory) and the DiT do not fit the desktop's
-GPU together, so the prompt is encoded and the encoder freed (`del` returns
-all of it) before the DiT loads. A resident server would have to reload
-the encoder per prompt or move it off the GPU.
+encoder (3.5 GiB: FP8 kept in memory, embedding table on the host) and
+the DiT fit together only below ~1024²: at 1024² a DiT step needs a
+1.22 GiB arena, and with DiT + VAE + encoder resident ~1 GiB short of that
+beside a desktop (each graph's first execution also leaves ~1 GiB of
+persistent state). So the prompt is encoded and the encoder freed (`del`
+returns all of it) before sampling. A resident server keeps DiT + VAE and
+reloads the encoder per new prompt (~6 s), caching encodings. The VAE
+runs as three graphs because MAX allocates a graph's activation arena
+whole (2.2 GiB at 1024² as one graph).
 
 Pieces, each checked against ComfyUI v0.45.5 on the same prompt and noise:
 

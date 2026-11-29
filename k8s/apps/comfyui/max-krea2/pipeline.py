@@ -177,12 +177,29 @@ class VAEDecoder:
         device = DeviceRef.from_device(dev)
         decoder = QwenImageDecoder3d(AutoencoderKLQwenImageConfigBase(device=device, dtype=dtype))
         decoder.load_state_dict(sd, weight_alignment=1, strict=True)
-        with Graph("krea2_vae_decoder", input_types=(
-                TensorType(DType.float32, ["batch", 16, "height", "width"], device=device),)) as g:
-            z = g.inputs[0].tensor
-            g.output(ops.cast(decoder(ops.cast(z, dtype)), DType.float32))
+
+        # Three graphs instead of one: each graph's activation arena is
+        # allocated whole, and the single-graph one is 2.2 GiB at 1024²,
+        # more than is left beside resident DiT + text encoder. Same math.
+        def low(x):  # latent -> [B, 192, 4h, 4w]
+            x = decoder.conv_in(decoder.post_quant_conv(ops.cast(x, dtype)))
+            x = decoder.mid_block(x)
+            return decoder.up_blocks[1](decoder.up_blocks[0](x))
+
+        def head(x):  # [B, 96, 8h, 8w] -> RGB
+            x = ops.silu(decoder.norm_out(decoder.up_blocks[3](x)))
+            return ops.cast(decoder.conv_out(x), DType.float32)
+
+        stages = [(DType.float32, 16, low), (dtype, 192, decoder.up_blocks[2]), (dtype, 96, head)]
+        session = InferenceSession(devices=[dev])
+        weights = decoder.state_dict()
+        self.stages = []
+        for i, (in_dtype, ch, fn) in enumerate(stages):
+            with Graph(f"krea2_vae_decoder_{i}", input_types=(
+                    TensorType(in_dtype, ["batch", ch, "height", "width"], device=device),)) as g:
+                g.output(fn(g.inputs[0].tensor))
+            self.stages.append(session.load(g, weights_registry=weights))
         self.dev = dev
-        self.model = InferenceSession(devices=[dev]).load(g, weights_registry=decoder.state_dict())
         print(f"VAE decoder ready in {time.monotonic() - t0:.1f}s")
 
     def decode_float(self, latent: np.ndarray, vae_space: bool = False) -> np.ndarray:
@@ -195,7 +212,9 @@ class VAEDecoder:
 
         z = latent if vae_space else latent_out(latent)
         buf = Buffer.from_numpy(np.ascontiguousarray(z, dtype=np.float32)).to(self.dev)
-        out = self.model.execute(buf)[0].to_numpy()  # [1, 3, H, W], about [-1, 1]
+        for stage in self.stages:
+            buf = stage.execute(buf)[0]
+        out = buf.to_numpy()  # [1, 3, H, W], about [-1, 1]
         img = np.clip((np.clip(out, -1.0, 1.0) + 1.0) / 2.0, 0.0, 1.0)
         return img[0].transpose(1, 2, 0)
 

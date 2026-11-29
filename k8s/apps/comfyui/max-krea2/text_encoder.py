@@ -15,7 +15,8 @@ DeepStack do not take part. The transformer is MAX's own encoder-only
 Qwen3 (`qwen3_modulev3.text_encoder`), truncated to the 35 layers the taps
 need, with its projections swapped for krea2's per-forward FP8 dequant
 (`RuntimeDequantFP8Linear`), so the `fp8_scaled` weights stay FP8 in
-memory: ~4.3 GB instead of ~7.8 GB as BF16.
+memory, and the embedding table stays on the host (rows gathered per
+prompt): 3.5 GiB on the GPU instead of ~7.8 GB as BF16.
 
 Tokenization does not implement ComfyUI's "(text:1.2)" weight syntax.
 Task talos-config-02g7.2.
@@ -31,7 +32,7 @@ import numpy as np
 from max.dtype import DType
 from max.experimental import functional as F
 from max.experimental.tensor import Tensor
-from max.graph import DeviceRef
+from max.graph import DeviceRef, TensorType
 from max.graph.weights import load_weights
 
 import krea2
@@ -95,8 +96,23 @@ class Krea2TextEncoder:
         )
 
         class Encoder(Qwen3TextEncoderTransformer):
-            def forward(self, tokens: Tensor, attention_bias: Tensor) -> Tensor:
-                return super().forward(tokens, attention_bias)[0].cast(DType.float32)
+            """Takes the token embeddings instead of the tokens: the 151936-row
+            table (0.73 GiB) stays on the host, where gathering ~50 rows is
+            free, so the encoder fits on the GPU beside the DiT."""
+
+            def input_types(self):
+                return (TensorType(DType.float32, ["seq", 2560], device=self.device),
+                        TensorType(DType.float32, [1, 1, "seq", "seq"], device=self.device))
+
+            def forward(self, h: Tensor, attention_bias: Tensor) -> Tensor:
+                h, taps = h.cast(DType.bfloat16), {}
+                for i, layer in enumerate(self.layers):
+                    if i in TAPS:  # HF hidden_states[i]: the input of layer i
+                        taps[i] = h
+                    h = layer(h, self.rope, attention_bias)
+                taps[len(self.layers)] = h
+                stacked = F.stack([taps[t] for t in TAPS], axis=1)  # [S, 12, D]
+                return F.reshape(stacked, [1, h.shape[0], len(TAPS) * 2560]).cast(DType.float32)
 
         sd = {}
         for k, w in load_weights([Path(ckpt)]).items():
@@ -107,10 +123,14 @@ class Krea2TextEncoder:
                 continue
             if k.startswith("layers.") and int(k.split(".")[1]) >= layers:
                 continue
+            if k == "embed_tokens.weight":  # bf16 bits, widened per lookup
+                self.embed = w.data().to_buffer().view(DType.uint16).to_numpy().copy()
+                continue
             sd[k] = w.data()
 
         with F.lazy():
             model = Encoder(config)
+            del model.embed_tokens
             model.rope = DeviceRope(dim=2560, n_heads=32, theta=config.rope_theta, max_seq_len=config.max_seq_len,
                                     device=dev, head_dim=128, interleaved=False)
             for block in model.layers:
@@ -131,7 +151,8 @@ class Krea2TextEncoder:
     def encode(self, prompt: str) -> np.ndarray:
         """prompt -> DiT conditioning [1, seq, 12 * 2560] float32."""
         tokens = self.tokenize(prompt)
-        ids = Tensor.from_dlpack(np.asarray(tokens, dtype=np.int64)).to(self.dev)
+        h = (self.embed[np.asarray(tokens)].astype(np.uint32) << 16).view(np.float32)
+        h = Tensor.from_dlpack(np.ascontiguousarray(h)).to(self.dev)
         bias = Tensor.from_dlpack(self._bias(np.ones(len(tokens), dtype=np.bool_))).to(self.dev)
-        out = self.run(ids, bias).to_numpy()
+        out = self.run(h, bias).to_numpy()
         return out[:, template_end(tokens):]

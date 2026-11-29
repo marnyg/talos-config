@@ -3,7 +3,7 @@
 
     ./run.sh generate.py --prompt "a red fox in fresh snow" --seed 1 --out /tmp/fox.png
 
-The text encoder (4.25 GiB) and the DiT do not fit the desktop's GPU
+The text encoder (3.5 GiB) and the DiT do not fit the desktop's GPU
 together, so the prompt is encoded first and the encoder freed before the
 DiT loads. --cond takes the conditioning from a ComfyUI dump instead.
 
@@ -91,7 +91,7 @@ else:
     cond = te.encode(prompt)
     print(f"text encode {time.monotonic() - t0:.2f}s, {cond.shape[1]} tokens")
     del te
-    gc.collect()  # frees its 4.25 GiB before the DiT loads
+    gc.collect()  # frees its 3.5 GiB before the DiT loads
     if ref is not None and cond.shape == ref["cond"].shape:
         print(f"cond cos vs ComfyUI {cosine(cond, ref['cond']):.6f}")
 lh, lw = a.height // 8, a.width // 8
