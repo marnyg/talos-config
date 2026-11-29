@@ -261,9 +261,9 @@
   `resolvectl query cp1.mesh.internal` is the probe — plain `dig`
   bypasses resolved's routing). Re-enroll: `talos-mesh-enroll
   -reenroll`. The unit is gated on `kit.json`: after the first enroll,
-  `sudo systemctl start talos-mesh` once. Kubeconfig here still points
-  at the dead nebula IP — pass `--server https://cp1.mesh.internal:6443`
-  or run `nix run .#kubeconfig`.
+  `sudo systemctl start talos-mesh` once. Kubeconfig here: cluster
+  `homelab` points at `https://cp1.mesh.internal:6443` since 2026-11-29
+  (was the dead nebula IP; `nix run .#kubeconfig` regenerates).
 - 2026-10-03 — **When the mesh is down, LAN-direct still works from this <!-- stale? -->
   box** (invariant 4 exercised): `talosctl -e 10.0.0.68 -n 10.0.0.68`
   with `talos/talosconfig`; apid has request forwarding off, so each
@@ -615,11 +615,12 @@
   spike `qx5c` decides how actors get admitted before it is enforced.
   A hub deploy re-seals it: sign at `/status` afterwards.
 - 2026-10-17 — **nix2container `perms` regexes see the STORE path**
-  (`/nix/store/…-sandbox-agent-scratch/tmp`), not the image path:
+  (`/nix/store/…-agent-child-scratch/tmp`), not the image path:
   `^/tmp$` matches nothing, silently. And a `perms` entry refuses a
   tree that shares a directory with another `copyToRoot` entry (`/etc`
   via `cacert`), so writable dirs get their own derivation
-  (`k8s/apps/sandbox/image.nix` `scratch`). Verify on the box:
+  (sap's `agent/sandbox/image.nix` `scratch` since `oke7`; talos's
+  agent-run inherits those dirs). Verify on the box:
   `docker run --rm --entrypoint /bin/sh <image> -c 'ls -ld /tmp'`.
 - 2026-10-17 — **Agent-child acceptance recipe** (e6pu, passed): build
   `nix build .#actors-bin -o /tmp/actors-bin` on the Mac, then

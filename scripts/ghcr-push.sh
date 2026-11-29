@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Build a nix2container image (x86_64-linux) and push it to ghcr.io,
-# then print it by digest. Shared by k8s/apps/gateway/build.sh and
-# actors/build.sh; fly/deploy.sh's shape: the build runs on a linux nix
+# then print it by digest. Shared by the k8s/apps/*/build.sh drivers
+# (gateway, sandbox, …; sap keeps its own copy for its images);
+# fly/deploy.sh's shape: the build runs on a linux nix
 # store over ssh from a laptop, the push where the closure is, with the
 # registry token handed over stdin into a throwaway auth file.
 #
 #   scripts/ghcr-push.sh <flake attr> <ghcr repo>
-#   scripts/ghcr-push.sh .#packages.x86_64-linux.actors-image marnyg/sap-actors
+#   scripts/ghcr-push.sh .#packages.x86_64-linux.agent-run-image marnyg/agent-run
 #
 #   HUB_BUILDER=mar@nixos   build + push on that box (else: this host)
 #   GHCR_TOKEN / GHCR_USER  else the pair docker keeps for ghcr.io:
