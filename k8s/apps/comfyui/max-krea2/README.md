@@ -45,7 +45,12 @@ persistent state). So the prompt is encoded and the encoder freed (`del`
 returns all of it) before sampling. A resident server keeps DiT + VAE and
 reloads the encoder per new prompt (~6 s), caching encodings. The VAE
 runs as three graphs because MAX allocates a graph's activation arena
-whole (2.2 GiB at 1024² as one graph).
+whole (2.2 GiB at 1024² as one graph). Above 1024² it decodes in overlapping 768² tiles,
+feathered across a 128 px overlap (51.8 dB against the untiled decode at
+1024²): MAX keeps the DiT's activation arena reserved after a run, and
+an untiled VAE needs ~1.9 GiB at 1280². With that, sizes up to 1536²
+(2.4 MP) run beside the desktop; 1792² only sometimes, 2048² never
+(the DiT asks for one 5.4 GB arena).
 
 Pieces, each checked against ComfyUI v0.45.5 on the same prompt and noise:
 

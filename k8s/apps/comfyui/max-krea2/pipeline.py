@@ -220,15 +220,61 @@ class VAEDecoder:
         `vae_space`: the latent already went through `latent_out` (as
         ComfyUI's sampler output does).
         """
+        z = latent if vae_space else latent_out(latent)
+        h, w = z.shape[-2:]
+        if h * w > self.tile_above:
+            out = self._tiled(z)
+        else:
+            out = self._decode(z)
+        img = np.clip((np.clip(out, -1.0, 1.0) + 1.0) / 2.0, 0.0, 1.0)
+        return img[0].transpose(1, 2, 0)
+
+    tile_above = 128 * 128  # latent pixels; larger latents decode in tiles
+    tile, overlap = 96, 16  # latent pixels (768 / 128 image pixels)
+
+    def _tiled(self, z: np.ndarray) -> np.ndarray:
+        """Overlapping tiles, linearly feathered across the overlap: bounds the
+        activation arena (~2 GiB untiled at 1280²) by the tile size. Not
+        bit-exact (each tile's mid-block attention sees only the tile)."""
+        _, _, h, w = z.shape
+        t, o = self.tile, self.overlap
+
+        def starts(n):
+            if n <= t:
+                return [0]
+            s = list(range(0, n - t, t - o))
+            return s + [n - t]
+
+        def ramp(n, first, last):  # weights along one axis of a tile, image pixels
+            r = np.ones(n, dtype=np.float32)
+            f = o * 8
+            edge = (np.arange(f, dtype=np.float32) + 0.5) / f
+            if not first:
+                r[:f] = edge
+            if not last:
+                r[-f:] = edge[::-1]
+            return r
+
+        out = np.zeros((1, 3, h * 8, w * 8), dtype=np.float32)
+        weight = np.zeros((h * 8, w * 8), dtype=np.float32)
+        ys, xs = starts(h), starts(w)
+        for y in ys:
+            for x in xs:
+                th, tw = min(t, h), min(t, w)
+                tile = self._decode(z[:, :, y:y + th, x:x + tw])
+                m = np.outer(ramp(th * 8, y == ys[0], y == ys[-1]), ramp(tw * 8, x == xs[0], x == xs[-1]))
+                out[:, :, y * 8:(y + th) * 8, x * 8:(x + tw) * 8] += tile * m
+                weight[y * 8:(y + th) * 8, x * 8:(x + tw) * 8] += m
+                self.dev.synchronize()
+        return out / weight
+
+    def _decode(self, z: np.ndarray) -> np.ndarray:
         from max.driver import Buffer
 
-        z = latent if vae_space else latent_out(latent)
         buf = Buffer.from_numpy(np.ascontiguousarray(z, dtype=np.float32)).to(self.dev)
         for stage in self.stages:
             buf = stage.execute(buf)[0]
-        out = buf.to_numpy()  # [1, 3, H, W], about [-1, 1]
-        img = np.clip((np.clip(out, -1.0, 1.0) + 1.0) / 2.0, 0.0, 1.0)
-        return img[0].transpose(1, 2, 0)
+        return buf.to_numpy()  # [1, 3, H, W], about [-1, 1]
 
     def decode(self, latent: np.ndarray) -> np.ndarray:
         return (self.decode_float(latent) * 255.0).round().clip(0, 255).astype(np.uint8)
