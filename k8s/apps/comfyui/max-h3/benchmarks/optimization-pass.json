@@ -1,0 +1,57 @@
+{
+  "date": "2026-11-29",
+  "bead": "talos-config-5zih",
+  "device": "desktop-5070ti, desktop session running (~1.3 GiB VRAM in use)",
+  "stack": {
+    "max": "26.7.0",
+    "comfyui": "0.45.5",
+    "torch": "2.14.1+cu130",
+    "checkpoint": "minimax_h3_image_pruned_w4a8.safetensors"
+  },
+  "units": "milliseconds, synchronized warm runs; MAX median of the listed runs, Comfy median of ten CUDA-event runs",
+  "projection": {
+    "shape": {"M": 64, "K": 7168, "N": 5376},
+    "layer": "blocks.0.attn.out_proj",
+    "max_w4a8_before": 0.27,
+    "max_w4a8": 0.165,
+    "max_mma_kernel_only": 0.144,
+    "comfy_w4a8": 0.183,
+    "cosine": 0.99999672
+  },
+  "block_projections": {
+    "source": "micro_w4a8.py: the four projections of blocks.0, summed",
+    "results": [
+      {"rows": 320, "linear_before": 5.799, "linear": 2.029, "full_before": 6.056, "full": 2.157},
+      {"rows": 1280, "linear_before": 21.797, "linear": 4.411, "full_before": 23.164, "full": 5.590},
+      {"rows": 4352, "linear_before": 74.522, "linear": 14.307, "full_before": 79.698, "full": 19.090}
+    ],
+    "bit_exact_vs_previous_kernels": true
+  },
+  "two_block_dit": {
+    "shape": {"text_tokens": 64, "target_image_tokens": 256, "total_tokens": 320},
+    "max_w4a8_before": 15.0,
+    "max_w4a8": 6.6,
+    "max_bf16": 8.3,
+    "comfy_w4a8": 7.519,
+    "cosine_vs_comfy_w4a8": 0.99996823,
+    "with_reference_image_384_tokens": {"max_w4a8": 6.8, "cosine_vs_comfy_w4a8": 0.99996841}
+  },
+  "full_50_block_dit": [
+    {"total_tokens": 320, "max_w4a8_before": 321.0, "max_w4a8": 104.0, "comfy_w4a8": 102.541,
+     "cosine": 0.99209929, "rel_l2": 0.125646, "cosine_before": 0.99363536,
+     "schedule_cosine": [0.99781471, 0.99626201, 0.99744606, 0.99209929, 0.99907064, 0.99940950],
+     "schedule_cosine_before": [0.99827290, 0.99285185, 0.99718136, 0.99363536, 0.99906951, 0.99940270],
+     "max_free_pool_mib_after_runs": 768, "comfy_peak_allocated_gib": 13.122},
+    {"total_tokens": 1280, "max_w4a8_before": "OOM: 5.50 GB single allocation", "max_w4a8": 295.0, "comfy_w4a8": 248.657,
+     "cosine": 0.99611390, "rel_l2": 0.0881118,
+     "max_free_pool_mib_after_runs": 512, "comfy_peak_allocated_gib": 13.225},
+    {"total_tokens": 4352, "max_w4a8_before": "OOM: 18.76 GB single allocation", "max_w4a8": 1209.0, "comfy_w4a8": 868.080,
+     "cosine": 0.99547076, "rel_l2": 0.0951803,
+     "max_free_pool_mib_after_runs": 1024, "comfy_peak_allocated_gib": 13.567}
+  ],
+  "intermediate": {
+    "projection_and_convrot_kernels_only_50_blocks_320_tokens": {"max_w4a8": 113.0, "cosine": 0.99363536,
+      "note": "all six schedule cosines identical to the pre-pass values; the AdaLN kernels account for the rest"}
+  },
+  "not_remeasured": ["w2-3070", "w1-3070-mobile"]
+}

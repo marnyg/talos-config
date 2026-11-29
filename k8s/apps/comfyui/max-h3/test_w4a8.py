@@ -18,7 +18,7 @@ BF16 = DType.bfloat16
 FP32 = DType.float32
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--stage", choices=("dequant", "rotate", "quant", "mma", "mma-fused", "full", "full-fp32"), required=True)
+ap.add_argument("--stage", choices=("dequant", "rotate", "quant", "prep", "mma", "mma-fused", "full", "full-fp32"), required=True)
 ap.add_argument("--ckpt", default=os.path.expanduser(
     "~/disks/1TB-2024/ai/models/diffusion_models/minimax_h3_image_pruned_w4a8.safetensors"))
 ap.add_argument("--ref", default="/tmp/h3-w4a8-ref.npz")
@@ -48,6 +48,13 @@ def rotate(x):
 def quant(x):
     return custom(
         "h3_int8_quant", [x],
+        [TensorType(DType.int8, [M, K], dev), TensorType(FP32, [M], dev)],
+    )
+
+
+def prep(x):
+    return custom(
+        "h3_convrot_quant", [x],
         [TensorType(DType.int8, [M, K], dev), TensorType(FP32, [M], dev)],
     )
 
@@ -91,6 +98,8 @@ class Projection(Module[..., Tensor]):
             return rotate(args[0].cast(BF16)).cast(FP32)
         if a.stage == "quant":
             return quant(args[0].cast(BF16))[0]
+        if a.stage == "prep":
+            return prep(args[0].cast(BF16))[0]
         if a.stage == "dequant":
             return dequant(*args)
         if a.stage == "mma":
@@ -102,13 +111,12 @@ class Projection(Module[..., Tensor]):
             rotated = rotate_fp32(x.cast(BF16))
             xq, xs = quant_fp32(rotated)
         else:
-            rotated = rotate(x.cast(BF16))
-            xq, xs = quant(rotated)
+            xq, xs = prep(x.cast(BF16))
         return fused_linear(xq, xs, w, s, cb, channel).cast(FP32)
 
 
-if a.stage in ("rotate", "quant"):
-    input_arrays = (ref["x"] if a.stage == "rotate" else ref["rotated"],)
+if a.stage in ("rotate", "quant", "prep"):
+    input_arrays = (ref["rotated"] if a.stage == "quant" else ref["x"],)
     input_types = (TensorType(FP32, [M, K], dev),)
 elif a.stage == "dequant":
     input_arrays = (weight, scales, codebook)
@@ -163,6 +171,7 @@ got = result.to_numpy()
 
 expected = {
     "dequant": ref["wq"], "rotate": ref["rotated"], "quant": ref["xq_unfused"],
+    "prep": ref["xq_unfused"],
     "mma": ref["acc"], "mma-fused": ref["acc"],
     "full": ref["out"], "full-fp32": ref["out"],
 }[a.stage]

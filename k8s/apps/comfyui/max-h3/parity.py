@@ -107,7 +107,7 @@ run = model.compile(
         target_rows=prepared["target_indices"].shape[0],
     ),
     weights=sd,
-    custom_extensions=[h3.KERNELS] if a.quant == "w4a8" else (),
+    custom_extensions=[h3.KERNELS],
 )
 print(f"compile: {time.monotonic() - t0:.1f}s", dev.stats)
 
@@ -126,7 +126,7 @@ def timed_run(step_inputs, label):
     result = run(*step_inputs)
     dev.synchronize()
     elapsed = time.monotonic() - t0
-    print(f"{label}: {elapsed:.3f}s")
+    print(f"{label}: {elapsed * 1e3:.1f} ms")
     return result, elapsed
 
 

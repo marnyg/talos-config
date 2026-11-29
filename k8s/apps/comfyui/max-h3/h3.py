@@ -129,12 +129,8 @@ class W4A8Linear(Module[[Tensor], Tensor]):
 
     def forward(self, x: Tensor) -> Tensor:
         m, k, n = x.shape[0], x.shape[1], self.weight.shape[0]
-        rotated = F.custom(
-            "h3_convrot256", device=x.device, values=[x],
-            out_types=[TensorType(BF16, [m, k], x.device)],
-        )[0]
         xq, xs = F.custom(
-            "h3_int8_quant", device=x.device, values=[rotated],
+            "h3_convrot_quant", device=x.device, values=[x],
             out_types=[
                 TensorType(DType.int8, [m, k], x.device),
                 TensorType(FP32, [m], x.device),
@@ -191,17 +187,41 @@ class MLP(Module[[Tensor], Tensor]):
         return self.fc2(F.silu(gate) * up)
 
 
-class AdaLNProj(Module[[Tensor], list[Tensor]]):
+class AdaLNProj(Module[[Tensor], Tensor]):
+    """t_emb -> FP32 [time levels * modalities, expand * HIDDEN] table.
+
+    Row `level * modalities + tag` holds `expand` HIDDEN-wide chunks. The
+    table stays this small: `adaln_affine` and `adaln_gated_add` index it by
+    token instead of gathering per-token copies.
+    """
+
     def __init__(self, expand: int, modalities: int) -> None:
         self.expand = expand
         self.modalities = modalities
         self.linear = CurveLinear(expand * HIDDEN * modalities)
 
-    def forward(self, t_emb: Tensor) -> list[Tensor]:
+    def forward(self, t_emb: Tensor) -> Tensor:
         levels = t_emb.shape[0]
         x = self.linear(t_emb)  # no SiLU for curve-table checkpoints
-        x = F.reshape(x, [levels * self.modalities, self.expand * HIDDEN])
-        return F.chunk(x, self.expand, axis=-1)
+        return F.reshape(x, [levels * self.modalities, self.expand * HIDDEN])
+
+
+def adaln_affine(x: Tensor, table: Tensor, rows: Tensor, scale: int, shift: int) -> Tensor:
+    """x * (1 + table[rows, scale chunk]) + table[rows, shift chunk], in BF16."""
+    return F.custom(
+        "h3_adaln_affine", device=x.device, values=[x, table, rows],
+        out_types=[TensorType(BF16, x.shape, x.device)],
+        parameters={"scale_chunk": scale, "shift_chunk": shift},
+    )[0]
+
+
+def adaln_gated_add(x: Tensor, y: Tensor, table: Tensor, rows: Tensor, gate: int) -> Tensor:
+    """x + y * table[rows, gate chunk], in BF16."""
+    return F.custom(
+        "h3_adaln_gated_add", device=x.device, values=[x, y, table, rows],
+        out_types=[TensorType(BF16, x.shape, x.device)],
+        parameters={"gate_chunk": gate},
+    )[0]
 
 
 class RefinerBlock(Module[[Tensor], Tensor]):
@@ -239,15 +259,12 @@ class DiTBlock(Module[..., Tensor]):
         self, x: Tensor, t_emb: Tensor, mod_indices: Tensor,
         rope: tuple[Tensor, Tensor],
     ) -> Tensor:
-        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(t_emb)
-        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = [
-            F.gather(v, mod_indices, axis=0).cast(BF16)
-            for v in (shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp)
-        ]
-        h = self.norm1(x) * (1.0 + scale_msa) + shift_msa
-        x = x + self.attn(h, rope) * gate_msa
-        h = self.norm2(x) * (1.0 + scale_mlp) + shift_mlp
-        return x + self.mlp(h) * gate_mlp
+        # Chunks: shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp.
+        table = self.adaln_proj(t_emb)
+        h = adaln_affine(self.norm1(x), table, mod_indices, scale=1, shift=0)
+        x = adaln_gated_add(x, self.attn(h, rope), table, mod_indices, gate=2)
+        h = adaln_affine(self.norm2(x), table, mod_indices, scale=4, shift=3)
+        return adaln_gated_add(x, self.mlp(h), table, mod_indices, gate=5)
 
 
 class FinalLayer(Module[..., Tensor]):
@@ -259,11 +276,9 @@ class FinalLayer(Module[..., Tensor]):
         self, x: Tensor, t_emb: Tensor, target_indices: Tensor,
         pdd_weight: Tensor, pdd_bias: Tensor,
     ) -> Tensor:
-        shift, scale = self.adaln_proj(t_emb)
-        shift = F.gather(shift, target_indices, axis=0)
-        scale = F.gather(scale, target_indices, axis=0)
-        h = (self.norm(x) * (1.0 + scale.cast(BF16)) + shift.cast(BF16)).cast(FP32)
-        return h @ pdd_weight.T + pdd_bias
+        table = self.adaln_proj(t_emb)  # chunks: shift, scale
+        h = adaln_affine(self.norm(x), table, target_indices, scale=1, shift=0)
+        return h.cast(FP32) @ pdd_weight.T + pdd_bias
 
 
 class H3ImageDiT(Module[..., Tensor]):
