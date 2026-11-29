@@ -2,8 +2,8 @@
 # as a plain Job-shaped workload under RuntimeClass kata — its own guest
 # kernel, the OpenRouter key from a sealed secret, a throwaway
 # workspace, a deadline. No orchestrator, no UI, no protocol binary:
-# that is the point of v0. The agent-as-child (child beat beside pi,
-# spawned by sap-provisioner) is the follow-up, not this file.
+# that is the point of v0. The agent-as-child (sap's agent-child image,
+# spawned by sap-provisioner for sap-parent) is not this file.
 #
 # Why a suspended CronJob: ArgoCD owns a pod *template*, not a run. A
 # Job in git would fire once at sync and then be immutable; a CronJob
@@ -74,9 +74,11 @@ spec:
               type: RuntimeDefault
           containers:
             - name: agent
-              # sap's actors/sandbox/build.sh prints the @digest to pin here (the same
-              # string as the sap-provisioner -outfit and sap-parent -image pins).
-              image: ghcr.io/marnyg/sandbox-agent@sha256:feb83bdc66cc429bda32f4547436f5650cf584536d7103d6c073a6877e5de969
+              # agent-run: sap's agent-child + the batch/tmux modes
+              # (image.nix beside this file); build.sh prints the @digest.
+              # Not the child pins (sap-provisioner -outfit, sap-parent
+              # -image): those name agent-child itself.
+              image: ghcr.io/marnyg/agent-run@sha256:4eaf96462da1a24bc6e6d2980cecacd0d8a691d867d6207881629bd71499c0d2
               env:
                 - name: AGENT_MODEL
                   value: anthropic/claude-sonnet-4.6
