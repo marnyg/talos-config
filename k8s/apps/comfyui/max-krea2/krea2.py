@@ -372,6 +372,7 @@ class SwiGLU(Module[[Tensor], Tensor]):
     def __init__(self, dim: int, multiplier: int, quant: str, multiple: int = 128) -> None:
         mlp = int(2 * dim / 3) * multiplier
         mlp = multiple * ((mlp + multiple - 1) // multiple)
+        self.dim, self.hidden = dim, mlp
         self.gate = make_linear(dim, mlp, quant)
         self.up = make_linear(dim, mlp, quant)
         self.down = make_linear(mlp, dim, quant, full_precision=True)
@@ -422,7 +423,7 @@ class Attention(Module[..., Tensor]):
     """GQA + per-head QK-norm + RoPE + sigmoid-gated output."""
 
     def __init__(self, dim: int, heads: int, kvheads: int, quant: str) -> None:
-        self.heads, self.kvheads = heads, kvheads
+        self.dim, self.heads, self.kvheads = dim, heads, kvheads
         # bf16 and fp8_scaled stay pure MAX graph: the baseline to beat.
         self.kernel_rope = quant not in ("bf16", "fp8_scaled")
         self.wq = make_linear(dim, HEAD_DIM * heads, quant)
@@ -537,6 +538,7 @@ class Krea2DiT(Module[..., Tensor]):
                  kvheads: int = 12, multiplier: int = 4, layers: int = 28, patch: int = 2, channels: int = 16,
                  txtlayers: int = 12, txtheads: int = 20, txtkvheads: int = 20, quant: str = "fp8_scaled") -> None:
         self.features, self.tdim, self.txtdim, self.txtlayers = features, tdim, txtdim, txtlayers
+        self.lora_sizes = None  # (A, B) flat input sizes once install_lora() ran
         self.in_dim = channels * patch * patch
         self.first = Linear(self.in_dim, features, bias=True)
         self.blocks = ModuleList(
@@ -557,11 +559,13 @@ class Krea2DiT(Module[..., Tensor]):
             TensorType(DType.float32, ["batch", self.tdim], device),                # sinusoid timestep embedding
             TensorType(DType.float32, ["seq_len", HEAD_DIM // 2], device),          # rope cos, text then image
             TensorType(DType.float32, ["seq_len", HEAD_DIM // 2], device),          # rope sin
-        )
+        ) + tuple(TensorType(BF16, [n], device) for n in (self.lora_sizes or ()))  # packed LoRA A, B
 
-    def forward(self, img: Tensor, context: Tensor, temb: Tensor, rope_cos: Tensor, rope_sin: Tensor) -> Tensor:
+    def forward(self, img: Tensor, context: Tensor, temb: Tensor, rope_cos: Tensor, rope_sin: Tensor,
+                lora_a: Tensor | None = None, lora_b: Tensor | None = None) -> Tensor:
         # float32 at the graph boundary, bf16 inside: a cast outside a compiled
         # graph goes through MAX's eager compile pool.
+        _LORA.update(a=lora_a, b=lora_b)  # read by LoraLinear while this traces
         img, context, temb = img.cast(BF16), context.cast(BF16), temb.cast(BF16)
         img = self.first(img)
         t = self.tmlp_out(F.gelu(self.tmlp_in(F.unsqueeze(temb, 1)), approximate="tanh"))  # [B, 1, features]
@@ -574,6 +578,84 @@ class Krea2DiT(Module[..., Tensor]):
         for blk in self.blocks:
             x = blk(x, tvec, (rope_cos, rope_sin))
         return self.last(x, t)[:, txt_len:, :].cast(DType.float32)
+
+
+# ---- LoRA: a low-rank side path, weights as graph inputs -----------------
+#
+# y = W x + B (A x). Not merged into W: most weights are NVFP4, and merging
+# means dequantize, add, requantize. The A/B of every targeted projection
+# are packed into two flat BF16 graph inputs at fixed offsets with a fixed
+# rank budget R, so switching LoRAs or strengths is an upload, not a
+# recompile; LoRAs stack by taking disjoint rank rows, and unused rows are
+# zero. Per target, A is stored transposed [in, R] and B as [R, out]
+# (strength folded in), so the graph needs no transposes.
+
+_LORA: dict[str, Tensor | None] = {}
+
+
+class LoraLinear(Module[[Tensor], Tensor]):
+    def __init__(self, base: Module, rank: int, a_off: int, b_off: int, n_in: int, n_out: int) -> None:
+        self.base = base
+        self.rank, self.a_off, self.b_off, self.n_in, self.n_out = rank, a_off, b_off, n_in, n_out
+
+    def forward(self, x: Tensor) -> Tensor:
+        y = self.base(x)
+        r, n_in, n_out = self.rank, self.n_in, self.n_out
+        a = F.reshape(_LORA["a"][self.a_off:self.a_off + n_in * r], [n_in, r])
+        b = F.reshape(_LORA["b"][self.b_off:self.b_off + r * n_out], [r, n_out])
+        lead = list(x.shape[:-1])
+        x2 = F.reshape(x, [functools.reduce(operator.mul, lead), n_in]).cast(BF16)
+        d = F.reshape((x2 @ a) @ b, [*lead, n_out])
+        return y + d.cast(y.dtype)
+
+
+def lora_targets(model: "Krea2DiT"):
+    """(path, parent, attr, in, out) of every projection a Krea 2 LoRA can touch."""
+    def block(prefix, blk):
+        at, mlp = blk.attn, blk.mlp
+        kv = at.kvheads * HEAD_DIM
+        for name, n_in, n_out in (("wq", at.dim, at.heads * HEAD_DIM), ("wk", at.dim, kv), ("wv", at.dim, kv),
+                                  ("gate", at.dim, at.dim), ("wo", at.dim, at.dim)):
+            yield f"{prefix}.attn.{name}", at, name, n_in, n_out
+        for name, n_in, n_out in (("gate", mlp.dim, mlp.hidden), ("up", mlp.dim, mlp.hidden),
+                                  ("down", mlp.hidden, mlp.dim)):
+            yield f"{prefix}.mlp.{name}", mlp, name, n_in, n_out
+
+    for i, blk in enumerate(model.blocks):
+        yield from block(f"blocks.{i}", blk)
+    for kind in ("layerwise_blocks", "refiner_blocks"):
+        for i, blk in enumerate(getattr(model.txtfusion, kind)):
+            yield from block(f"txtfusion.{kind}.{i}", blk)
+    f, txt = model.features, model.txtdim
+    yield "first", model, "first", model.in_dim, f
+    yield "tmlp_in", model, "tmlp_in", model.tdim, f
+    yield "tmlp_out", model, "tmlp_out", f, f
+    yield "tproj", model, "tproj", f, 6 * f
+    yield "txtmlp_in", model, "txtmlp_in", txt, f
+    yield "txtmlp_out", model, "txtmlp_out", f, f
+    yield "txtfusion.projector", model.txtfusion, "projector", model.txtlayers, 1
+    yield "last.linear", model.last, "linear", f, model.in_dim
+
+
+def install_lora(model: "Krea2DiT", rank: int) -> dict[str, tuple[int, int, int, int]]:
+    """Wrap every target in LoraLinear (call inside F.lazy(), before .to()).
+
+    Returns the layout {path: (a_off, b_off, in, out)} for the host packer.
+    Parameter paths gain a `.base`: remap checkpoints with `lora_weight_key`.
+    """
+    layout, a, b = {}, 0, 0
+    for path, parent, attr, n_in, n_out in list(lora_targets(model)):
+        setattr(parent, attr, LoraLinear(getattr(parent, attr), rank, a, b, n_in, n_out))
+        layout[path] = (a, b, n_in, n_out)
+        a, b = a + n_in * rank, b + rank * n_out
+    model.lora_sizes = (a, b)
+    return layout
+
+
+def lora_weight_key(key: str, layout: dict) -> str:
+    """Checkpoint key -> parameter path once its module is LoRA-wrapped."""
+    module, param = key.rsplit(".", 1)
+    return f"{module}.base.{param}" if module in layout else key
 
 
 # ---- host side ---------------------------------------------------------

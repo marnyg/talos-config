@@ -33,6 +33,7 @@ ap.add_argument("--latent", type=int, help="latent H=W without --ref (default: 1
 ap.add_argument("--txt", type=int, help="text tokens without --ref (default: 256)")
 ap.add_argument("--save", help="optionally save the unpatchified output as .npy")
 ap.add_argument("--runs", type=int, default=3)
+ap.add_argument("--lora", metavar="FILE[:STRENGTH]", help="LoRA side path (rank budget 64)")
 a = ap.parse_args()
 if not a.ckpt:
     name = "krea2_turbo_nvfp4.safetensors" if a.quant.startswith("nvfp4") else "krea2_turbo_fp8_scaled.safetensors"
@@ -41,9 +42,19 @@ if not a.ckpt:
 dev = Accelerator()
 print("device", dev, dev.stats)
 
+lora_inputs = ()
+if a.lora:
+    import pipeline
+
+    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, layers=a.layers, lora_rank=64)
+    path, _, strength = a.lora.partition(":")
+    a_bits, b_bits, warnings = packer.pack([(Path(path), float(strength or 1.0))])
+    print("LoRA warnings:", warnings)
+    lora_inputs = (packer.to_device(a_bits, dev), packer.to_device(b_bits, dev))
+
 t0 = time.monotonic()
 sd = {}
-for k, w in load_weights([Path(a.ckpt)]).items():
+for k, w in ([] if a.lora else load_weights([Path(a.ckpt)]).items()):
     if k.startswith("blocks.") and int(k.split(".")[1]) >= a.layers:
         continue
     w = w.data()
@@ -53,19 +64,20 @@ for k, w in load_weights([Path(a.ckpt)]).items():
 sd = krea2.remap_keys(sd)
 print(f"weights mapped: {len(sd)} tensors, {time.monotonic() - t0:.1f}s")
 
-t0 = time.monotonic()
-with F.lazy():
-    model = krea2.Krea2DiT(layers=a.layers, quant=a.quant)
-    model.to(dev)
-missing = set(dict(model.parameters)) - set(sd)
-extra = set(sd) - set(dict(model.parameters))
-print("missing", sorted(missing)[:8], "extra", sorted(extra)[:8])
-run = model.compile(
-    *model.input_types(dev),
-    weights=sd,
-    custom_extensions=[krea2.KERNELS] if a.quant != "fp8_scaled" else (),
-)
-print(f"compile: {time.monotonic() - t0:.1f}s", dev.stats)
+if not a.lora:
+    t0 = time.monotonic()
+    with F.lazy():
+        model = krea2.Krea2DiT(layers=a.layers, quant=a.quant)
+        model.to(dev)
+    missing = set(dict(model.parameters)) - set(sd)
+    extra = set(sd) - set(dict(model.parameters))
+    print("missing", sorted(missing)[:8], "extra", sorted(extra)[:8])
+    run = model.compile(
+        *model.input_types(dev),
+        weights=sd,
+        custom_extensions=[krea2.KERNELS] if a.quant != "fp8_scaled" else (),
+    )
+    print(f"compile: {time.monotonic() - t0:.1f}s", dev.stats)
 
 if a.ref:
     ref = np.load(a.ref)
@@ -87,7 +99,7 @@ def gpu(arr):
 
 
 inputs = (gpu(krea2.patchify(x)), gpu(ctx.reshape(b, txt, 12, 2560)), gpu(krea2.timestep_embedding(t)),
-          gpu(cos), gpu(sin))
+          gpu(cos), gpu(sin)) + lora_inputs
 for i in range(a.runs):
     t0 = time.monotonic()
     out = run(*inputs).to_numpy()

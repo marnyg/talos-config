@@ -70,6 +70,34 @@ Pieces, each checked against ComfyUI v0.45.5 on the same prompt and noise:
 ./run.sh generate.py --ref /tmp/krea2-e2e.npz --out /tmp/max.png  # prompt + noise from the ref
 ```
 
+### LoRAs
+
+```sh
+./run.sh generate.py --prompt "neon drip style, a red fox in snow" \
+    --lora krea2_neondrip:1.0 --lora krea2_softwatercolor:0.8 --out /tmp/x.png
+```
+
+Not merged into the weights: `krea2.install_lora` wraps every projection a
+Krea 2 LoRA can touch (232 of them) in `y = W x + B (A x)`, with all A/B
+packed into two flat BF16 graph inputs (`lora.py`) under a fixed rank
+budget (`--lora-rank`, default 64). Switching LoRAs or strengths is an
+upload, not a recompile; LoRAs stack in disjoint rank rows. Reads
+diffusers/ai-toolkit, ComfyUI and kohya (`lora_down`/`lora_up`/`alpha`)
+names; `diff_b` bias deltas are skipped with a warning.
+
+- Cost: ~5% per step at rank 64 (0.876 vs 0.837 s, `generate.py`); first
+  compile of the LoRA graph 7.7 min, then cached; A+B ~450 MB on the GPU.
+- Exactness: against ComfyUI's 2-block W4A16 model with the LoRA added by
+  forward hooks (`ref_dump_nvfp4.py --w4a16 --lora`, i.e. the exact math),
+  the LoRA's contribution matches at cosine 0.97 / equal norm at strength
+  4, and the residual equals the no-LoRA noise floor (`parity.py --lora`).
+- ComfyUI itself is not the reference here: on NVFP4 layers it
+  dequantizes, adds and stochastically requantizes. A rank-32 delta is
+  ~0.8% of the weight, below one FP4 step, so the per-layer change it
+  applies has cosine ~0.04 with the true delta (unbiased on average, so
+  the style still shows). End to end the two images agree in style and
+  composition, not numerically (latent cosine 0.87).
+
 The MAX venv needs cuDNN for the VAE's convolutions (`nvidia-cudnn-cu13`,
 pinned; `run.sh` puts it on the library path). Seeds use NumPy's RNG, so a
 seed does not reproduce ComfyUI's image; `--ref` reuses its noise instead.

@@ -16,6 +16,8 @@ ap.add_argument("--unit-scale", action="store_true", help="match MAX's required 
 ap.add_argument("--w4a16", action="store_true", help="dequantize every layer and keep BF16 activations")
 ap.add_argument("--debug-block", action="store_true", help="save block 0 input, modulation and output")
 ap.add_argument("--benchmark", type=int, default=0, metavar="N", help="time N forwards with CUDA events")
+ap.add_argument("--lora", metavar="FILE[:STRENGTH]",
+                help="exact LoRA via forward hooks (y += s*B@A@x), not ComfyUI's requantizing merge")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -59,6 +61,30 @@ if a.unit_scale:
             module.input_scale = torch.nn.Parameter(
                 torch.ones((), device="cuda", dtype=torch.float32), requires_grad=False
             )
+
+if a.lora:
+    import comfy.utils
+
+    path, _, strength = a.lora.partition(":")
+    lsd = comfy.utils.load_torch_file(path)
+    key_map = comfy.utils.krea2_to_diffusers({"layers": a.layers})  # diffusers.weight -> comfy.weight
+    modules = dict(m.named_modules())
+    hooked = 0
+    for dk, ck in key_map.items():
+        base = "transformer." + dk[:-len(".weight")]
+        name = ck[:-len(".weight")]
+        if base + ".lora_A.weight" not in lsd or name not in modules:
+            continue
+        A = lsd[base + ".lora_A.weight"].float().cuda()
+        B = lsd[base + ".lora_B.weight"].float().cuda() * float(strength or 1.0)
+
+        def hook(module, args, output, A=A, B=B):
+            x = args[0].float()
+            return output + ((x @ A.T) @ B.T).to(output.dtype)
+
+        modules[name].register_forward_hook(hook)
+        hooked += 1
+    print("LoRA hooks:", hooked)
 
 debug = {}
 if a.debug_block:

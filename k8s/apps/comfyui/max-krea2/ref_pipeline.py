@@ -31,6 +31,8 @@ ap.add_argument("--seed", type=int, default=42)
 ap.add_argument("--width", type=int, default=1024)
 ap.add_argument("--height", type=int, default=1024)
 ap.add_argument("--steps", type=int, default=8)
+ap.add_argument("--lora", action="append", default=[], metavar="NAME[:STRENGTH]",
+                help="LoraLoaderModelOnly, name under models/loras (repeatable)")
 ap.add_argument("--cond-only", action="store_true", help="only encode the prompt (no DiT, no VAE)")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
@@ -67,6 +69,11 @@ if "pooled_output" in negative[0][1] and negative[0][1]["pooled_output"] is not 
     negative[0][1]["pooled_output"] = torch.zeros_like(negative[0][1]["pooled_output"])
 
 model = comfy.sd.load_diffusion_model(a.unet)
+for spec in a.lora:  # LoraLoaderModelOnly
+    name, _, strength = spec.partition(":")
+    lora_sd = comfy.utils.load_torch_file(f"{AI}/models/loras/{name.removesuffix('.safetensors')}.safetensors")
+    model, _ = comfy.sd.load_lora_for_models(model, None, lora_sd, float(strength or 1.0), 0)
+out["lora"] = np.array(",".join(a.lora))
 latent = torch.zeros([1, 4, a.height // 8, a.width // 8])  # EmptyLatentImage
 latent = comfy.sample.fix_empty_latent_channels(model, latent)
 noise = comfy.sample.prepare_noise(latent, a.seed)

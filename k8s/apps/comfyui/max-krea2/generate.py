@@ -39,6 +39,9 @@ ap.add_argument("--seed", type=int, default=0, help="numpy noise seed when --ref
 ap.add_argument("--width", type=int, default=1024)
 ap.add_argument("--height", type=int, default=1024)
 ap.add_argument("--steps", type=int, default=8)
+ap.add_argument("--lora", action="append", default=[], metavar="NAME[:STRENGTH]",
+                help="file, or name under models/loras (repeatable; ranks add up)")
+ap.add_argument("--lora-rank", type=int, default=64, help="rank budget of the LoRA side path")
 ap.add_argument("--vae-only", action="store_true", help="decode the reference's final latent only")
 ap.add_argument("--out", required=True, help="output PNG")
 a = ap.parse_args()
@@ -106,9 +109,22 @@ sigmas = pipeline.flux_sigmas(a.steps)
 if ref is not None:
     print("sigmas max|d| vs ComfyUI:", float(np.abs(sigmas - ref["sigmas"]).max()))
 
-run = pipeline.load_dit(Path(a.ckpt), a.quant, dev)
+extra = ()
+if a.lora:
+    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, lora_rank=a.lora_rank)
+    loras = []
+    for spec in a.lora:
+        name, _, strength = spec.partition(":")
+        path = Path(name) if Path(name).exists() else MODELS / f"loras/{name.removesuffix('.safetensors')}.safetensors"
+        loras.append((path, float(strength or 1.0)))
+    a_bits, b_bits, warnings = packer.pack(loras)
+    for w in warnings:
+        print("LoRA:", w)
+    extra = (packer.to_device(a_bits, dev), packer.to_device(b_bits, dev))
+else:
+    run = pipeline.load_dit(Path(a.ckpt), a.quant, dev)
 vae = pipeline.VAEDecoder(Path(a.vae), dev)
-velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw)
+velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw, extra)
 
 
 def report(i, x, denoised):
