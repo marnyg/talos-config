@@ -4,8 +4,8 @@
 # OpenRouter key beside it (kanr memo, invariant 1 check) — the wire
 # carries repo names, never this. FORGEJO_URL is the in-cluster Service:
 # pods cannot resolve the mesh name. Attached by the provisioner's
-# -outfit to the sandbox-agent image (deployment.yaml); the child reads
-# it once and scrubs it from pi's environment (actors/cmd/child).
+# -outfit to the agent-child image (deployment.yaml); the child reads
+# it once and scrubs it from pi's environment (sap's agent/child).
 # Moved here from k8s/apps/sandbox (ns ai) when the shell git path went.
 #
 # Rotate: k8s/apps/forgejo/bootstrap.md step 5 with a new --token-name,

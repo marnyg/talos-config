@@ -1094,162 +1094,36 @@ provisioning or recovery path may depend on it.
   the guest's fixed cost (`overhead.podFixed`) to the node.
 - **Agent run** — one agent workload as it exists today (2026-10-10,
   `tj7c`, ADR-0036): a Job rendered by `scripts/agent-run.sh` from the
-  suspended CronJob `agent` in `ai`, running the harness image
-  (`k8s/apps/sandbox/image.nix`: pi, tmux) under RuntimeClass kata.
-  Two modes — **batch** (a prompt in the environment; the transcript
-  is the log) and **attached** (pi inside a tmux session the owner
-  joins over `kubectl exec`). Its lifetime is the Job's deadline; its
-  workspace is an emptyDir that dies with it; its only budget is the
-  OpenRouter key's spend limit (counted caveats are M5, `0bc.5`). The
-  entry gate is the kubeconfig, which reaches the API over the mesh.
-  No orchestrator owns it (decision `6d0u`). An agent run that is also
-  a protocol **child** (`actors/driver/k8s` births the Job; the image
-  carries the child beat) is a sandbox with a lease — the child side
-  is built (`e6pu.2`, 2026-10-12: `actors/child` serves `#task`,
-  `#steer`, `#abort`, drives pi through `actors/pirpc` and streams the
-  run to the parent's `agent-events` facet — protocol glossary
-  **Chain-on-connect**, **Uploader**) and **live under kata since
-  2026-10-17** (`e6pu`): the harness image carries the child beat
-  (`SAP_INTRO` set — the entrypoint execs `child`), the provisioner
-  puts every lease under RuntimeClass kata and dresses that image in
-  the `openrouter` secret by digest (its **outfit**, ADR-0037 — never
-  the intro); first live run: `spawn -prompt` from the laptop, 45
-  events, `child_settled`. The parent actor followed on 2026-10-18.
-- **Parent** _(built 2026-10-18, `ivof.4`–`ivof.8`, ADR-0037)_ — the
-  agent backend: one long-lived sovereign actor (`actors/parent`,
-  `cmd/parent`; Deployment `sap-parent` in `sap`, PVC for key + store +
-  cookie key, `agents.gw.mesh.internal`). Per session it rents a child
-  from the provisioner (`#spawn` → birth → `#ping` → `#task`), is the
-  sink of the child's stream (the `agent-events` facet: `Admit` by
-  VerifyChain, `Handler` into the store), forwards `#steer`/`#abort`
-  stamped with the sender's wallet, refuses `#renew` to a child whose
-  session ended and `#kill`s its lease once the session shipped (or a
-  grace later). A **durable-key actor** (root invariant 2): on restart
-  it re-installs the consents it issued and `spawn.Adopt`s its born
-  table from the store, loses what it cannot vouch for (a session
-  whose child is not in the cache), and the children's resumable
-  uploads find it again. Its UI is an OIDC client of `siwe-oidc`
-  (hand-rolled RP: PKCE, RS256 via JWKS; the principal rides the
-  parent's own HMAC cookie, or the same value as a bearer token for
-  `cmd/sap`, the terminal client, handed over by `/cli/authorize` to a
-  `127.0.0.1` listener; `hp79`), opted out of the admins group gate like
-  ArgoCD because the share list names wallets and groups beyond
-  admins. Store: SQLite + FTS5 (`modernc.org/sqlite`, pure Go), tables
-  `sessions`, `events` (+ `events_fts` over finished messages and tool
-  results — never deltas), `shares`, the two actor-state caches
-  `children` and `consents`, and since the task layer (ADR-0043,
-  2026-10-22) `projects`, `goals`, `flows`, `tasks`, `task_log`.
-  Decision `4ijo`: deployed before `bsj` (its loss is transcripts and
-  share lists, not a security regression) — a trade the task layer
-  tightens, since flows and goals are policy the store alone holds.
-- **Session** _(designed 2026-10-11, epic `ivof`; child side built
-  2026-10-12, parent 2026-10-18)_ — the record of one agent run as the
-  **parent actor** keeps it: pi's event stream (the child beat runs pi
-  as an RPC subprocess and relays every record up over a stream
-  facet), pi's own session JSONL shipped at settle (what
-  `--session`/`--fork` resume from), and the pointer `{status, branch,
-  head, pr}` — the result itself is a Forgejo branch + PR, the report
-  as the PR body. The `#task` reply is only an ack `{started,
-  session}`; the pointer rides the stream as its last line
-  (`child_settled`: `{status, events, session, repo, branch, head, pr}`
-  since `e6pu.3`). Lives
-  in the parent's own store (SQLite+FTS5 on a Longhorn PVC; the born
-  table stays a cache). A session has its own id (the parent's) and
-  the child's **task id** (the stream's path); statuses `pending`
-  (the `#spawn` is out) → `running` (born) → `settled | aborted |
-  failed` (the child's last line) or `lost` (the parent gave up
-  without one: the child lapsed, or a restart found no child to
-  re-adopt). **Owner** = the wallet that submitted the
-  task; a **share list** of wallets/groups at two rights, `view` (live
-  tail, transcript, search) and `steer` (`steer`/`abort`, follow-ups —
-  the sender's wallet is stamped on the event); `admins` views all,
-  nothing is public. The UI is an OIDC client of `siwe-oidc` (the
-  person gate, ADR-0032: per-user state); a terminal client of the
-  same stream is the power-user path, `kubectl exec` the debug door.
-- **Workspace** _(built 2026-10-11, `ivof.2`; in the child since
-  2026-10-18, `e6pu.3`)_ — the repo and ref an agent task works on: a
-  clone under the child's workspace dir (`/workspace/<name>`, beside
-  HOME so pi's dot-dirs stay out of the result) from **Forgejo**,
-  named by `#task` (`repo`, `ref`) — never carried as a secret. The
-  bot user `agent`'s token is a data-plane credential the provisioner's
-  **outfit** dresses the image in (SealedSecret `forgejo-agent` in
-  `sap`); the child reads it once, scrubs it from pi's environment,
-  and hands it to git as an HTTP header per subprocess — no file, no
-  argv, and the agent cannot read it. The result is **one branch per
-  task** — `#task.branch`, the parent's `agent/<task-id>`; `""` ⇒
-  `agent/<session-id>` for a bare `spawn -prompt` — and one PR against
-  `ref` whose body is pi's final message. The child clones `ref`, then
-  checks the branch out from the origin when an earlier session of the
-  task pushed it (the reviewer sees the worker's commits; a sent-back
-  worker continues them), else cuts it at `ref`; a 409 on the PR
-  resolves to the task's. Pushed after settle on every status (an
-  aborted run's partial work too); never force-pushed; the pointer
-  `{repo, branch, head, pr}` rides `child_settled`. "Nothing to push"
-  is HEAD unmoved from the clone, not an empty index: the flow-v2
-  worker commits as it goes (decision `talos-config-m3x4`, 2026-10-20;
-  until then the branch was per run and a committed tree pushed nothing).
-  The batch/interactive `agent.yaml` runs have no workspace any more
-  (the shell clone-and-PR path went with `e6pu.3`). First live runs:
-  PR #1 on `agents/scratch` (shell, `agent-scratch-1`), PR #2 (a
-  protocol child, `spawn -repo`).
-- **Project** _(built 2026-10-22, spike `y8m0`, ADR-0043 Proposed)_ —
-  the frame above sessions: an owner's named container for tasks,
-  bound to one **flow** at a pinned version (a flow edit never moves
-  a task mid-flight) and carrying the **goals** every task in it must
-  name one of. Its owner's acts are the task's acts (one right for
-  now); the API is the only front door (`/api/projects`, the board at
-  `/tasks`).
-- **Goal** — one line of intent on a project (`{id, text}`), the
-  thing a task is *for*: the framer picks the goal a raw task serves
-  and writes the "because …" a worker reads first; a task naming no
-  goal of its project is refused. Project-level, never cluster-level.
-- **Flow** — an immutable, versioned state machine a project runs its
-  tasks on: `{initial, leaf, stuck, states{driver, persona, next[]}}`.
-  Each **state** has one **driver** — `human` (a person moves it),
-  `agent` (entering it spawns one session under the state's
-  **persona**, and only that session's last word moves it on), or
-  `children` (it waits until every task carved out of it ends) — and
-  the exits it allows. `initial` is where tasks are filed, `leaf`
-  where children are filed, `stuck` where the engine parks what it
-  cannot move (`needs-human` in the default flow). Stored as a JSON
-  document in `flows`; the default flow seeds on first open.
-- **Persona** — the voice an agent state is run in: a prompt prefix
-  (`framer`, `groomer`, `worker`, `reviewer`, `closer`, …) rendered
-  with the task's frame (project, goal, why, previous step, previous
-  failure) and the exit contract into one `#task` prompt. A persona
-  is text on the flow, not a separate actor or image; `tools[]` per
-  persona is an open edge (`pd5c`).
-- **Task** — a unit of work above a session: `{project, owner,
-  title, description, goal, why, repo, ref, state, retries, error,
-  session}` plus `parent` (the task it was carved out of) and
-  `origin` (the task whose run filed it as a follow-up). A task sits
-  in exactly one state of its project's flow version; an agent state
-  holds at most one live session per attempt (`sessions.task` links
-  them, one row per attempt). Moves only by **transition**.
-- **Transition** — the task layer's single operation: `{to, note,
-  set{title, goal, why, repo, ref}, children[], followups[],
-  artifact}`, asked for by the agent (a fenced ```transition block
-  in its last message), by a person (the API, in a human state or an
-  agent state with no live session), or by the parent itself (a
-  children state whose children all ended; giving up). Validated
-  against the state's exits and the project's goals, applied in one
-  transaction with the children (at `leaf`) and follow-ups (at
-  `initial`) it files, logged to `task_log` with the actor
-  (`wallet`, `session:<id>`, `parent`) and artifact. A move resets
-  `retries` and clears `session`.
-- **Attempt** — one session at an agent state. A run that settles
-  without a block, with a bad block, failed or lost **counts a
-  retry**; the next attempt waits out a **backoff** (`Backoff`,
-  doubling per failure, capped; the beat's `reconcileTasks` is the
-  retry clock, due from the failure's `updated`) and its prompt
-  carries the previous failure. After `Retries` more attempts the
-  task is **parked** in `stuck` by the parent with the reason. A run
-  whose model call the provider refused is reported as `model error:
-  …`; a refusal no retry can change (401–404, billing,
-  authentication) parks at once without spending attempts (added
-  2026-10-19 after the first live run met OpenRouter `402`). An
-  aborted run parks at once. (`kmlg`: the framer has not yet answered
-  live.)
+  suspended CronJob `agent` in `ai`, running the **agent-run** image
+  (`k8s/apps/sandbox/image.nix`: sap's `agent-child` with the batch and
+  tmux modes layered on, `oke7`) under RuntimeClass kata. Two modes —
+  **batch** (a prompt in the environment; the transcript is the log)
+  and **attached** (pi inside a tmux session the owner joins over
+  `kubectl exec`). Its lifetime is the Job's deadline; its workspace is
+  an emptyDir that dies with it; its only budget is the OpenRouter
+  key's spend limit (counted caveats are M5, `0bc.5`). The entry gate
+  is the kubeconfig, which reaches the API over the mesh. No
+  orchestrator owns it (decision `6d0u`). An agent run that is also a
+  protocol **child** is a sandbox with a lease: the provisioner
+  (`sap-provisioner`) births sap's `agent-child` image (pi + the agent
+  child, sap `agent/child`) under RuntimeClass kata and dresses it in
+  the `openrouter` and `forgejo-agent` secrets by digest (its
+  **outfit**, ADR-0037 — never the intro). Live since 2026-10-17
+  (`e6pu`; first run: the stand-in parent `spawn -prompt`, today sap's
+  `agent-spawn`, 45 events, `child_settled`); the parent actor followed
+  on 2026-10-18.
+- **The agent product** — the backend that rents those children and
+  everything above it are sap's agent module since 2026-11-29 (sap
+  ADR-0013, `oke7`), and its terms are defined there:
+  [`agent/docs/desired-state/domain-model.md`](https://github.com/marnyg/sap/blob/main/agent/docs/desired-state/domain-model.md)
+  — **Agent backend** (this repo's former **Parent**: the
+  `sap-parent` Deployment in ns `sap`, image `agent-parent`,
+  `agents.gw.mesh.internal`), **Session**, **Workspace**, **Uploader**,
+  **Project**, **Goal**, **Flow**, **Persona**, **Task**,
+  **Transition**, **Attempt**. What stays here is how this deployment
+  hosts it: the Sandbox and Agent run above, Forgejo below, the
+  secrets (`k8s/apps/sap-provisioner`, `k8s/apps/sap-parent`), and
+  ADR-0037/0043 as the history the agent scope's ADR-0001 links.
 - **Forgejo** _(live 2026-10-11, `ivof.1`, ADR-0037)_ — the in-cluster
   git host for agent work: ns `forgejo`, sqlite3 + minted secrets on
   one Longhorn PVC, `git.gw.mesh.internal` behind the **group gate**

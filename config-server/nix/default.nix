@@ -72,7 +72,7 @@ let
       #     already-realised path; run alone against a cold store it
       #     aborts ("outputs ... are not valid, so checking is not
       #     possible") rather than checking anything.
-      vendorHash = "sha256-dbOo4cHYvxCf2yTX7mu+DLZqKzZfFQSzh3MA5D+LhuA=";
+      vendorHash = "sha256-7Fwy0S0UREJH6WTpf42nFopu37Z5lQf4dNPrmJ/lbHA=";
       tags = [ "iroh" ];
       env.CGO_ENABLED = 1;
       env.CGO_LDFLAGS = "-L${ffi}/lib";

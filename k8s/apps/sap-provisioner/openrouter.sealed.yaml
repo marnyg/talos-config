@@ -1,5 +1,5 @@
 # The OpenRouter key for agent children the sap-provisioner starts
-# (ADR-0037 outfit: `-outfit <sandbox-agent digest>=openrouter` on the
+# (ADR-0037 outfit: `-outfit <agent-child digest>=openrouter` on the
 # Deployment renders it as envFrom on the child's container). The same
 # key as k8s/apps/sandbox/sealed-secret.yaml, resealed for this
 # namespace — a SealedSecret is bound to name+namespace. A data-plane

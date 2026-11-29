@@ -938,11 +938,11 @@
         "nixpkgs-pi": "nixpkgs-pi"
       },
       "locked": {
-        "lastModified": 1795893473,
-        "narHash": "sha256-0pTfzfwFsK5zOdYzE2MEhrBxVpq9J12tVFZR7JvPrYg=",
+        "lastModified": 1795970658,
+        "narHash": "sha256-QL6BcMvUuJIqVEiEnJp9A89MuYRtiwqCx7ZKYGd/8ZI=",
         "owner": "marnyg",
         "repo": "sap",
-        "rev": "446fa18baa09ede53b076189cbcef9bc095faa21",
+        "rev": "3084e6083b168ac6347e2427036ce5fce6f96c32",
         "type": "github"
       },
       "original": {

@@ -15,8 +15,9 @@
 #   -q           create only; do not follow / attach
 #
 # No git here: a run that works on a repo and ends as a branch + PR is
-# a protocol task (ADR-0037, e6pu.3) — `spawn -prompt … -repo owner/name`
-# through the sap-provisioner, where the child clones, pushes and opens
+# a protocol task (ADR-0037, e6pu.3) — sap-parent's UI or `sap`, or by
+# hand sap's `agent-spawn -prompt … -repo owner/name` (was `spawn
+# -prompt`) through the sap-provisioner, where the child clones, pushes and opens
 # the PR itself. This script is the null option: a throwaway emptyDir,
 # the transcript as the log.
 #

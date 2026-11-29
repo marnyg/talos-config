@@ -427,9 +427,19 @@
               nix2container = inputs'.nix2container.packages.nix2container;
               vmpower = vmpower.static;
             };
-            # The actors, network and sandbox-agent images are sap's
-            # (github.com/marnyg/sap, actors/build.sh, actors/net/deploy.sh,
-            # actors/sandbox/build.sh); k8s/apps pins them by digest.
+            # The actors, network, agent-child and agent-parent images are
+            # sap's (github.com/marnyg/sap: actors/build.sh,
+            # actors/net/deploy.sh, agent/sandbox/build.sh, agent/build.sh);
+            # k8s/apps pins them by digest.
+            # nix build .#agent-run-image — agent.yaml's batch/tmux runs:
+            # sap's agent-child with this repo's modes on top
+            # (k8s/apps/sandbox/image.nix; driver: its build.sh).
+            packages.agent-run-image = import ./k8s/apps/sandbox/image.nix {
+              inherit pkgs lib;
+              self = inputs.self;
+              nix2container = inputs'.nix2container.packages.nix2container;
+              agentChild = sap.agent-child-image;
+            };
             # nix build .#forgejo-runner-image — the in-cluster CI runner
             # (k8s/apps/forgejo-runner/image.nix; driver: its build.sh).
             packages.forgejo-runner-image = import ./k8s/apps/forgejo-runner/image.nix {
