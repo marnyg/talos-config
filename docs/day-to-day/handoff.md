@@ -22,6 +22,22 @@
 - Numbers, method and what was ruled out: both READMEs,
   `max-h3/benchmarks/optimization-pass.json`, exploration log.
 
+## Same day, another session: the agent split deployed (`oke7`)
+
+- `00f56e3` + `d5556e5`: config-server requires sap v0.1.1
+  (vendorHash; `test-iroh.sh` green), flake input `sap` at `3084e60`
+  (`agent/v0.1.1`). `sap-parent` runs `ghcr.io/marnyg/agent-parent`
+  (the parent left sap-actors), its `-image` and the provisioner's
+  `-outfit` name `ghcr.io/marnyg/agent-child`, the provisioner runs
+  `sap-actors:3084e60`.
+- `k8s/apps/sandbox/image.nix` is back as **agent-run**: sap's
+  agent-child (`fromImage`) + the batch/tmux modes sap dropped;
+  `agent.yaml` pins it. Domain model: Parent…Attempt point at sap's
+  `agent/docs`.
+- Live: session `0843f6e8` settled → PR #13 on `agents/scratch`
+  (sap ADR-0013 step 5's confirmation); `agent-run.sh` batch Job
+  `agent-oke7-batch` completed under kata.
+
 ## Same day, another session: the protocol is its own repo
 
 - **github.com/marnyg/sap** (ADR-0052, superseding ADR-0020): protocol/,

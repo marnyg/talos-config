@@ -253,6 +253,14 @@ history and, where the numbers still matter, in ADR-0006 and
   history: `sap-lighthouse` is retired — Application gone, PV
   `pvc-616c6108…` `Released` (Retain) with its key, Longhorn volume
   detached, kept.
+- **The agent split** _(2026-11-29, `oke7`, sap ADR-0013)_:
+  `sap-parent` runs `ghcr.io/marnyg/agent-parent:3084e60@sha256:cbe41372…`
+  (same PVC, same id `ed:96086140…`), `sap-provisioner`
+  `sap-actors:3084e60@sha256:24004a8b…`; children are
+  `ghcr.io/marnyg/agent-child@sha256:bf09f217…` (`-image` = `-outfit`
+  key); `agent.yaml` runs `ghcr.io/marnyg/agent-run@sha256:4eaf9646…`
+  (agent-child + batch/tmux). All public on GHCR. First child on it:
+  session `0843f6e8`, settled, PR #13.
 - ~~**Sovereign-actor lighthouse**~~ _(2026-09-29 → 2026-11-28, `0bc.6`)_: Deployment
   `sap-lighthouse` in `sap` (same image, `command: lighthouse`, 16Mi
   RWO PVC `sap-lighthouse-state`, no SA/RBAC/Service, egress only).
