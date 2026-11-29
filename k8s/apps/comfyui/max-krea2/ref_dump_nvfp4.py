@@ -15,6 +15,7 @@ ap.add_argument("--txt", type=int, default=64)
 ap.add_argument("--unit-scale", action="store_true", help="match MAX's required unit global activation scale")
 ap.add_argument("--w4a16", action="store_true", help="dequantize every layer and keep BF16 activations")
 ap.add_argument("--debug-block", action="store_true", help="save block 0 input, modulation and output")
+ap.add_argument("--benchmark", type=int, default=0, metavar="N", help="time N forwards with CUDA events")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -92,4 +93,23 @@ t = torch.tensor([0.7])
 with torch.inference_mode():
     out = m(x.cuda().bfloat16(), t.cuda(), ctx.cuda().bfloat16())
 print("out", tuple(out.shape), "mean", out.float().mean().item(), "std", out.float().std().item())
+if a.benchmark:
+    import statistics
+
+    inputs = (x.cuda().bfloat16(), t.cuda(), ctx.cuda().bfloat16())
+    with torch.inference_mode():
+        for _ in range(2):
+            m(*inputs)
+        torch.cuda.reset_peak_memory_stats()
+        times = []
+        for _ in range(a.benchmark):
+            start, end = torch.cuda.Event(True), torch.cuda.Event(True)
+            start.record()
+            m(*inputs)
+            end.record()
+            end.synchronize()
+            times.append(start.elapsed_time(end))
+    print(f"Comfy NVFP4 benchmark: median {statistics.median(times):.1f} ms; "
+          f"min {min(times):.1f}; max {max(times):.1f}; "
+          f"peak allocated {torch.cuda.max_memory_allocated() / 2**30:.3f} GiB")
 np.savez(a.out, x=x.numpy(), context=ctx.numpy(), t=t.numpy(), out=out.float().cpu().numpy(), **debug)

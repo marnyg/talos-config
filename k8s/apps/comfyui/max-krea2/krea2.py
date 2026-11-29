@@ -108,10 +108,17 @@ def make_linear(in_dim: int, out_dim: int, quant: str, full_precision: bool = Fa
         # Comfy's checkpoint quantizes activations for QKV and MLP gate/up,
         # but keeps BF16 activations for attention gate/output and MLP down.
         if full_precision:
-            # Dequant+cuBLAS is faster for one layer, but MAX materializes
-            # every bound BF16 weight during full-model setup and OOMs.
+            return RuntimeDequantNVFP4Linear(in_dim, out_dim)
+        return NativeNVFP4Linear(in_dim, out_dim)
+    if quant == "nvfp4_fused":
+        # The pre-optimization mixed model: packed weights all the way into
+        # the tensor-core kernel. ~6x slower per W4A16 projection, but no
+        # transient BF16 weight.
+        if full_precision:
             return MojoTensorCoreNVFP4Linear(in_dim, out_dim)
         return NativeNVFP4Linear(in_dim, out_dim)
+    if quant == "fp8_rt":
+        return RuntimeDequantFP8Linear(in_dim, out_dim)
     if quant == "nvfp4_mojo_tc":
         return MojoTensorCoreNVFP4Linear(in_dim, out_dim)
     if quant == "fp8_scaled":
@@ -283,6 +290,59 @@ class MojoDequantNVFP4Linear(Module[[Tensor], Tensor]):
         return x.cast(BF16) @ w.T
 
 
+def matmul_transposed(x: Tensor, w: Tensor) -> Tensor:
+    """`x @ w.T` for a weight computed in the forward pass.
+
+    MAX folds `w.T` only for bound weights; for a runtime `w` it copies the
+    whole matrix first (1.3 ms per 100M values on the 5070 Ti). The custom op
+    hands the transpose to the GEMM instead.
+    """
+    return F.custom(
+        "krea2_matmul_bt",
+        device=x.device,
+        values=[x, w],
+        out_types=[TensorType(BF16, [x.shape[0], w.shape[0]], x.device)],
+    )[0]
+
+
+class RuntimeDequantNVFP4Linear(MojoDequantNVFP4Linear):
+    """W4A16: per-forward Mojo dequantization, then cuBLAS BF16 GEMM.
+
+    The dequant op takes a never-read slice of `x`. That runtime dependency
+    stops MAX folding the BF16 weight into model setup, so it is a transient
+    of one projection (192 MiB at most) instead of resident for all layers.
+    """
+
+    def forward(self, x: Tensor) -> Tensor:
+        lead = list(x.shape[:-1])
+        m = functools.reduce(operator.mul, lead)
+        x_2d = F.reshape(x, [m, x.shape[-1]]).cast(BF16)
+        w = F.custom(
+            "krea2_nvfp4_dequant_rt",
+            device=x.device,
+            values=[self.weight, self.weight_scale,
+                    F.reshape(self.weight_scale_2, [1]), x_2d[:1, :1]],
+            out_types=[TensorType(BF16, [self.weight.shape[0], x.shape[-1]], x.device)],
+        )[0]
+        return F.reshape(matmul_transposed(x_2d, w), [*lead, self.weight.shape[0]])
+
+
+class RuntimeDequantFP8Linear(MojoScaledFP8Linear):
+    """fp8_scaled: per-forward Mojo dequantization, then cuBLAS BF16 GEMM."""
+
+    def forward(self, x: Tensor) -> Tensor:
+        lead = list(x.shape[:-1])
+        m = functools.reduce(operator.mul, lead)
+        x_2d = F.reshape(x, [m, x.shape[-1]]).cast(BF16)
+        w = F.custom(
+            "krea2_fp8_dequant_rt",
+            device=x.device,
+            values=[self.weight, F.reshape(self.weight_scale, [1]), x_2d[:1, :1]],
+            out_types=[TensorType(BF16, self.weight.shape, x.device)],
+        )[0]
+        return F.reshape(matmul_transposed(x_2d, w), [*lead, self.weight.shape[0]])
+
+
 class MojoTensorCoreNVFP4Linear(Module[[Tensor], Tensor]):
     """Weight-only NVFP4 dequantization fused into the BF16 tensor-core GEMM."""
 
@@ -329,7 +389,7 @@ class QKNorm(Module[..., tuple[Tensor, Tensor]]):
         return self.qnorm(q), self.knorm(k)
 
 
-def apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+def apply_rope_graph(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     """x: [B, L, H, D]; cos/sin: [L, D/2]. Pairs are (x[2i], x[2i+1]).
 
     Computed in x's own dtype (BF16). The FP32 version doubles q/k/v's
@@ -346,11 +406,25 @@ def apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     return F.reshape(out, [b, l, h, d])
 
 
+def apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+    """`apply_rope_graph` as one Mojo kernel, bit-identical to it.
+
+    The graph form is eight passes over q and over k per block: 1.4 ms at
+    1024^2 against 6.3 ms for the attention itself.
+    """
+    return F.custom(
+        "krea2_rope", device=x.device, values=[x, cos, sin],
+        out_types=[TensorType(x.dtype, x.shape, x.device)],
+    )[0]
+
+
 class Attention(Module[..., Tensor]):
     """GQA + per-head QK-norm + RoPE + sigmoid-gated output."""
 
     def __init__(self, dim: int, heads: int, kvheads: int, quant: str) -> None:
         self.heads, self.kvheads = heads, kvheads
+        # bf16 and fp8_scaled stay pure MAX graph: the baseline to beat.
+        self.kernel_rope = quant not in ("bf16", "fp8_scaled")
         self.wq = make_linear(dim, HEAD_DIM * heads, quant)
         self.wk = make_linear(dim, HEAD_DIM * kvheads, quant)
         self.wv = make_linear(dim, HEAD_DIM * kvheads, quant)
@@ -366,7 +440,8 @@ class Attention(Module[..., Tensor]):
         gate = self.gate(x)
         q, k = self.qknorm(q, k)
         if rope is not None:
-            q, k = apply_rope(q, *rope), apply_rope(k, *rope)
+            rotate = apply_rope if self.kernel_rope else apply_rope_graph
+            q, k = rotate(q, *rope), rotate(k, *rope)
         if self.kvheads != self.heads:
             rep = self.heads // self.kvheads
             k = F.repeat_interleave(k, rep, axis=2)

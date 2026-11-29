@@ -22,8 +22,8 @@ CKPT = os.path.expanduser("~/disks/1TB-2024/ai/models/diffusion_models/krea2_tur
 KEY = "blocks.0.mlp.up"
 M, K, N = 4352, 6144, 16384  # 4096 image tokens + 256 text at 1024^2
 which = sys.argv[1] if len(sys.argv) == 2 else ""
-if which not in ("input", "bf16", "fp8", "mojo", "fused", "tc", "direct"):
-    raise SystemExit(f"usage: {sys.argv[0]} input|bf16|fp8|mojo|fused|tc|direct")
+if which not in ("input", "bf16", "fp8", "mojo", "runtime", "fused", "tc", "direct"):
+    raise SystemExit(f"usage: {sys.argv[0]} input|bf16|fp8|mojo|runtime|fused|tc|direct")
 
 
 class Wrap(Module[[Tensor], tuple[Tensor, Tensor]]):
@@ -61,6 +61,9 @@ with F.lazy():
     elif which == "mojo":
         m = Wrap(krea2.MojoScaledFP8Linear(K, N))
         sd = {"lin.weight": w, "lin.weight_scale": s}
+    elif which == "runtime":
+        m = Wrap(krea2.RuntimeDequantFP8Linear(K, N))
+        sd = {"lin.weight": w, "lin.weight_scale": s}
     elif which == "fused":
         m = Wrap(krea2.MojoFusedFP8Linear(K, N))
         sd = {"lin.weight": w, "lin.weight_scale": s}
@@ -82,7 +85,7 @@ run = m.compile(
     TensorType(DType.float32, [M, K], dev),
     *(types if which == "input" else ()),
     weights=sd,
-    custom_extensions=[krea2.KERNELS] if which in ("mojo", "fused", "tc", "direct") else (),
+    custom_extensions=[krea2.KERNELS] if which in ("mojo", "runtime", "fused", "tc", "direct") else (),
 )
 print(f"{which}: compile {time.monotonic() - t0:.1f}s, weight on card {(free0 - dev.stats['free_memory']) / 2**20:.0f} MiB"
       f" (FP8 file size {N * K / 2**20:.0f} MiB)")

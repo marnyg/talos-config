@@ -24,7 +24,7 @@ ap.add_argument(
     "--quant",
     choices=(
         "fp8_scaled", "fp8_mojo", "fp8_mojo_fused", "fp8_mojo_tc",
-        "fp8_mojo_direct", "nvfp4", "nvfp4_mojo_tc",
+        "fp8_mojo_direct", "fp8_rt", "nvfp4", "nvfp4_fused", "nvfp4_mojo_tc",
     ),
     default="fp8_scaled",
 )
@@ -63,7 +63,7 @@ print("missing", sorted(missing)[:8], "extra", sorted(extra)[:8])
 run = model.compile(
     *model.input_types(dev),
     weights=sd,
-    custom_extensions=[krea2.KERNELS] if a.quant.startswith(("fp8_mojo", "nvfp4")) else (),
+    custom_extensions=[krea2.KERNELS] if a.quant != "fp8_scaled" else (),
 )
 print(f"compile: {time.monotonic() - t0:.1f}s", dev.stats)
 

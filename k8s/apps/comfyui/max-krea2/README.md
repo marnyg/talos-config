@@ -1,10 +1,22 @@
 # Krea 2 on MAX/Mojo — spike
 
-Spike `talos-config-j1kd`. This is a partial Krea 2 DiT port, not a complete
-text-to-image pipeline. `krea2.py` follows ComfyUI v0.45.5 and supports its
-`fp8_scaled` and mixed `nvfp4` Krea checkpoints. The default path uses MAX's
-Python graph API; the optional `fp8_mojo*` paths and NVFP4 W4A16 path call
+Spike `talos-config-j1kd`; optimization pass `5zih`. This is a partial Krea 2
+DiT port, not a complete text-to-image pipeline. `krea2.py` follows ComfyUI
+v0.45.5 and supports its `fp8_scaled` and mixed `nvfp4` Krea checkpoints.
+`--quant fp8_scaled` is pure MAX Python graph API; every other mode calls
 custom Mojo kernels in `kernels/`.
+
+| `--quant` | Weight-only projections (FP8, or NVFP4 W4A16) | 28 blocks, 1024² |
+|---|---|---:|
+| `nvfp4` | Mojo dequant per forward + cuBLAS; W4A4 layers MAX-native | **0.82 s** |
+| `nvfp4_fused` | packed weights into a Mojo tensor-core GEMM; W4A4 native | 3.21 s |
+| `nvfp4_mojo_tc` | the same fused GEMM for every layer (isolation) | |
+| `fp8_rt` | Mojo dequant per forward + cuBLAS | does not fit beside a desktop |
+| `fp8_mojo_tc` | FP8 weights into a Mojo tensor-core GEMM | 6.41 s |
+| `fp8_scaled` | MAX graph dequant, folded into setup | does not fit |
+
+ComfyUI's own DiT forward for the NVFP4 checkpoint at that shape takes
+0.92 s on the same card (RTX 5070 Ti, desktop running).
 
 ## Reproduce
 
@@ -20,6 +32,9 @@ correctness tests). MAX and ComfyUI use separate venvs.
 ./run.sh test_mojo_direct_fp8.py
 ./run.sh test_mojo_nvfp4.py
 ./run.sh test_mojo_nvfp4.py --row 1024 --k-offset 1024
+./run.sh test_mojo_dequant.py nvfp4   # per-forward dequant == elementwise op
+./run.sh test_mojo_dequant.py fp8
+./run.sh test_mojo_rope.py            # RoPE kernel == graph RoPE
 ```
 
 `run.sh` exposes the venv's pinned cuBLAS to MAX. It does not borrow
@@ -35,6 +50,7 @@ plus 256 text tokens), eight timed runs per process:
 ./run.sh micro_fp8.py bf16   # bound FP8 weight, MAX dequant + cuBLAS
 ./run.sh micro_fp8.py input  # runtime FP8 weight input + cuBLAS
 ./run.sh micro_fp8.py mojo   # custom Mojo dequant + cuBLAS
+./run.sh micro_fp8.py runtime  # the same, dequantized on every forward
 ./run.sh micro_fp8.py fused  # custom Mojo scalar tiled GEMM
 ./run.sh micro_fp8.py tc     # custom Mojo BF16 tensor-core tiled GEMM
 ./run.sh micro_fp8.py direct # dynamic activation quant + direct FP8 MMA
@@ -54,6 +70,7 @@ row was measured separately in the ComfyUI venv with the same BF16 GEMM.
 | MAX dequant + cuBLAS (`bf16`) | 10.0 ms | 512 MiB |
 | MAX runtime-weight input + cuBLAS (`input`) | 11–14 ms | **256 MiB** |
 | Mojo dequant + cuBLAS (`mojo`) | 9.9 ms | 512 MiB |
+| Mojo dequant per forward + cuBLAS (`runtime`) | **10.4 ms** | 256 MiB + 192 MiB transient |
 | Mojo tensor-core fused GEMM (`tc`) | **36–38 ms** | **256 MiB** |
 | Mojo scalar fused GEMM (`fused`) | 953 ms | 256 MiB |
 | Mojo direct FP8 MMA (`direct`) | 1.08 s | 256 MiB |
@@ -81,6 +98,7 @@ metadata. Run the same real MLP projection through both forms:
 ./run.sh micro_nvfp4.py native  # MAX native W4A4
 ./run.sh micro_nvfp4.py mojo    # custom fused W4A16
 ./run.sh micro_nvfp4.py dequant # custom dequant + cuBLAS W4A16
+./run.sh micro_nvfp4.py runtime # the same, dequantized on every forward
 ~/disks/1TB-2024/ai/venv/bin/python micro_comfy_nvfp4.py
 ```
 
@@ -89,10 +107,11 @@ metadata. Run the same real MLP projection through both forms:
 | ComfyUI NVFP4 W4A4 quant + GEMM | **1.5 ms** | not measured |
 | MAX native NVFP4 W4A4 | **2.6 ms** | 256 MiB |
 | ComfyUI W4A16 BF16 GEMM | 9–10 ms | not measured |
-| MAX NVFP4 dequant + cuBLAS W4A16 | 9.6–11.1 ms | 256 MiB |
-| Mojo fused NVFP4 W4A16 | 62 ms | 256 MiB |
+| MAX NVFP4 dequant + cuBLAS W4A16 (`dequant`) | 9.4 ms | 256 MiB |
+| MAX NVFP4 dequant per forward + cuBLAS W4A16 (`runtime`) | **10.3 ms** | 256 MiB |
+| Mojo fused NVFP4 W4A16 (`mojo`) | 58–62 ms | 256 MiB |
 
-Both MAX W4A16 outputs are bit-identical to ComfyUI. MAX native W4A4 matches
+All three MAX W4A16 outputs are bit-identical to ComfyUI. MAX native W4A4 matches
 ComfyUI's unit-global-scale result at cosine 0.999996. The checkpoint has no
 static input scales, so ComfyUI normally recomputes a global activation scale;
 MAX 26.7 requires that scale as a host scalar and cannot consume a computed
@@ -100,10 +119,42 @@ device scalar in this graph API. The port therefore uses unit global scale,
 which changes FP8 scale and FP4 value rounding. Full-model parity below
 quantifies the effect instead of hiding it.
 
-The dequant+cuBLAS row is not used in the full model: MAX materializes every
-bound BF16 weight during setup and OOMs. The mixed full model uses native W4A4
-and the packed fused W4A16 kernel. `nvfp4_mojo_tc` uses fused W4A16 everywhere
-for isolation and debugging.
+### Dequantizing on every forward
+
+`dequant` cannot be used in the full model: MAX folds any subgraph that
+depends only on bound weights into setup, so every BF16 weight is
+materialized at once and the model OOMs. That was the reason for the fused
+kernels, which cost 6x the GEMM. The `runtime` path instead makes the
+dequantization depend on the forward pass:
+
+- `krea2_nvfp4_dequant_rt` / `krea2_fp8_dequant_rt` take one extra, never-read
+  input, a 1x1 slice of the layer's activations. With a runtime dependency
+  MAX cannot fold them, and each BF16 weight lives for one GEMM (192 MiB at
+  most). `test_mojo_dequant.py` checks them bit for bit against the
+  elementwise ops over whole layers.
+- A dequantized weight is a function of one scale byte and one code (NVFP4)
+  or of one byte (FP8). Each block of the kernel tabulates those once; the
+  16384x6144 layer then dequantizes in 0.62 ms, against 7 ms for the
+  elementwise op run per forward.
+- `krea2_matmul_bt` calls MAX's own matmul with the transpose inside the
+  GEMM. The graph's `x @ w.T` folds the transpose only for bound weights and
+  copies a runtime `w` first: 1.3 ms for that layer.
+
+The transposed GEMM is the one numerical change. At the 1024² shapes it is
+bit-identical to `x @ w.T` for a block's three weight-only projections, and
+the microbenchmark slice still equals ComfyUI's. In the two-block model at
+320 tokens it is not: with `x @ w.T` in its place the output is the old one
+(parity cosine 0.999766), with it 0.999809. Presumably cuBLAS's transposed
+path sums in a different order at those shapes; not investigated further.
+
+RoPE is one Mojo kernel as well in every mode except `fp8_scaled`
+(`krea2_rope`, bit-identical to the graph form, `test_mojo_rope.py`): the
+graph makes eight passes over q and k, 1.4 ms a block at 1024² next to
+6.3 ms for the attention.
+
+The mixed full model uses native W4A4 plus the `runtime` W4A16 path.
+`nvfp4_fused` keeps the packed fused kernel for W4A16 (the previous default),
+and `nvfp4_mojo_tc` uses it everywhere for isolation and debugging.
 
 The fused kernels keep the full weight packed. Direct FP8 MMA does not help:
 `profile_direct.py` puts activation quantization at ~0.2 ms and the MMA plus
@@ -114,10 +165,11 @@ Current limitations:
 
 - GPU only; no tail handling. Scalar `fused` needs M/N/K divisible by 32;
   `tc` needs M/N divisible by 64 and K divisible by 32.
-- Straightforward synchronous tile copies and BF16 MMA, not a pipelined
-  kernel. No automatic offload or complete sampler/text-encoder/VAE pipeline.
-- The full-model path needs the desktop's GPU footprint under ~1 GiB (see
-  below); it is not a "just run it" configuration.
+- The fused kernels are straightforward synchronous tile copies and BF16 MMA,
+  not pipelined. The `runtime` paths avoid them rather than fix them.
+- No automatic offload or complete sampler/text-encoder/VAE pipeline.
+- The FP8 full-model paths need the desktop's GPU footprint under ~1 GiB
+  (see below); NVFP4 does not.
 
 ## DiT parity and full-model status
 
@@ -135,7 +187,10 @@ Generate a reference with ComfyUI's venv and compare two blocks in MAX:
 On the shared reference, built-in MAX and `fp8_mojo_tc` both report cosine
 0.999752 and relative L2 0.0226 against ComfyUI's FP32 output. Cached
 execution measured 14 ms for built-in MAX and 49 ms for optimized Mojo,
-down from 112 ms before the optimization pass.
+down from 112 ms before the optimization pass. `fp8_rt` takes 18 ms at this
+shape, more than built-in MAX: dequantizing every layer on each forward
+costs the same at 320 tokens as at 4352. Its output agrees with
+`fp8_scaled` at cosine 0.999992 (`fp8_mojo_tc`: 0.999993).
 
 For NVFP4, `ref_dump_nvfp4.py` runs the actual quantized ComfyUI model on the
 GPU (not an FP32 CPU approximation) and preserves its quantization metadata:
@@ -147,9 +202,10 @@ GPU (not an FP32 CPU approximation) and preserves its quantization metadata:
   --ref /tmp/krea2-nvfp4-ref-2.npz
 ```
 
-Two-block mixed NVFP4 parity is cosine 0.999766 / relative L2 0.0222 against
-ComfyUI's normal dynamic-scale output. The all-W4A16 isolation path reports
-0.999972 against a ComfyUI `--w4a16` reference.
+Two-block mixed NVFP4 parity is cosine 0.999809 / relative L2 0.0196 against
+ComfyUI's normal dynamic-scale output (`nvfp4_fused`: 0.999766 / 0.0222), in
+9 ms against 31 ms. The all-W4A16 isolation path reports 0.999972 against a
+ComfyUI `--w4a16` reference.
 
 ## Full 28-block DiT at 1024²
 
@@ -163,15 +219,38 @@ Measured on the RTX 5070 Ti, warm, one denoising step (the DiT forward):
 | | per step | 8-step image |
 |---|---:|---:|
 | MAX `fp8_mojo_tc`, 28 blocks, 1024² | 6.41 s | ~51 s |
-| **MAX mixed `nvfp4`, 28 blocks, 1024²** | **3.21 s** | ~26 s |
+| MAX `nvfp4_fused`, 28 blocks, 1024² | 3.21 s | ~26 s |
+| **MAX mixed `nvfp4`, 28 blocks, 1024²** | **0.82 s** | ~6.5 s |
+| ComfyUI Krea 2 `nvfp4`, DiT forward only | 0.92 s | |
 | ComfyUI Krea 2 `fp8_scaled`, 1024², 8 steps | 0.95 s/it | 8.8 s |
 | ComfyUI Krea 2 `nvfp4`, 1024², 8 steps | 0.90 s/it | 8.1 s |
 | ComfyUI Krea 2 `int8_convrot`, 1024², 8 steps | 0.64 s/it | 6.2 s |
 
-NVFP4 halves the MAX port's step time, but it remains ~3.6× slower than
-ComfyUI's NVFP4 path. Unlike FP8, it fits with the desktop still running:
-with ~1.7 GiB already in use, MAX starts with a 12.75 GiB pool and retains
-5.0 GiB after model setup. No desktop GPU processes need to be stopped.
+The ComfyUI `s/it` rows are whole sampler iterations from `bench.py` and the
+totals include text encoding and VAE; the MAX rows and the "DiT forward only"
+row (`ref_dump_nvfp4.py --benchmark 10`) time the same thing.
+
+The step went 3.21 s -> 1.19 s with per-forward dequant + cuBLAS for the
+W4A16 projections (the fused kernel was about 3.0 s of it), -> 0.95 s with a
+dequant kernel that takes a 16-value scale group per thread, -> 0.86 s with
+its table-driven version and the transpose inside the GEMM, -> 0.82 s with
+the RoPE kernel. About 60% of what remains is the three W4A16 projections
+(10.3 + 4.3 + 4.3 ms a block in the microbenchmark), which is cuBLAS at
+~100 TFLOPS; the rest is mostly attention (6.3 ms) and MAX's native W4A4
+matmuls (2.6 ms for each 6144 -> 16384 projection, where ComfyUI takes
+1.5 ms).
+
+Unlike FP8, NVFP4 fits with the desktop still running: with ~1.3 GiB already
+in use, MAX starts with a 13.0 GiB pool and retains 5.25 GiB after model
+setup. No desktop GPU processes need to be stopped.
+
+`fp8_rt` does the same for the FP8 checkpoint. At 512² (`--latent 64`), the
+largest shape that fits beside a desktop, a step takes **0.44 s** against
+1.96 s for `fp8_mojo_tc` (outputs agree at cosine 0.999953: cuBLAS and the
+fused kernel accumulate differently). At 1024² it asks for 1.97 GB of
+activations on top of 12.27 GiB of weights and has not been run; the same
+arithmetic that gives `fp8_mojo_tc` 1.34 GB applies, plus up to three
+transient BF16 weights.
 
 ### Why it only just fits
 
@@ -208,9 +287,10 @@ have a real full-model ComfyUI GPU reference:
   --ref /tmp/krea2-nvfp4-ref-28.npz --runs 3
 ```
 
-At 1024², MAX mixed NVFP4 reports cosine **0.993576** / relative L2 0.1267
+At 1024², MAX mixed NVFP4 reports cosine **0.993824** / relative L2 0.1298
 against ComfyUI's normal dynamic-scale reference. Against ComfyUI's matching
-`--unit-scale` reference it reports **0.997914** / 0.0826. This is numerical
+`--unit-scale` reference it reports **0.997868** / 0.0899 (`nvfp4_fused`:
+0.993576 / 0.1267 and 0.997914 / 0.0826). This is numerical
 validation, not bit equality; the remaining difference includes the documented
 global-scale restriction and accumulation/rounding differences across 28
 blocks. The port is still DiT-only: no sampler, text encoder or VAE.
