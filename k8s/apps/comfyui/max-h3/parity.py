@@ -13,11 +13,11 @@ from max.graph.weights import load_weights
 import h3
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--weights", required=True, help="export written by ref_dump.py")
+ap.add_argument("--weights", help="export written by ref_dump.py (default for nvfp4: --ckpt itself)")
 ap.add_argument("--ref", help="optional reference .npz written by ref_dump.py")
 ap.add_argument("--layers", type=int, default=2)
-ap.add_argument("--quant", choices=("bf16", "w4a8"), default="bf16")
-ap.add_argument("--ckpt", help="original packed W4A8 checkpoint (required for --quant w4a8)")
+ap.add_argument("--quant", choices=("bf16", "w4a8", "nvfp4", "nvfp4_unit"), default="bf16")
+ap.add_argument("--ckpt", help="original packed W4A8 / NVFP4 checkpoint (required for those --quant)")
 ap.add_argument("--latent", type=int, help="synthetic latent H=W when --ref is omitted")
 ap.add_argument("--txt", type=int, default=256, help="synthetic text rows when --ref is omitted")
 ap.add_argument("--sigma", type=float, default=0.75)
@@ -26,6 +26,13 @@ ap.add_argument("--runs", type=int, default=3)
 ap.add_argument("--save", help="optionally save MAX output as .npy")
 a = ap.parse_args()
 
+if a.quant.startswith("nvfp4") and not a.weights:
+    a.weights = a.ckpt
+if not a.weights:
+    ap.error("--weights is required")
+PROJ = ("attn.qkv_proj", "attn.out_proj", "mlp.fc1", "mlp.fc2")
+# comfy metadata tensors that are not module parameters
+META = (".comfy_quant", ".attn.comfy_attention.config")
 ref = np.load(a.ref) if a.ref else None
 dev = Accelerator()
 print("device", dev, dev.stats)
@@ -40,11 +47,11 @@ sd = {}
 for key, value in weights.items():
     if key.startswith("blocks.") and int(key.split(".")[1]) >= a.layers:
         continue
-    if key in host or key.startswith("final_layer.video_out."):
+    if key in host or key.startswith("final_layer.video_out.") or key.endswith(META):
         continue
-    if a.quant == "w4a8" and key.startswith("blocks.") and key.endswith(".weight"):
-        if any(name in key for name in ("attn.qkv_proj", "attn.out_proj", "mlp.fc1", "mlp.fc2")):
-            continue
+    if (a.quant == "w4a8" or a.quant.startswith("nvfp4")) and key.startswith("blocks.") and any(n in key for n in PROJ):
+        if key.endswith(".weight") or a.weights == a.ckpt:
+            continue  # the packed projections are read below
     sd[key] = value.data()
 if a.quant == "w4a8":
     if not a.ckpt:
@@ -57,6 +64,15 @@ if a.quant == "w4a8":
             continue
         if key.endswith((".weight", ".weight_s_rel", ".weight_s_channel", ".weight_codebook")):
             sd[key] = value.data()
+if a.quant.startswith("nvfp4"):
+    if not a.ckpt:
+        ap.error("--quant nvfp4 needs --ckpt")
+    packed = load_weights([Path(a.ckpt)])
+    for key, value in packed.items():
+        if not key.startswith("blocks.") or int(key.split(".")[1]) >= a.layers:
+            continue
+        if any(n in key for n in PROJ) and key.endswith((".weight", ".weight_scale", ".weight_scale_2")):
+            sd[key] = h3.prepare_nvfp4_weight(key, value.data())
 print(f"weights mapped: {len(sd)} tensors, {time.monotonic() - t0:.1f}s")
 
 if ref is not None:

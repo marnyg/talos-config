@@ -18,12 +18,15 @@ import math
 from pathlib import Path
 
 import numpy as np
+from max.driver import Buffer
 from max.dtype import DType
 from max.experimental import functional as F
 from max.experimental.nn import Linear, Module
+from max.experimental.nn.common_layers.quant_ops import dynamic_block_scaled_matmul
 from max.experimental.nn.norm.rms_norm import rms_norm
 from max.experimental.nn.sequential import ModuleList
 from max.experimental.tensor import Tensor, TensorType
+from max.graph.weights import WeightData
 from max.nn.attention.mask_config import MHAMaskVariant
 from max.nn.kernels import flash_attention_gpu as _flash_attention_gpu
 
@@ -144,9 +147,94 @@ class W4A8Linear(Module[[Tensor], Tensor]):
         )[0]
 
 
+# E4M3 max * E2M1 max: Comfy's per-tensor activation scale is amax / this.
+NVFP4_RANGE = 448.0 * 6.0
+
+
+class NVFP4Linear(Module[[Tensor], Tensor]):
+    """NVFP4 W4A4: kernels/h3_nvfp4.mojo activation quantization, then MAX's
+    native block-scaled matmul.
+
+    Activations are quantized against Comfy's dynamic per-tensor scale
+    g = bf16(amax|x| / (448 * 6)), so the FP8 block scales use their whole
+    range (`global_scale`, the default). Without it g = 1 (max-krea2's
+    choice): blocks above amax 2688 saturate and blocks under ~0.09 get
+    subnormal scales; parity measures the difference. MAX's own
+    quantize_dynamic_block_scaled is not used: it takes g only as a host
+    constant and needs a few hundred MiB of free pool at launch, which the
+    2048^2 model does not have.
+    """
+
+    weight: Tensor
+    weight_scale: Tensor
+    weight_scale_2: Tensor
+
+    def __init__(self, in_dim: int, out_dim: int, global_scale: bool = True) -> None:
+        self.global_scale = global_scale
+        self.weight = Tensor.zeros([out_dim, in_dim // 2], dtype=DType.uint8)
+        # Comfy's stored order is already MAX's rank-5 SF-atom layout.
+        self.weight_scale = Tensor.zeros(
+            [out_dim // 128, in_dim // 64, 32, 4, 4], dtype=DType.float8_e4m3fn)
+        self.weight_scale_2 = Tensor.zeros([], dtype=FP32)
+
+    def forward(self, x: Tensor) -> Tensor:
+        m, k = x.shape[0], x.shape[1]
+        x = x.cast(BF16)
+        if self.global_scale:
+            # g[0] = bf16(amax|x| / (448 * 6)) as Comfy computes it; the
+            # rest of the tensor is the kernel's partial maxima. (F.max over
+            # the flattened tensor took 1-1.6 ms per projection.)
+            g = F.custom("h3_nvfp4_scale", device=x.device, values=[x],
+                         out_types=[TensorType(FP32, [1 + 1024], x.device)])[0]
+        else:
+            g = F.reshape(F.constant(1.0, FP32, device=x.device), [1])
+        x_fp4, x_scales = F.custom(
+            "h3_nvfp4_quant", device=x.device, values=[x, g],
+            out_types=[
+                TensorType(DType.uint8, [m, k // 2], x.device),
+                TensorType(DType.float8_e4m3fn, [(m + 127) // 128, k // 64, 32, 4, 4], x.device),
+            ],
+        )
+        # No block_scales_interleave on the weight scales: on a bound weight
+        # MAX folds it into setup and keeps a second copy of every layer's.
+        y = dynamic_block_scaled_matmul(
+            x_fp4, self.weight, x_scales, self.weight_scale,
+            tensor_sf=1.0, sf_vector_size=16, out_type=BF16,
+        )
+        # The matmul's tensor_sf must be a host scalar; g and weight_scale_2
+        # live on the device, so they are applied here, in FP32, as Comfy's
+        # epilogue does.
+        return (y.cast(FP32) * (self.weight_scale_2 * g[0])).cast(BF16)
+
+
+def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
+    """Comfy's packed NVFP4 weight/scales -> what NVFP4Linear binds.
+
+    Codes go from high-nibble-first to low-nibble-first (host side, as in
+    max-krea2). Block scales keep their bytes: Comfy stores the cuBLAS/TCGEN
+    tile order, which is exactly what MAX's block_scales_interleave produces
+    (checked byte for byte), so they only get the rank-5 shape.
+    """
+    if name.endswith(".weight") and value.dtype == DType.uint8:
+        packed = value.to_buffer().view(DType.uint8).to_numpy()
+        swapped = ((packed << np.uint8(4)) | (packed >> np.uint8(4))).astype(np.uint8)
+        return WeightData(np.ascontiguousarray(swapped), value.name, value.dtype, value.shape)
+    if not (name.endswith(".weight_scale") and value.dtype == DType.float8_e4m3fn):
+        return value
+    rows, cols = map(int, value.shape)
+    if rows % 128 or cols % 4:
+        raise ValueError(f"NVFP4 scale shape is not 128x4 aligned: {name}: {value.shape}")
+    shape = (rows // 128, cols // 4, 32, 4, 4)
+    buf = value.to_buffer().view(DType.uint8).to_numpy().reshape(shape)
+    return WeightData(Buffer.from_numpy(np.ascontiguousarray(buf)).view(value.dtype, shape),
+                      value.name, value.dtype, shape)
+
+
 def make_linear(in_dim: int, out_dim: int, quant: str) -> Module:
     if quant == "w4a8":
         return W4A8Linear(in_dim, out_dim)
+    if quant in ("nvfp4", "nvfp4_unit"):
+        return NVFP4Linear(in_dim, out_dim, global_scale=quant == "nvfp4")
     if quant == "bf16":
         return Linear(in_dim, out_dim, bias=False)
     raise NotImplementedError(quant)

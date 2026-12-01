@@ -6,7 +6,7 @@ port** of ComfyUI's `comfy/ldm/minimax/model.py`, not a text-to-image pipeline.
 It uses fixed Qwen-like context and latent inputs; Qwen3-VL, VAE, video, LoRAs
 and ControlNet remain out of scope.
 
-Implemented in `h3.py`:
+Implemented in `h3.py` (NVFP4: see [below](#nvfp4-w4a4---quant-nvfp4)):
 
 - the two-block text-token refiner and all 50 main DiT blocks;
 - packed `[text | reference images | target image]` host layout, with a tested
@@ -312,13 +312,100 @@ venv with `HOME=/data UV_CACHE_DIR=/data/.uv-cache`, install
 `/data/ComfyUI`, `/data/venv` and `/data/models` in the pods. No MAX component
 is deployed by the normal ComfyUI manifests.
 
+## NVFP4 (W4A4): `--quant nvfp4`
+
+`talos-config-e6rx.10`, 2026-12-01. The community checkpoint
+`BennyDaBall/MiniMax-H3-Image-ComfyUI-NVFP4`
+(`MiniMax-H3-Image-ComfyUI-NVFP4.safetensors`, 12.5 GB, tier 2 in
+`../models.txt`) quantizes all 200 block matrices to NVFP4, weights and
+activations; the refiner stays BF16 as in the W4A8 file. Comfy runs it with
+an sm120 block-scaled CUTLASS GEMM.
+
+Where the time goes at 2048² (4352 tokens), per block, RTX 5070 Ti:
+
+| | Comfy W4A8 | Comfy NVFP4 | MAX W4A8 | MAX NVFP4 |
+|---|---:|---:|---:|---:|
+| four projections incl. activation quantization | ~13.5 ms | ~7.3 ms | ~20 ms | **6.9 ms** |
+| attention | 2.8 ms (INT8 SageAttention) | 2.7 ms | 6.1 ms (BF16 flash) | 6.1 ms |
+| 50-block forward | 868 ms | 842 ms (min 763) | 1209 ms | **~785 ms** |
+
+(`comfy_profile.py` for Comfy's per-kernel split, `profile_ops.py` and
+`micro_w4a8.py` for MAX's.) Our W4A8 INT8 MMA reaches ~170 TOPS against
+CUTLASS's ~290; MAX's native NVFP4 matmul runs at ~480-520 TFLOPS on these
+shapes, level with Comfy's CUTLASS kernel. Attention is now the gap: the
+checkpoint asks for `comfy_kitchen_int8` attention, which Comfy runs at
+2.7 ms a block against MAX's BF16 flash attention at 6.1 ms (~89 TFLOPS,
+about the card's BF16 rate with FP32 accumulation).
+
+`NVFP4Linear` (`h3.py`) is MAX's `dynamic_block_scaled_matmul` with two
+kernels of ours in front (`kernels/h3_nvfp4.mojo`):
+
+- `h3_nvfp4_scale`: Comfy's per-tensor activation scale
+  g = bf16(amax|x| / (448 x 6)), as 1024 partial maxima and a final block.
+  The same thing as a graph `F.max` over the flattened tensor took 1-1.6 ms
+  per projection.
+- `h3_nvfp4_quant`: x / g into E4M3 block scales and E2M1 codes, written
+  straight into the rank-5 scale layout with the padding rows zeroed.
+  MAX's own `quantize_dynamic_block_scaled` is not used: it takes g only as
+  a host constant, and it needs 256-512 MiB of free pool at every launch
+  beyond its outputs (it fails with 256 MiB left, at any M), so the
+  50-block model OOMed at 4352 tokens with 1-2 GiB free after setup.
+
+The weights are bound as stored apart from the nibble order: Comfy's block
+scales are already in the cuBLAS/TCGEN tile order that
+`block_scales_interleave` produces (byte-identical), and calling that op on
+bound weights made MAX keep a second copy of every layer's scales.
+`weight_scale_2` and g are applied after the matmul in FP32: its
+`tensor_sf` must be a host scalar.
+
+`test_nvfp4_quant.py` checks the kernels against Comfy's `quantize_nvfp4`
+on blocks spanning 1e-4..1e3 (`ref_nvfp4_quant.py` writes the reference):
+g and every block scale byte-identical; decoded values exact at K=5376 and
+7168. At K=14336 Comfy rounds exact 0.25 ties up, ~1e-4 of the codes,
+where its other K paths and this kernel round to even. Where an E4M3 scale
+underflows to 0 Comfy writes ±6 codes and this kernel 0; both decode to 0.
+
+```sh
+CK=~/disks/1TB-2024/ai/models/diffusion_models/MiniMax-H3-Image-ComfyUI-NVFP4.safetensors
+~/disks/1TB-2024/ai/venv/bin/python ref_nvfp4_quant.py && ./run.sh test_nvfp4_quant.py
+~/disks/1TB-2024/ai/venv/bin/python ref_dump.py --ckpt $CK --layers 50 --latent 32 --txt 64 \
+  --reference-mode both --export-mode unquantized \
+  --out /tmp/h3nv-ref-50-both.npz --weights /tmp/h3nv-unq.safetensors
+./run.sh parity.py --layers 50 --quant nvfp4 --ckpt $CK --ref /tmp/h3nv-ref-50-both.npz
+```
+
+`parity.py --quant nvfp4` reads every weight from the checkpoint (no
+export needed). Parity is judged against Comfy's BF16-activation result
+(`out_bf16`, W4A16 with the same weights), because two W4A4 runs differ by
+as much as W4A4 differs from W4A16: 4-bit activation rounding is the noise
+floor of the format. At 320 tokens, cosine / rel-L2 against W4A16:
+
+| | vs W4A16 | vs Comfy NVFP4 |
+|---|---:|---:|
+| Comfy NVFP4 | 0.9717 / 0.239 | |
+| MAX `nvfp4` (these kernels) | 0.9658 / 0.261 | 0.9833 / 0.182 |
+| MAX's `quantize_dynamic_block_scaled`, Comfy's g (superseded) | 0.9869 / 0.163 | 0.9740 / 0.228 |
+| the same with g = 1 (max-krea2's choice; superseded) | 0.9812 / 0.213 | 0.9741 / 0.243 |
+
+Reproducing Comfy's quantizer moved MAX toward Comfy's output and to about
+Comfy's distance from W4A16. MAX's own quantizer lands closer to W4A16 on
+these real activations although it agrees with ours on 99.96% of decoded
+values on synthetic data at unit scale; why is not known (`nvfp4_unit`
+now means g = 1 through `h3_nvfp4_quant`, not re-measured). The six PDD
+steps against Comfy NVFP4: cosine 0.980, 0.979, 0.974, 0.983, 0.988, 0.991.
+At 4352 tokens MAX against Comfy NVFP4 is 0.972 / 0.237. Warm forward at
+320 tokens: 43 ms (Comfy NVFP4 78 ms). The full model leaves 1 GiB of pool
+free at 4352 tokens with the desktop running.
+
 ## Remaining limitations
 
-- The projection kernels require N divisible by 64 and K divisible by 256
-  (K at most 14336 for the fused ConvRot + quantization). M is free.
-- Against Comfy's DiT forward MAX is within 2% at 320 tokens, 1.19x slower
-  at 1280 and 1.39x slower at 4352. All shapes show the accumulated numerical
-  drift above (cosine 0.992–0.999 per forward).
+- The W4A8 projection kernels require N divisible by 64 and K divisible by
+  256 (K at most 14336 for the fused ConvRot + quantization); NVFP4 needs K
+  divisible by 64. M is free.
+- W4A8 against Comfy's DiT forward: within 2% at 320 tokens, 1.19x slower
+  at 1280 and 1.39x slower at 4352. All shapes show the accumulated
+  numerical drift above (cosine 0.992–0.999 per forward). NVFP4: level with
+  Comfy's NVFP4 at 4352 tokens; attention is the remaining gap.
 - The full model fits a 16 GB card with about 1 GiB to spare and nothing
   offloaded; the 8 GB cards still cannot hold it.
 - No Qwen3-VL text encoder, VAE, iterative image sampler, video, ref2va, LoRA,

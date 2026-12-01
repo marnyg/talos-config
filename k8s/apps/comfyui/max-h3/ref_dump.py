@@ -4,7 +4,9 @@
 Run with ComfyUI's venv. Depending on --reference-mode, the .npz contains the
 BF16-dequantized and/or actual W4A8 result plus an optional PDD schedule.
 --export-mode controls whether quantized projections are also dequantized into
-the .safetensors export consumed by parity.py.
+the .safetensors export consumed by parity.py. --ckpt may also be an NVFP4
+checkpoint: "w4a8" (--reference-mode, `out_w4a8`, `schedule_out_w4a8`) then
+names the checkpoint's actual quantized path, whatever its format.
 """
 import argparse
 import json
@@ -82,8 +84,8 @@ quant_modules = {
     name: module for name, module in model.named_modules()
     if isinstance(getattr(module, "weight", None), QuantizedTensor)
 }
-print(f"found {len(quant_modules)} W4A8 projections; export mode: {a.export_mode}")
-quant_aux = (".weight_s_rel", ".weight_s_channel", ".weight_codebook",
+print(f"found {len(quant_modules)} quantized projections; export mode: {a.export_mode}")
+quant_aux = (".weight_s_rel", ".weight_s_channel", ".weight_codebook", ".weight_scale", ".weight_scale_2",
              ".weight_correction", ".comfy_quant")
 export = {}
 for key, value in sd.items():
@@ -163,10 +165,11 @@ if a.reference_mode in ("both", "bf16"):
     print("bf16", tuple(out_bf16.shape), out_bf16.float().mean().item(),
           out_bf16.float().std().item())
 
-# The same resident QuantizedTensors now execute Comfy's real ConvRot +
-# dynamic-INT8 activation + INT8 GEMM path.
+formats = {getattr(m, "quant_format", None) for m in model.modules()} - {None}
+# The same resident QuantizedTensors now execute Comfy's real quantized path
+# (W4A8: ConvRot + dynamic-INT8 activation + INT8 GEMM; NVFP4: W4A4).
 for module in model.modules():
-    if getattr(module, "quant_format", None) == "asym_w4a8_int8":
+    if getattr(module, "quant_format", None) in ("asym_w4a8_int8", "nvfp4"):
         module._full_precision_mm = False
 mode = "w4a8"
 if a.reference_mode in ("both", "w4a8"):
@@ -209,7 +212,7 @@ if a.benchmark:
             end.record()
             end.synchronize()
             times.append(start.elapsed_time(end))
-    print(f"Comfy W4A8 benchmark: median {statistics.median(times):.3f} ms; "
+    print(f"Comfy {sorted(formats)} benchmark: median {statistics.median(times):.3f} ms; "
           f"min {min(times):.3f}; max {max(times):.3f}; "
           f"peak allocated {torch.cuda.max_memory_allocated() / 2**30:.3f} GiB")
 
