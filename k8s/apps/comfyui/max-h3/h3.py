@@ -217,6 +217,41 @@ def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
     return nvfp4.prepare(name, value, scales="rank5")
 
 
+def qk_norm_rope(qkv: Tensor, q_weight: Tensor, k_weight: Tensor, cos: Tensor, sin: Tensor) -> tuple[Tensor, Tensor]:
+    """q_norm/k_norm + apply_rope for both, straight from the fused qkv
+    [S, 3 * INNER] output, in one kernel (kernels/h3_attn.mojo)."""
+    t = TensorType(BF16, [1, qkv.shape[0], HEADS, HEAD_DIM], qkv.device)
+    q, k = F.custom("h3_qk_norm_rope", device=qkv.device,
+                    values=[qkv, q_weight, k_weight, cos, sin], out_types=[t, t])
+    return q, k
+
+
+def int8_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
+    """INT8 attention (kernels/h3_attn.mojo) on [1, S, H, 128] BF16 q/k/v,
+    softmax scale 1/sqrt(128), no mask -> [S, H * 128] BF16. S may be
+    symbolic: the kernels read every shape at run time."""
+    seq, heads = q.shape[1], q.shape[2]
+    padded = (seq + 63) // 64 * 64
+    dev = q.device
+    q8, qs, k8, ks, vt, vs, _, _ = F.custom(
+        "h3_attn_prep", device=dev, values=[q, k, v],
+        out_types=[
+            TensorType(DType.int8, [heads, seq, HEAD_DIM], dev),
+            TensorType(FP32, [heads, seq], dev),
+            TensorType(DType.int8, [heads, padded, HEAD_DIM], dev),
+            TensorType(FP32, [heads, padded], dev),
+            TensorType(DType.int8, [heads, HEAD_DIM, padded], dev),
+            TensorType(FP32, [heads, HEAD_DIM], dev),
+            TensorType(FP32, [heads, HEAD_DIM], dev),  # scratch: K mean
+            TensorType(FP32, [heads, (seq + 127) // 128, 2, HEAD_DIM], dev),  # scratch
+        ],
+    )
+    return F.custom(
+        "h3_int8_attention", device=dev, values=[q8, qs, k8, ks, vt, vs],
+        out_types=[TensorType(BF16, [seq, heads * HEAD_DIM], dev)],
+    )[0]
+
+
 def make_linear(in_dim: int, out_dim: int, quant: str) -> Module:
     if quant == "w4a8":
         return W4A8Linear(in_dim, out_dim)
@@ -373,10 +408,14 @@ class H3ImageDiT(Module[..., Tensor]):
         self.final_layer = FinalLayer()
 
     def input_types(
-        self, device, visual_rows: int, text_rows: int, time_levels: int,
+        self, device, visual_rows: int, text_rows: int | str, time_levels: int,
         target_rows: int,
     ) -> tuple[TensorType, ...]:
-        seq_rows = text_rows + visual_rows
+        """`text_rows` may be a name ("text_rows"): the graph then takes any
+        prompt length. The packed-row inputs get a second symbol (MAX takes
+        no expressions in a graph signature); forward() rebinds it to
+        text_rows + visual_rows, which is checked at run time."""
+        seq_rows = "seq_rows" if isinstance(text_rows, str) else text_rows + visual_rows
         return (
             TensorType(FP32, [visual_rows, PATCH_DIM], device),
             TensorType(FP32, [text_rows, TEXT_DIM], device),
@@ -398,6 +437,9 @@ class H3ImageDiT(Module[..., Tensor]):
         context = self.token_refiner(self.condition_proj(context.cast(BF16)))
         text_rows = context.shape[0]
         x = F.concat([context, visual], axis=0)
+        mod_indices = F.rebind(mod_indices, [x.shape[0]])
+        rope_cos = F.rebind(rope_cos, [x.shape[0], ROPE_HALF])
+        rope_sin = F.rebind(rope_sin, [x.shape[0], ROPE_HALF])
         for block in self.blocks:
             x = block(x, t_emb, mod_indices, (rope_cos, rope_sin))
         target = x[text_rows + visual.shape[0] - target_indices.shape[0]:]
