@@ -430,8 +430,20 @@ Images (ComfyUI, `bench.py h3_image_2step`, 3 prompts): without the LoRA
 2 steps are blurry; both merges are sharp and coherent, but at 1:1 show a
 regular crosshatch in fine texture (coarser for `comfy`), worst at 2 steps
 and fading by 4, and `grid-sr` drew a dark frame around one image. The
-6-step stock model has neither. Whether that is the LoRA at few steps or
-the 4-bit merge is open: it needs the BF16 checkpoint + LoRA as reference.
+6-step stock model has neither. **The LoRA's, not the merge's**: the BF16
+DiT (`minimax_h3_image_pruned_bf16`, tier 3) + LoRA in ComfyUI, 2 steps,
+same seeds, shows the same crosshatch and the same dark frame (2048²;
+the LoRA card's answer is 3-4 steps or its upscale-and-re-noise detail
+pass). Against that reference, PSNR of 512 px downscales over the 3
+prompts: `grid-sr` 17.5 dB, `bf16-rtn` 16.4, no LoRA 15.1, `comfy` 11.5:
+ComfyUI's own NVFP4 + LoRA path lands further from the BF16 result than
+leaving the LoRA out.
+
+`--method bf16-rtn` (W_bf16 + delta quantized once on the calibrated
+scales) loses to `grid-sr` because the checkpoint's codes are not plain
+RTN of the BF16 weights: only 61-71% of the stored bytes match RTN on the
+same scales (its "Schur replay" calibration moves codes too), and
+`grid-sr` keeps those codes.
 
 ## INT8 attention: `--attn int8`, `kernels/h3_attn.mojo`
 
