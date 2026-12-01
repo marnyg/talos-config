@@ -1,0 +1,260 @@
+<!doctype html><html><head><meta charset="utf-8"><title>MiniMax H3 Image on MAX</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#ddd;margin:0;padding:16px}
+#top{display:flex;gap:16px;align-items:flex-start;position:sticky;top:0;background:#111;padding-bottom:12px;z-index:1}
+#form{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;flex:1}
+textarea{width:min(900px,100%);height:70px;background:#222;color:#eee;border:1px solid #444;border-radius:6px;padding:8px;font-size:15px}
+label{font-size:12px;color:#999;display:flex;flex-direction:column;gap:2px}
+input,select{background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:5px;width:90px}
+button{background:#2b6;color:#000;border:0;border-radius:6px;padding:9px 18px;font-weight:600;cursor:pointer}
+button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
+.lrow{display:flex;gap:4px;align-items:flex-end;background:#1b1b1b;border-radius:6px;padding:4px 6px}
+.lrow select{width:150px}
+.lrow input[type=range]{width:140px;padding:0;accent-color:#2b6}
+.lrow .val{display:inline-block;width:38px;text-align:right;color:#ddd;font-variant-numeric:tabular-nums}
+.lrow button{background:#433;color:#ddd;padding:5px 8px;font-weight:400}
+#status{font-size:13px;color:#8c8;min-height:18px;width:100%}
+#queue{width:340px;max-height:260px;overflow:auto;background:#181818;border-radius:8px;padding:6px 8px;font-size:12px}
+#queue h4{margin:2px 0 6px;font-size:12px;color:#999;font-weight:500;display:flex;justify-content:space-between;align-items:center}
+#queue h4 a{color:#6af;cursor:pointer;margin-left:8px;font-weight:400}
+.job{display:flex;gap:6px;align-items:center;padding:4px 0;border-top:1px solid #222}
+.job .txt{flex:1;min-width:0}
+.job .p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ccc}
+.job .s{color:#888}
+.job.running .s{color:#8c8}.job.error .s{color:#e77}.job.cancelled .s{color:#777}
+.bar{height:3px;background:#2b6;border-radius:2px;margin-top:2px;transition:width .3s}
+.job button{background:#433;color:#ddd;padding:3px 7px;font-weight:400;font-size:11px}
+#tagbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 10px;font-size:12px;color:#888}
+#tagbar a{color:#6af;cursor:pointer}
+.tag{display:inline-flex;align-items:center;gap:4px;background:#253228;color:#bdb;border-radius:10px;padding:2px 8px;font-size:12px;cursor:pointer;white-space:nowrap}
+.tag:hover{background:#34483a}.tag.on{background:#2b6;color:#000}.tag.none{font-style:italic}
+.tag .n{color:#8a8}.tag.on .n{color:#030}.tag .x{color:#9a9}.tag .x:hover{color:#e77}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;align-items:center}
+.tags input{width:120px;padding:2px 6px;font-size:12px}
+.card.hidden{display:none}
+#bigtags{display:flex;gap:4px;justify-content:center;flex-wrap:wrap;padding:0 16px 4px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px}
+.card{background:#1a1a1a;border-radius:8px;overflow:hidden}
+.card img{width:100%;display:block;cursor:zoom-in}
+.meta{font-size:12px;padding:6px 8px;color:#aaa}
+.meta b{color:#ddd;font-weight:500}
+.meta a{color:#6af;cursor:pointer;margin-left:6px}
+#big{position:fixed;inset:0;background:#0a0a0af7;display:none;flex-direction:column;z-index:2;user-select:none}
+#big .main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative;cursor:zoom-out}
+#bigimg{max-width:98vw;max-height:100%;object-fit:contain}
+#big .nav{position:absolute;top:50%;transform:translateY(-50%);background:#0008;color:#ddd;border:0;border-radius:6px;
+  font-size:34px;line-height:1;padding:18px 12px;cursor:pointer;font-weight:300}
+#big .nav:hover{background:#000c}#big .nav:disabled{opacity:.15;cursor:default}
+#big .prev{left:10px}#big .next{right:10px}
+#bigcap{font-size:13px;color:#aaa;padding:4px 16px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bigcap b{color:#ddd;font-weight:500}#bigcap a{color:#6af;cursor:pointer;margin-left:8px}
+.meta a.del,#bigcap a.del{color:#e77}
+#strip{display:flex;gap:6px;justify-content:center;align-items:center;padding:4px 8px 10px;height:92px;flex:none}
+#strip img{height:80px;width:auto;opacity:.5;cursor:pointer;border-radius:4px;border:2px solid transparent}
+#strip img:hover{opacity:.85}#strip img.cur{opacity:1;border-color:#2b6;height:86px}
+</style></head><body>
+<div id="top">
+<div id="form">
+<textarea id="prompt" placeholder="prompt (Ctrl+Enter to queue)">a red fox sitting in fresh snow at dawn, soft golden light</textarea>
+<label>size<select id="size">
+<option value="1024x1024">1024×1024 (1:1)</option><option value="1536x1024">1536×1024 (3:2)</option><option value="1024x1536">1024×1536 (2:3)</option>
+<option value="1536x1536">1536×1536 (1:1)</option><option value="2048x2048" selected>2048×2048 (1:1, native)</option>
+<option value="1920x1088">1920×1088 (~16:9)</option><option value="1088x1920">1088×1920 (~9:16)</option><option value="custom">custom…</option></select></label>
+<label id="customw" style="display:none">width<input id="cw" type="number" value="1024" step="32" min="512" max="2048"></label>
+<label id="customh" style="display:none">height<input id="ch" type="number" value="1024" step="32" min="512" max="2048"></label>
+<label title="2 is the distilled recipe; 3-4 are the LoRA card's alternative">steps<input id="steps" type="number" value="2" min="1" max="4"></label>
+<label>seed (-1 random)<input id="seed" type="number" value="-1"></label>
+<label>count<input id="count" type="number" value="1" min="1" max="64"></label>
+<label title="comma separated, saved with each new image">tags<input id="tags" list="taglist" placeholder="a, b" style="width:150px"></label>
+<button id="go">Queue</button>
+<div style="font-size:12px;color:#888;width:100%">First use of a size compiles the model for it (minutes once, then cached). Each job loads the text encoder (cached per prompt), the model and the VAE, one at a time: ~30 s a job when warm.</div>
+<div id="status"></div>
+</div>
+<div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="jobs"></div></div>
+</div>
+<datalist id="taglist"></datalist><div id="tagbar"></div>
+<div id="grid"></div>
+<div id="big"><div class="main"><img id="bigimg" alt=""><button class="nav prev" title="previous (←, wheel up)">‹</button><button class="nav next" title="next (→, wheel down)">›</button></div>
+<div id="bigcap"></div><div id="bigtags"></div><div id="strip" title="wheel or ←/→ to step, t to tag, Esc to close"></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
+const src=f=>'/out/'+encodeURI(f);  // file tokens of vault images carry a path
+
+// ---- gallery
+function card(m,top){
+  const d=document.createElement('div');d.className='card';
+  const t=m.times||{};
+  d.innerHTML=`<img loading="lazy" src="${src(m.file)}"><div class="meta"><b></b><br>${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+    
+    (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
+    `<a class="reuse">reuse</a>${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}<div class="tags"></div></div>`;
+  d.querySelector('b').textContent=m.prompt;
+  d.meta=m;
+  tagEditor(d.querySelector('.tags'),m);d.classList.toggle('hidden',!matches(m));
+  d.querySelector('img').onclick=()=>openViewer(m.file);
+  d.querySelector('a.reuse').onclick=()=>reuse(m);
+  if(!m.source)d.querySelector('a.del').onclick=()=>del(m.file);
+  top?$('grid').prepend(d):$('grid').append(d);
+}
+
+function reuse(m){$('tags').value=(m.tags||[]).join(', ');if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);}
+
+// ---- tags: in each image's JSON; the bar lists them all and filters (all selected tags must match)
+const filter=new Set();  // lower-cased tags; '' = untagged
+const lc=s=>s.toLowerCase();
+const allCards=()=>[...document.querySelectorAll('#grid .card')];
+function matches(m){const t=(m.tags||[]).map(lc);return [...filter].every(f=>f===''?!t.length:t.includes(f))}
+function applyFilter(){allCards().forEach(c=>c.classList.toggle('hidden',!matches(c.meta)));renderTagbar()}
+function toggleFilter(key){filter.has(key)?filter.delete(key):filter.add(key);applyFilter();if(viewing!==null)show(viewing)}
+function renderTagbar(){
+  const counts=new Map();let none=0;const cs=allCards();
+  for(const c of cs){const t=c.meta.tags||[];if(!t.length)none++;
+    for(const x of t){const e=counts.get(lc(x))||{name:x,n:0};e.n++;counts.set(lc(x),e)}}
+  const tags=[...counts.values()].sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name));
+  const bar=$('tagbar'),vis=cs.filter(c=>!c.classList.contains('hidden')).length;bar.innerHTML='';
+  const label=document.createElement('span');
+  label.textContent=filter.size?`showing ${vis} of ${cs.length} ·`:`${cs.length} images · tags:`;bar.append(label);
+  const chip=(name,n,key,cls='')=>{const s=document.createElement('span');s.className=`tag ${cls}`+(filter.has(key)?' on':'');
+    s.innerHTML='<span class="t"></span><span class="n"></span>';s.querySelector('.t').textContent=name;
+    s.querySelector('.n').textContent=n;s.title=filter.has(key)?'remove from the filter':'show only images with this tag';
+    s.onclick=()=>toggleFilter(key);bar.append(s)};
+  tags.forEach(t=>chip(t.name,t.n,lc(t.name)));
+  if(!tags.length){const s=document.createElement('span');s.textContent='none yet (add them under an image, or in the form for new ones)';bar.append(s)}
+  if(none&&tags.length)chip('untagged',none,'','none');
+  if(filter.size){const a=document.createElement('a');a.textContent='clear filter';a.onclick=()=>{filter.clear();applyFilter();if(viewing!==null)show(viewing)};bar.append(a)}
+  $('taglist').innerHTML='';tags.forEach(t=>{const o=document.createElement('option');o.value=t.name;$('taglist').append(o)});
+}
+function tagEditor(el,m){  // chips (click: filter, ×: remove) and an input that adds (comma separated)
+  el.innerHTML='';
+  for(const t of m.tags||[]){const s=document.createElement('span');s.className='tag'+(filter.has(lc(t))?' on':'');
+    s.innerHTML='<span class="t"></span><span class="x" title="remove this tag">×</span>';s.querySelector('.t').textContent=t;
+    s.querySelector('.t').onclick=e=>{e.stopPropagation();toggleFilter(lc(t))};
+    s.querySelector('.x').onclick=e=>{e.stopPropagation();setTags(m,(m.tags||[]).filter(x=>x!==t))};el.append(s)}
+  const inp=document.createElement('input');inp.placeholder='+ tag';inp.setAttribute('list','taglist');
+  inp.title='comma separated, Enter adds';inp.onclick=e=>e.stopPropagation();
+  inp.onkeydown=async e=>{e.stopPropagation();
+    if(e.key==='Enter'&&inp.value.trim()){await setTags(m,[...(m.tags||[]),...inp.value.split(',')]);el.querySelector('input')?.focus()}
+    else if(e.key==='Escape'){inp.value='';inp.blur()}};
+  el.append(inp);
+}
+async function setTags(m,tags){
+  const r=await post('/tags',{file:m.file,tags});
+  if(r.error){$('status').textContent='tags: '+r.error;return}
+  m.tags=r.tags;
+  const c=allCards().find(c=>c.meta.file===m.file);if(c)tagEditor(c.querySelector('.tags'),m);
+  applyFilter();if(viewing!==null)show(viewing);
+}
+
+// ---- viewer: the zoomed image, stepped through in gallery order (newest first)
+const STRIP=6;  // neighbours shown on each side in the filmstrip
+let viewing=null;  // file name of the image shown, null when closed
+const cards=()=>allCards().filter(c=>!c.classList.contains('hidden')||c.meta.file===viewing);
+function show(file){
+  const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
+  if(i<0)return closeViewer();
+  viewing=file;const m=cs[i].meta;
+  $('bigimg').src=src(file);
+  $('bigcap').innerHTML=`${i+1} / ${cs.length} · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+    ' · <b></b><a class="reuse">reuse</a>'+
+    (m.source?'':'<a class="del" title="move to the trash folder (Delete key)">delete</a>');
+  $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
+  $('bigcap').querySelector('a.reuse').onclick=()=>{reuse(m);closeViewer()};
+  if(!m.source)$('bigcap').querySelector('a.del').onclick=()=>del(file);
+  tagEditor($('bigtags'),m);
+  document.querySelector('#big .prev').disabled=i===0;
+  document.querySelector('#big .next').disabled=i===cs.length-1;
+  const strip=$('strip');strip.innerHTML='';
+  for(let j=Math.max(0,i-STRIP);j<=Math.min(cs.length-1,i+STRIP);j++){
+    const t=document.createElement('img'),f=cs[j].meta.file;t.src=src(f);t.title=cs[j].meta.prompt;
+    if(j===i)t.className='cur';t.onclick=()=>show(f);strip.append(t)}
+  for(const j of [i-1,i+1])if(cs[j])new Image().src=src(cs[j].meta.file);  // preload the neighbours
+}
+function step(d){
+  const cs=cards(),i=cs.findIndex(c=>c.meta.file===viewing),j=Math.max(0,Math.min(cs.length-1,i+d));
+  if(cs[j]&&j!==i)show(cs[j].meta.file)}
+async function del(file){
+  const r=await post('/delete',{file});
+  if(r.error){$('status').textContent='delete: '+r.error;return}
+  const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
+  if(i<0)return;
+  const next=cs[i+1]||cs[i-1];  // the viewer moves on to the next older image
+  cs[i].remove();
+  $('status').textContent=`moved ${file} to the trash folder`;
+  if(viewing===file){if(next)show(next.meta.file);else closeViewer()}else if(viewing!==null)show(viewing);
+}
+function openViewer(file){$('big').style.display='flex';document.body.style.overflow='hidden';show(file)}
+function closeViewer(){viewing=null;$('big').style.display='none';document.body.style.overflow=''}
+document.querySelector('#big .main').onclick=e=>{if(!e.target.classList.contains('nav'))closeViewer()};
+document.querySelector('#big .prev').onclick=()=>step(-1);
+document.querySelector('#big .next').onclick=()=>step(1);
+document.addEventListener('keydown',e=>{
+  if(viewing===null)return;
+  const k={ArrowLeft:-1,ArrowUp:-1,PageUp:-1,ArrowRight:1,ArrowDown:1,PageDown:1,' ':1}[e.key];
+  if(k)step(k);else if(e.key==='Home')step(-1e9);else if(e.key==='End')step(1e9);
+  else if(e.key==='Escape')closeViewer();
+  else if(e.key==='t')$('bigtags').querySelector('input').focus();
+  else if(e.key==='Delete'&&!cards().find(c=>c.meta.file===viewing)?.meta.source)del(viewing);else return;
+  e.preventDefault()});
+let wheel=0,wheelT=0;  // accumulate, so one trackpad flick is not twenty images
+$('big').addEventListener('wheel',e=>{
+  e.preventDefault();
+  const now=performance.now();if(now-wheelT>400)wheel=0;wheelT=now;
+  wheel+=(e.deltaMode===1?40:e.deltaMode===2?800:1)*(Math.abs(e.deltaY)>=Math.abs(e.deltaX)?e.deltaY:e.deltaX);
+  if(Math.abs(wheel)>=80){step(wheel>0?1:-1);wheel=0}},{passive:false});
+let touchX=null;
+$('big').addEventListener('touchstart',e=>{touchX=e.touches[0].clientX},{passive:true});
+$('big').addEventListener('touchend',e=>{if(touchX===null)return;const dx=e.changedTouches[0].clientX-touchX;touchX=null;
+  if(Math.abs(dx)>50)step(dx<0?1:-1)});
+
+// ---- size
+function size(){return $('size').value==='custom'?[+$('cw').value,+$('ch').value]:$('size').value.split('x').map(Number)}
+function setSize(w,h){const v=w+'x'+h;
+  if([...$('size').options].some(o=>o.value===v))$('size').value=v;else{$('size').value='custom';$('cw').value=w;$('ch').value=h}
+  $('size').onchange()}
+$('size').onchange=()=>{const c=$('size').value==='custom';$('customw').style.display=$('customh').style.display=c?'':'none'};
+
+// ---- queue
+const shown=new Set();  // done job ids already in the gallery
+let first=true;
+function jobRow(j){
+  const p=j.params,d=document.createElement('div');d.className='job '+j.status;
+  let s=j.status;
+  if(j.status==='queued')s=`queued`;
+  if(j.status==='running')s=j.phase==='sampling'?`sampling ${j.step||0}/${p.steps}`:(j.phase||'starting')+'…';
+  if(j.status==='done')s=`done in ${((j.finished-j.started)).toFixed(1)}s`;
+  if(j.status==='error')s='error: '+j.error;
+  const pct=j.status==='running'&&j.phase==='sampling'?100*(j.step||0)/p.steps:(j.status==='running'&&j.phase==='decoding'?100:0);
+  d.innerHTML=`<div class="txt"><div class="p"></div><div class="s"></div>${j.status==='running'?`<div class="bar" style="width:${pct}%"></div>`:''}</div>`+
+    (j.status==='queued'||j.status==='running'?'<button title="cancel">✕</button>':'');
+  d.querySelector('.p').textContent=`#${j.id} ${p.prompt}`;d.querySelector('.p').title=p.prompt;
+  d.querySelector('.s').textContent=`${s} · ${p.width}x${p.height} · seed ${p.seed}`;
+  const b=d.querySelector('button');if(b)b.onclick=()=>post('/cancel',{id:j.id}).then(poll);
+  return d;
+}
+async function poll(){
+  let q;try{q=await (await fetch('/queue')).json()}catch(e){$('qtitle').textContent='queue (server unreachable)';return}
+  const active=q.filter(j=>j.status==='queued'||j.status==='running');
+  $('qtitle').textContent=active.length?`queue: ${active.length} active`:'queue: idle';
+  const box=$('jobs');box.innerHTML='';
+  [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)));
+  let added=false;
+  for(const j of q){if(j.status==='done'&&!shown.has(j.id)){shown.add(j.id);if(!first){card(j.meta,true);added=true}}}
+  if(added){renderTagbar();if(viewing!==null)show(viewing)}  // new images join the filmstrip and the count, the view stays put
+  first=false;
+}
+async function go(){
+  const [w,h]=size();
+  const r=await post('/generate',{prompt:$('prompt').value,seed:+$('seed').value,steps:+$('steps').value,
+    width:w,height:h,tags:$('tags').value,count:+$('count').value||1});
+  $('status').textContent=r.error?'error: '+r.error:`queued ${r.jobs.length} (#${r.jobs.join(', #')})`;
+  poll();
+}
+$('go').onclick=go;
+$('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))go()});
+$('cancelall').onclick=()=>post('/cancel',{}).then(poll);
+$('clear').onclick=()=>post('/clear').then(poll);
+
+fetch('/list').then(r=>r.json()).then(l=>{l.forEach(m=>card(m,false));renderTagbar()}).then(poll);
+setInterval(poll,1000);
+</script></body></html>

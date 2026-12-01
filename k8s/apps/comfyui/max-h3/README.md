@@ -512,6 +512,24 @@ and a 2-4 minute compile.
   tower and DeepStack), iterative samplers other than Euler, LoRA at run
   time (merged offline only), ControlNet. ComfyUI remains the tool for those.
 
+## Playground: `webapp.py` (talos-config-e6rx.12)
+
+    ./run.sh webapp.py            # http://127.0.0.1:8191 (PORT=... to change)
+
+A local queue and gallery, like max-krea2's: prompt, size (multiples of 32,
+up to 2048²), steps (2 by default; 3-4 are the LoRA card's alternatives),
+seed, count, tags. Images and JSON go to `~/disks/1TB-2024/ai/output/h3-max`
+(`H3_WEB_OUT`). Each job runs in its own process (`h3_job.py`): nothing
+stays on the card between jobs, and the server never touches the GPU, so
+other GPU users can run beside it. Measured on the desktop, warm:
+a repeat prompt ~25 s (text cached on disk under `~/disks/1TB-2024/ai/cache/h3-cond`),
+a new prompt ~40-70 s (the 12.8 GiB text tower is read from disk), sampling
+1.5 s and decode 0.9 s at 2048². The first job at a new size compiles the
+DiT for it (minutes cold; cached afterwards). Cancel kills the job's process.
+
+Not done: a resident DiT (the pool cannot hold the DiT beside anything else,
+so every job starts from the text tower). One process per job is the price.
+
 ## Text encoder, VAE, and the whole pipeline on MAX (talos-config-e6rx.12)
 
 - `text.py`: the Qwen3-VL-32B text tower, 50 layers, NVFP4 with W4A16

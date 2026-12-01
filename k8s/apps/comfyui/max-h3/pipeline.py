@@ -123,35 +123,47 @@ class DiT:
 
 
 def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, height: int = 2048,
-           steps: int = 2, shift: float = 12.0, attn: str = "int8", log=print) -> tuple[list[np.ndarray], list[dict]]:
+           steps: int = 2, shift: float = 12.0, attn: str = "int8", log=print, contexts: dict | None = None,
+           progress=None) -> tuple[list[np.ndarray], list[dict], dict[str, np.ndarray]]:
     """Prompt(s) -> uint8 images, one model resident at a time.
 
     The card holds one of the three models at a time with room for its
     activations: loaded together, the DiT's first forward finds the pool
     fragmented by the other two (talos-config-e6rx.12). So the stages run in
-    order, each released before the next loads: text encoder (every
-    prompt's conditioning), DiT (every sample, host latents), VAE (every
+    order, each released before the next loads: text encoder (only for the
+    prompts not in `contexts`), DiT (every sample, host latents), VAE (every
     decode). A job is {"prompt", "seed"} and optionally "noise" (a
     [1,24,1,h,w] array) or "context" (conditioning to use instead of ours).
+
+    `contexts` maps prompts to conditioning the caller already has; the
+    returned dict adds the ones encoded here. `progress(stage, step)` is
+    called before each stage and after each sampling step; it may raise to
+    stop the render (the models are released by the caller's gc).
     """
     import gc
 
     import text
     import vae
 
+    progress = progress or (lambda stage, step=None: None)
     h, w = height // 16, width // 16
+    contexts = dict(contexts or {})
     t0 = time.monotonic()
-    encoder = text.TextEncoder(paths["te"], dev)
-    contexts: dict[str, np.ndarray] = {}
-    for job in jobs:
-        if "context" not in job and job["prompt"] not in contexts:
-            contexts[job["prompt"]] = encoder.encode(job["prompt"])
-    t_text = time.monotonic() - t0
-    del encoder
-    gc.collect()
-    dev.synchronize()
-    log(f"text: {len(contexts)} prompt(s) in {t_text:.1f}s; released")
+    need = list(dict.fromkeys(j["prompt"] for j in jobs if "context" not in j and j["prompt"] not in contexts))
+    t_text = 0.0
+    if need:
+        progress("text encoder")
+        encoder = text.TextEncoder(paths["te"], dev)
+        for prompt in need:
+            progress("text encoder")
+            contexts[prompt] = encoder.encode(prompt)
+        t_text = time.monotonic() - t0
+        del encoder
+        gc.collect()
+        dev.synchronize()
+        log(f"text: {len(need)} prompt(s) in {t_text:.1f}s; released")
 
+    progress("loading the model")
     dit = DiT(paths["dit"], dev, latent_hw=(h, w), attn=attn)
     latents, t_sample = [], []
     for job in jobs:
@@ -160,7 +172,8 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
             noise = np.random.default_rng(job["seed"]).standard_normal((1, 24, 1, h, w), dtype=np.float32)
         context = job["context"] if "context" in job else contexts[job["prompt"]]
         t1 = time.monotonic()
-        latents.append(dit.sample(noise, context, flow_sigmas(steps, shift)))
+        latents.append(dit.sample(noise, context, flow_sigmas(steps, shift),
+                                  callback=lambda i, out: progress("sampling", i + 1)))
         t_sample.append(time.monotonic() - t1)
         log(f"sample seed {job['seed']}: {t_sample[-1]:.2f}s ({steps} steps)")
     del dit
@@ -168,6 +181,7 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
     dev.synchronize()
     log("dit: released")
 
+    progress("decoding")
     decoder = vae.VAEDecoder(paths["vae"], dev)
     images, t_decode = [], []
     for latent in latents:
