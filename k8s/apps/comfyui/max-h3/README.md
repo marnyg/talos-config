@@ -448,6 +448,9 @@ accumulation, ~89 TFLOPS here (the card's rate for that): 5.8 ms a block at
 - `h3_int8_attention` (2.8 ms): flash loop, 64 queries a block (4 warps x
   16 rows), 64-key tiles by cp.async, Q.K^T on s8 m16n8k32 MMA, FP32 online
   softmax, P as u8 against each tile's own row max, P.V on u8 x s8 MMA.
+  `h3_qk_norm_rope` feeds it: q/k RMSNorm + split-half RoPE straight from
+  the fused qkv output, 0.39 ms against 0.75 for the graph ops (84%
+  bit-identical, the rest one BF16 ulp; ~6 ms a forward end to end).
   Tuning that mattered: ldmatrix.x4 and masking only the last tile
   (3.67 -> 3.41 ms), 64- not 128-query blocks. Did not matter: ex2.approx
   (already emitted), the magic-number int->float, register arrays as SIMD,

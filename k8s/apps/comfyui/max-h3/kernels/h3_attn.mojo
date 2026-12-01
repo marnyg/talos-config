@@ -27,6 +27,7 @@
 #     keep their resolution; P.V on u8 x s8 MMA, merged into FP32 O.
 #   - The row sums use the quantized P, consistent with the numerator.
 
+from std.math import sqrt
 from std.math.uutils import udivmod
 from std.memory import bitcast
 from std.sys import _RegisterPackType
@@ -44,7 +45,7 @@ from max.gpu.memory import (
     async_copy_wait_group,
 )
 from max.gpu.primitives import warp
-from max.gpu.primitives.warp import shuffle_xor
+from max.gpu.primitives.warp import shuffle_idx, shuffle_xor
 from max.gpu.sync import barrier
 
 comptime D = 128
@@ -651,4 +652,110 @@ struct H3Int8Attention:
         c.enqueue_function[kernel](
             q8_tt, qs_tt, k8_tt, ks_tt, vt_tt, vs_tt, o_tt, Int32(S), Int32(SP), Int32(H),
             grid_dim=((S + BM - 1) // BM, H), block_dim=THREADS,
+        )
+
+
+# ---- fused q/k RMSNorm + RoPE -----------------------------------------------
+
+comptime ROPE_HALF = 48  # pairs (i, i + 48) for i < 48; channels 96..127 pass
+
+
+@always_inline
+def bf16r(x: Float32) -> Float32:
+    """Round to BF16 and back: the graph rounds after every BF16 op."""
+    return x.cast[DType.bfloat16]().cast[DType.float32]()
+
+
+def qk_norm_rope_kernel[
+    x_layout: TensorLayout, w_layout: TensorLayout, c_layout: TensorLayout,
+    o_layout: TensorLayout,
+](
+    qkv: TileTensor[DType.bfloat16, x_layout, MutAnyOrigin],
+    qw: TileTensor[DType.bfloat16, w_layout, MutAnyOrigin],
+    kw: TileTensor[DType.bfloat16, w_layout, MutAnyOrigin],
+    cos: TileTensor[DType.float32, c_layout, MutAnyOrigin],
+    sin: TileTensor[DType.float32, c_layout, MutAnyOrigin],
+    qo: TileTensor[mut=True, DType.bfloat16, o_layout, MutAnyOrigin],
+    ko: TileTensor[mut=True, DType.bfloat16, o_layout, MutAnyOrigin],
+    S_arg: Int32, H_arg: Int32,
+):
+    """One warp per (token, head), lane owns d = 4 lane .. 4 lane + 3.
+
+    The graph's RMSNorm (Llama-style: x * rsqrt(mean(x^2) + eps) in FP32,
+    rounded to BF16, times the BF16 weight) and split-half partial RoPE in
+    BF16 ops (h3.apply_rope), for q and k in one pass. The partner of d < 48
+    is d + 48: twelve lanes over.
+    """
+    var S, H = Int(S_arg), Int(H_arg)
+    var item = Int(block_idx.x) * (THREADS // WARP_SIZE) + Int(warp_id())
+    if item >= S * H:
+        return
+    var s, h = udivmod(item, H)
+    var lane = Int(lane_id())
+    var d0 = lane * 4
+    var first = lane < 12
+    var rotated = lane < 24
+    var partner = UInt32(lane + 12 if first else (lane - 12 if rotated else lane))
+    var c = SIMD[DType.float32, 4](0)
+    var sn = SIMD[DType.float32, 4](0)
+    if rotated:
+        comptime for i in range(4):
+            var j = (d0 + i) % ROPE_HALF
+            c[i] = bf16r(cos.raw_load[width=1](s * ROPE_HALF + j)[0])
+            sn[i] = bf16r(sin.raw_load[width=1](s * ROPE_HALF + j)[0])
+    comptime for which in range(2):
+        var base = s * 3 * H * D + which * H * D + h * D + d0
+        var x = qkv.raw_load[width=4](base).cast[DType.float32]()
+        var w = (qw if which == 0 else kw).raw_load[width=4](d0).cast[DType.float32]()
+        var ss = warp.sum(SIMD[DType.float32, 1](x[0] * x[0] + x[1] * x[1] + x[2] * x[2] + x[3] * x[3]))
+        var r = Float32(1) / sqrt(ss / Float32(D) + Float32(1e-5))
+        var y = SIMD[DType.float32, 4](0)
+        comptime for i in range(4):
+            y[i] = bf16r(bf16r(x[i] * r) * w[i])
+        var out = y
+        comptime for i in range(4):
+            var p = shuffle_idx(y[i], partner)
+            if first:  # first * cos - second * sin
+                out[i] = bf16r(y[i] * c[i] - p * sn[i])
+            elif rotated:  # first * sin + second * cos
+                out[i] = bf16r(p * sn[i] + y[i] * c[i])
+        (qo if which == 0 else ko).raw_store[width=4]((s * H + h) * D + d0, out.cast[DType.bfloat16]())
+
+
+@extensibility.register("h3_qk_norm_rope")
+struct H3QKNormRoPE:
+    """Fused qkv [S, 3 H 128] -> normalized, rotated q, k [1, S, H, 128]."""
+
+    @staticmethod
+    def execute[target: StaticString](
+        qo: OutputTensor[dtype=DType.bfloat16, rank=4, ...],
+        ko: OutputTensor[dtype=DType.bfloat16, rank=4, ...],
+        qkv: InputTensor[dtype=DType.bfloat16, rank=2, ...],
+        qw: InputTensor[dtype=DType.bfloat16, rank=1, ...],
+        kw: InputTensor[dtype=DType.bfloat16, rank=1, ...],
+        cos: InputTensor[dtype=DType.float32, rank=2, ...],
+        sin: InputTensor[dtype=DType.float32, rank=2, ...],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert target == "gpu"
+        var x_tt = qkv.to_tile_tensor().as_unsafe_any_origin()
+        var qw_tt = qw.to_tile_tensor().as_unsafe_any_origin()
+        var kw_tt = kw.to_tile_tensor().as_unsafe_any_origin()
+        var c_tt = cos.to_tile_tensor().as_unsafe_any_origin()
+        var s_tt = sin.to_tile_tensor().as_unsafe_any_origin()
+        var qo_tt = qo.to_tile_tensor().as_unsafe_any_origin()
+        var ko_tt = ko.to_tile_tensor().as_unsafe_any_origin()
+        var S = Int(x_tt.dim[0]())
+        var H = Int(qo_tt.dim[2]())
+        if Int(x_tt.dim[1]()) != 3 * H * D or Int(c_tt.dim[1]()) != ROPE_HALF:
+            raise Error("h3_qk_norm_rope: qkv must be [S, 3 H 128], cos/sin [S, 48]")
+        comptime kernel = qk_norm_rope_kernel[
+            type_of(x_tt).LayoutType, type_of(qw_tt).LayoutType,
+            type_of(c_tt).LayoutType, type_of(qo_tt).LayoutType,
+        ]
+        var warps_per_block = THREADS // WARP_SIZE
+        var c = ctx
+        c.enqueue_function[kernel](
+            x_tt, qw_tt, kw_tt, c_tt, s_tt, qo_tt, ko_tt, Int32(S), Int32(H),
+            grid_dim=(S * H + warps_per_block - 1) // warps_per_block, block_dim=THREADS,
         )

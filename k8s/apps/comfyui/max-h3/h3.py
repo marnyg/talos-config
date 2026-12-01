@@ -230,6 +230,16 @@ def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
                       value.name, value.dtype, shape)
 
 
+def qk_norm_rope(qkv: Tensor, q_weight: Tensor, k_weight: Tensor, cos: Tensor, sin: Tensor) -> tuple[Tensor, Tensor]:
+    """q_norm/k_norm + apply_rope for both, straight from the fused qkv
+    [S, 3 * INNER] output, in one kernel (kernels/h3_attn.mojo)."""
+    seq = int(qkv.shape[0])
+    t = TensorType(BF16, [1, seq, HEADS, HEAD_DIM], qkv.device)
+    q, k = F.custom("h3_qk_norm_rope", device=qkv.device,
+                    values=[qkv, q_weight, k_weight, cos, sin], out_types=[t, t])
+    return q, k
+
+
 def int8_attention(q: Tensor, k: Tensor, v: Tensor, mode: int = 0) -> Tensor:
     """INT8 attention (kernels/h3_attn.mojo) on [1, S, H, 128] BF16 q/k/v,
     softmax scale 1/sqrt(128), no mask -> [S, H * 128] BF16."""
@@ -278,7 +288,12 @@ class Attention(Module[..., Tensor]):
 
     def forward(self, x: Tensor, rope: tuple[Tensor, Tensor] | None = None) -> Tensor:
         seq = x.shape[0]
-        q, k, v = F.chunk(self.qkv_proj(x), 3, axis=-1)
+        qkv = self.qkv_proj(x)
+        if self.attn == "int8" and rope is not None:
+            q, k = qk_norm_rope(qkv, self.q_norm.weight, self.k_norm.weight, *rope)
+            v = F.reshape(F.chunk(qkv, 3, axis=-1)[2], [1, seq, HEADS, HEAD_DIM])
+            return self.out_proj(int8_attention(q, k, v))
+        q, k, v = F.chunk(qkv, 3, axis=-1)
         q = F.reshape(q, [1, seq, HEADS, HEAD_DIM])
         k = F.reshape(k, [1, seq, HEADS, HEAD_DIM])
         v = F.reshape(v, [1, seq, HEADS, HEAD_DIM])

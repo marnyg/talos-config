@@ -18,8 +18,14 @@ Every other tensor and the metadata are copied from the base file.
   expectation (97% on that layer) at ~1.7% weight noise. Round-to-nearest
   on the same grid would drop almost all of the delta (it is far below
   half a step). Seeded per weight key.
-BF16 weights (the token refiner) get W + delta rounded to BF16 either way,
-as ComfyUI does.
+--method bf16-rtn --bf16 <unquantized DiT>: quantize W_bf16 + delta once,
+  round-to-nearest-even onto the checkpoint's calibrated scales: the delta
+  is part of the weight being quantized, not a requantization of an
+  already-quantized one. Also reports how often the checkpoint's own codes
+  equal RTN(W_bf16) on its scales (1.0 = its calibration was scale-only,
+  and this merge is exactly its process applied to the merged weight).
+BF16 weights (the token refiner) get W + delta rounded to BF16 in every
+method, as ComfyUI does.
 
     merge_lora.py --base <nvfp4.safetensors> --lora <lora.safetensors> --out <merged.safetensors>
 """
@@ -36,7 +42,8 @@ ap.add_argument("--lora", required=True)
 ap.add_argument("--strength", type=float, default=1.0)
 ap.add_argument("--out", required=True)
 ap.add_argument("--limit", type=int, help="patch only the first N weights (smoke test)")
-ap.add_argument("--method", choices=("grid-sr", "comfy"), default="grid-sr")
+ap.add_argument("--method", choices=("grid-sr", "comfy", "bf16-rtn"), default="grid-sr")
+ap.add_argument("--bf16", help="unquantized DiT (Comfy-Org minimax_h3_image_pruned_bf16) for --method bf16-rtn")
 a = ap.parse_args()
 sys.argv = sys.argv[:1]
 sys.path.insert(0, a.comfy)
@@ -84,6 +91,29 @@ def grid_sr(weight, scales, scale_2, delta, seed, rows=2048):
     return out
 
 
+# Round-to-nearest-even onto E2M1 by |v|: ties at 0.25, 1.25, 2.5, 5 go down
+# (to the even code), at 0.75, 1.75, 3.5 up; bucketize(right=False) puts a
+# value equal to a bound below it, so the up-ties use the next float down.
+_down = lambda x: float(torch.nextafter(torch.tensor(x), torch.tensor(0.0)))
+RTN_BOUNDS = torch.tensor([0.25, _down(0.75), 1.25, _down(1.75), 2.5, _down(3.5), 5.0], device="cuda")
+
+
+def bf16_rtn(weight, scales, scale_2, ideal, rows=2048):
+    """Comfy-packed NVFP4 codes (element 2i in the high nibble) of
+    RTN(ideal / step), step from the stored block and per-tensor scales."""
+    n, k = weight.shape[0], weight.shape[1] * 2
+    step_all = unblock(scales, n, k)
+    out = torch.empty_like(weight)
+    for r in range(0, n, rows):
+        step = step_all[r:r + rows].repeat_interleave(16, 1) * scale_2.float()
+        value = ideal[r:r + rows] / step
+        idx = torch.bucketize(value.abs().clamp(max=6.0), RTN_BOUNDS)
+        idx |= torch.where((value < 0) & (idx > 0), 8, 0)
+        idx = idx.to(torch.uint8).reshape(value.shape[0], k // 2, 2)
+        out[r:r + rows] = (idx[..., 0] << 4) | idx[..., 1]
+    return out
+
+
 t0 = time.monotonic()
 replace = {}
 lora = {}
@@ -119,6 +149,29 @@ if a.method == "comfy":
         del w
         if (i + 1) % 20 == 0 or i + 1 == len(keys):
             print(f"  {i + 1}/{len(keys)} merged", flush=True)
+elif a.method == "bf16-rtn":
+    if not a.bf16:
+        ap.error("--method bf16-rtn needs --bf16")
+    with safe_open(a.base, "pt", device="cuda") as f, safe_open(a.bf16, "pt", device="cuda") as fb:
+        for i, name in enumerate(targets):
+            A = lora[f"diffusion_model.{name}.lora_A.weight"].cuda().float()
+            B = lora[f"diffusion_model.{name}.lora_B.weight"].cuda().float()
+            alpha_key = f"diffusion_model.{name}.alpha"
+            alpha = float(lora[alpha_key]) if alpha_key in lora else A.shape[0]
+            delta = (B @ A) * (a.strength * alpha / A.shape[0])
+            w_bf16 = fb.get_tensor(f"{name}.weight").float()
+            weight = f.get_tensor(f"{name}.weight")
+            if weight.dtype == torch.uint8:
+                scales, scale_2 = f.get_tensor(f"{name}.weight_scale"), f.get_tensor(f"{name}.weight_scale_2")
+                if i < 8 or (i + 1) % 40 == 0:
+                    same = float((bf16_rtn(weight, scales, scale_2, w_bf16) == weight).float().mean())
+                    print(f"  {name}: stored codes == RTN(W_bf16) on stored scales for {same:.4%} of bytes", flush=True)
+                replace[f"{name}.weight"] = bf16_rtn(weight, scales, scale_2, w_bf16 + delta).cpu()
+            else:
+                replace[f"{name}.weight"] = (w_bf16 + delta).to(weight.dtype).cpu()
+            del A, B, delta, w_bf16, weight
+            if (i + 1) % 20 == 0 or i + 1 == len(targets):
+                print(f"  {i + 1}/{len(targets)} merged", flush=True)
 else:
     with safe_open(a.base, "pt", device="cuda") as f:
         for i, name in enumerate(targets):
