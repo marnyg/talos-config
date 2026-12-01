@@ -75,6 +75,22 @@ def list_loras() -> dict[str, int]:
     return out
 
 
+def delete_image(name: str) -> str:
+    """Move one of OUT's own images and its JSON to OUT/trash (recoverable;
+    empty it by hand). Read-only gallery folders are never touched."""
+    if not name or name != Path(name).name or not name.endswith(".png"):
+        raise ValueError(f"not an image of this playground: {name!r}")
+    png = OUT / name
+    if not png.is_file():
+        raise ValueError(f"no such image: {name}")
+    trash = OUT / "trash"
+    trash.mkdir(exist_ok=True)
+    for f in (png, png.with_name(name + ".json")):
+        if f.exists():
+            f.rename(trash / f.name)
+    return name
+
+
 def lora_file(name: str) -> Path:
     return M / f"loras/{name}.safetensors"
 
@@ -314,6 +330,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"jobs": enqueue(parse(req), max(1, min(64, int(req.get("count", 1)))))})
             if self.path == "/cancel":
                 return self._send(200, {"cancelled": cancel(req.get("id"))})
+            if self.path == "/delete":
+                return self._send(200, {"deleted": delete_image(str(req.get("file", "")))})
             if self.path == "/clear":  # drop finished jobs from the list
                 with cv:
                     for i in [i for i, j in jobs.items() if j["status"] in ("done", "error", "cancelled")]:

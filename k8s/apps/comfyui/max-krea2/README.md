@@ -37,7 +37,9 @@ and their settings go to `~/disks/1TB-2024/ai/output/krea2-max`
 images in `vault/mnt` there (`KREA2_WEB_READ`, `:`-separated): the tomb
 while it is unsealed, nothing while it is sealed; reload the page after
 unsealing. Click an image to step through the gallery (wheel, arrow keys,
-filmstrip). Startup ~30 s once MAX's compile cache is warm.
+filmstrip; new images join it as they finish). "delete" (or the Delete key
+in the zoomed view) moves an image and its JSON to `trash/` in the output
+folder; vault images cannot be deleted from the page. Startup ~30 s once MAX's compile cache is warm.
 
 ```sh
 ./run.sh generate.py --prompt "a red fox in fresh snow at dawn" --seed 1 --out /tmp/fox.png

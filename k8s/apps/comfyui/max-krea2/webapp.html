@@ -40,6 +40,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #big .prev{left:10px}#big .next{right:10px}
 #bigcap{font-size:13px;color:#aaa;padding:4px 16px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bigcap b{color:#ddd;font-weight:500}#bigcap a{color:#6af;cursor:pointer;margin-left:8px}
+.meta a.del,#bigcap a.del{color:#e77}
 #strip{display:flex;gap:6px;justify-content:center;align-items:center;padding:4px 8px 10px;height:92px;flex:none}
 #strip img{height:80px;width:auto;opacity:.5;cursor:pointer;border-radius:4px;border:2px solid transparent}
 #strip img:hover{opacity:.85}#strip img.cur{opacity:1;border-color:#2b6;height:86px}
@@ -90,11 +91,12 @@ function card(m,top){
   d.innerHTML=`<img loading="lazy" src="${src(m.file)}"><div class="meta"><b></b><br>${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
-    `<a>reuse</a></div>`;
+    `<a class="reuse">reuse</a>${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}</div>`;
   d.querySelector('b').textContent=m.prompt;
   d.meta=m;
   d.querySelector('img').onclick=()=>openViewer(m.file);
-  d.querySelector('a').onclick=()=>reuse(m);
+  d.querySelector('a.reuse').onclick=()=>reuse(m);
+  if(!m.source)d.querySelector('a.del').onclick=()=>del(m.file);
   if((m.lora_notes||[]).length) d.querySelector('.meta').title=m.lora_notes.join('\n');
   top?$('grid').prepend(d):$('grid').append(d);
 }
@@ -113,9 +115,11 @@ function show(file){
   $('bigimg').src=src(file);
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
   $('bigcap').innerHTML=`${i+1} / ${cs.length} · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
-    (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a>reuse</a>';
+    (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a class="reuse">reuse</a>'+
+    (m.source?'':'<a class="del" title="move to the trash folder (Delete key)">delete</a>');
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
-  $('bigcap').querySelector('a').onclick=()=>{reuse(m);closeViewer()};
+  $('bigcap').querySelector('a.reuse').onclick=()=>{reuse(m);closeViewer()};
+  if(!m.source)$('bigcap').querySelector('a.del').onclick=()=>del(file);
   document.querySelector('#big .prev').disabled=i===0;
   document.querySelector('#big .next').disabled=i===cs.length-1;
   const strip=$('strip');strip.innerHTML='';
@@ -127,6 +131,16 @@ function show(file){
 function step(d){
   const cs=cards(),i=cs.findIndex(c=>c.meta.file===viewing),j=Math.max(0,Math.min(cs.length-1,i+d));
   if(cs[j]&&j!==i)show(cs[j].meta.file)}
+async function del(file){
+  const r=await post('/delete',{file});
+  if(r.error){$('status').textContent='delete: '+r.error;return}
+  const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
+  if(i<0)return;
+  const next=cs[i+1]||cs[i-1];  // the viewer moves on to the next older image
+  cs[i].remove();
+  $('status').textContent=`moved ${file} to the trash folder`;
+  if(viewing===file){if(next)show(next.meta.file);else closeViewer()}else if(viewing!==null)show(viewing);
+}
 function openViewer(file){$('big').style.display='flex';document.body.style.overflow='hidden';show(file)}
 function closeViewer(){viewing=null;$('big').style.display='none';document.body.style.overflow=''}
 document.querySelector('#big .main').onclick=e=>{if(!e.target.classList.contains('nav'))closeViewer()};
@@ -136,7 +150,8 @@ document.addEventListener('keydown',e=>{
   if(viewing===null)return;
   const k={ArrowLeft:-1,ArrowUp:-1,PageUp:-1,ArrowRight:1,ArrowDown:1,PageDown:1,' ':1}[e.key];
   if(k)step(k);else if(e.key==='Home')step(-1e9);else if(e.key==='End')step(1e9);
-  else if(e.key==='Escape')closeViewer();else return;
+  else if(e.key==='Escape')closeViewer();
+  else if(e.key==='Delete'&&!cards().find(c=>c.meta.file===viewing)?.meta.source)del(viewing);else return;
   e.preventDefault()});
 let wheel=0,wheelT=0;  // accumulate, so one trackpad flick is not twenty images
 $('big').addEventListener('wheel',e=>{
@@ -208,7 +223,9 @@ async function poll(){
   $('qtitle').textContent=active.length?`queue: ${active.length} active`:'queue: idle';
   const box=$('jobs');box.innerHTML='';
   [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)));
-  for(const j of q){if(j.status==='done'&&!shown.has(j.id)){shown.add(j.id);if(!first)card(j.meta,true)}}
+  let added=false;
+  for(const j of q){if(j.status==='done'&&!shown.has(j.id)){shown.add(j.id);if(!first){card(j.meta,true);added=true}}}
+  if(added&&viewing!==null)show(viewing);  // new images join the filmstrip and the count, the view stays put
   first=false;
 }
 async function go(){
