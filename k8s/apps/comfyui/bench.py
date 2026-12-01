@@ -91,7 +91,8 @@ def h3_image(p, prompt, seed):
             "model": ref(1), "positive": ref(5), "negative": ref(6), "latent_image": ref(5, 1), "seed": seed,
             "steps": p["steps"], "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ref(7), "vae": ref(3)}},
-        "9": {"class_type": "SaveImage", "inputs": {"images": ref(8), "filename_prefix": "bench/h3_image"}},
+        "9": {"class_type": "SaveImage", "inputs": {"images": ref(8), "filename_prefix": "bench/h3_image/"
+                                                     + p["unet"].removesuffix(".safetensors")}},
     }
     model = ref(1)
     if p.get("lora"):
@@ -104,7 +105,8 @@ def h3_image(p, prompt, seed):
         model = ref(11)
     g["7"]["inputs"]["model"] = model
     if p.get("lora"):
-        g["9"]["inputs"]["filename_prefix"] = "bench/h3_image_lora"
+        g["9"]["inputs"]["filename_prefix"] += "+" + p["lora"].removesuffix(".safetensors")
+    g["9"]["inputs"]["filename_prefix"] += f"_{p['steps']}step"
     return g
 
 

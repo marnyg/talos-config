@@ -397,6 +397,42 @@ At 4352 tokens MAX against Comfy NVFP4 is 0.972 / 0.237. Warm forward at
 320 tokens: 43 ms (Comfy NVFP4 78 ms). The full model leaves 1 GiB of pool
 free at 4352 tokens with the desktop running.
 
+## 2-step pDMD on NVFP4: `merge_lora.py`, `sample.py`
+
+`talos-config-e6rx.10`, 2026-12-01. The pDMD 2-NFE LoRA
+(`akhaliq/minimax-h3-image-pdmd-2step`, rank 128, alpha/rank 1) makes H3
+Image a 2-4 step model on a plain flow schedule: MiniMaxH3SigmaShift 12,
+`simple`, Euler. For the image model the shift only sets the sampler's
+sigmas (2 steps: 1.0, 0.923077, 0); the DiT sees sigma directly and the
+PDD head blending already follows `sample_sigmas`.
+
+MAX cannot hold the 2 GB LoRA beside the DiT at 2048², so it is merged
+offline (`merge_lora.py`, ComfyUI venv). The delta is ~0.16% of a weight's
+norm, far below an NVFP4 step, which makes the merge the hard part:
+
+- `--method comfy` is what ComfyUI does for base + LoRA (bit-identical):
+  dequantize, add, requantize with a recalculated per-tensor scale and
+  seeded stochastic rounding. The new scale drops the checkpoint's
+  calibrated one, so the rounding adds ~17% relative weight noise.
+- `--method grid-sr` (default) keeps the calibrated scales; a code moves
+  to its neighbour with probability delta/step: ~1.7% weight noise, 97% of
+  the delta kept in expectation (round-to-nearest would drop it).
+
+`sample.py` runs ComfyUI's Euler loop (`ref_sample.py` is the reference:
+bf16 model input/output, CONST denoising) around the DiT graph. At 2048²,
+2 steps: 1.56 s of sampling (~780 ms a forward); ComfyUI's server takes
+1.32 s (~0.56 s a step, its fused kitchen RMS/AdaLN/RoPE ops and INT8
+attention). Against a BF16-activation run of the same weights, the final
+latent is 0.536 rel-L2 for MAX and 0.546 for ComfyUI's W4A4: two-step
+sampling amplifies the 4-bit activation floor, equally.
+
+Images (ComfyUI, `bench.py h3_image_2step`, 3 prompts): without the LoRA
+2 steps are blurry; both merges are sharp and coherent, but at 1:1 show a
+regular crosshatch in fine texture (coarser for `comfy`), worst at 2 steps
+and fading by 4, and `grid-sr` drew a dark frame around one image. The
+6-step stock model has neither. Whether that is the LoRA at few steps or
+the 4-bit merge is open: it needs the BF16 checkpoint + LoRA as reference.
+
 ## Remaining limitations
 
 - The W4A8 projection kernels require N divisible by 64 and K divisible by
