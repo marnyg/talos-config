@@ -3,58 +3,33 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-11-29): MAX/Mojo optimization pass (`5zih`)
+## Last session (2026-11-30 / 12-01): MiniMax H3 on MAX at ComfyUI speed (`e6rx.10`)
 
-- **Krea 2 NVFP4, 28 blocks at 1024²: 3.21 s -> 0.82 s per step**; ComfyUI's
-  DiT forward for the same checkpoint is 0.92 s. The W4A16 projections now
-  dequantize on every forward (table-driven Mojo kernel, 0.62 ms per 100M
-  weights) and use cuBLAS with the transpose in the GEMM; RoPE is one kernel.
-  `fp8_rt` does the same for FP8: 0.44 s vs 1.96 s at 512².
-- **H3 W4A8, 50 blocks at 320 tokens: 321 ms -> 104 ms** (Comfy 102.5 ms).
-  New projection kernel (`cp.async` double-buffered tiles, swizzle +
-  `ldmatrix`, decode table, register budget), fused ConvRot + quantization,
-  AdaLN as two table-indexing kernels. The projection and ConvRot kernels
-  are bit-exact against the old ones.
-- **H3 at 1280 and 4352 tokens runs for the first time**: 295 ms and 1209 ms
-  (Comfy 249 ms, 868 ms), cosine 0.9961 and 0.9955 against Comfy's W4A8.
-  The 18.76 GB request `3yur` was opened for was per-token AdaLN tensors for
-  all 50 blocks computed up front.
-- Numbers, method and what was ruled out: both READMEs,
-  `max-h3/benchmarks/optimization-pass.json`, exploration log.
-
-## Same day, another session: the agent split deployed (`oke7`)
-
-- `00f56e3` + `d5556e5`: config-server requires sap v0.1.1
-  (vendorHash; `test-iroh.sh` green), flake input `sap` at `3084e60`
-  (`agent/v0.1.1`). `sap-parent` runs `ghcr.io/marnyg/agent-parent`
-  (the parent left sap-actors), its `-image` and the provisioner's
-  `-outfit` name `ghcr.io/marnyg/agent-child`, the provisioner runs
-  `sap-actors:3084e60`.
-- `k8s/apps/sandbox/image.nix` is back as **agent-run**: sap's
-  agent-child (`fromImage`) + the batch/tmux modes sap dropped;
-  `agent.yaml` pins it. Domain model: Parent…Attempt point at sap's
-  `agent/docs`.
-- Live: session `0843f6e8` settled → PR #13 on `agents/scratch`
-  (sap ADR-0013 step 5's confirmation); `agent-run.sh` batch Job
-  `agent-oke7-batch` completed under kata.
-
-## Same day, another session: the protocol is its own repo
-
-- **github.com/marnyg/sap** (ADR-0052, superseding ADR-0020): protocol/,
-  iroh-go/, iroh-transport/, actors/ (incl. the network's fly app), the
-  images and the protocol's Quint models moved with history, tagged
-  `*/v0.1.0`. This repo consumes it: `config-server/go.mod` requires the
-  tags, the flake input `sap` supplies libiroh_ffi + iroh-relay (same
-  store paths as before). The running hub is unchanged.
-- The 18 open protocol beads moved to sap's database (`sap-*`, each
-  names its original). sap is on Forgejo (`mar/sap`, origin) with a push
-  mirror to GitHub, made with `k8s/apps/forgejo/migrate-from-github.sh`.
-- Earlier the same day: the protocol network went live
-  (`marnyg-sap-net`), the sap plane moved onto it, and the hub relay's
-  member gate enforces (`e7f0`). Details: `technical/deployed-state.md`.
+- **2048², 2 steps, real prompts: MAX 1.24 s of sampling vs ComfyUI's
+  server 1.32 s**, images matching ComfyUI's for the same seeds. Three
+  pieces in `k8s/apps/comfyui/max-h3`: `--quant nvfp4` (the community
+  NVFP4 checkpoint on MAX's native W4A4 matmul, with our own Comfy-exact
+  activation quantizer `kernels/h3_nvfp4.mojo`), the pDMD 2-step LoRA
+  merged offline (`merge_lora.py`, `sample.py`), and `--attn int8`
+  (`kernels/h3_attn.mojo`, 3.4 ms vs BF16 flash 5.8; more accurate than
+  ComfyUI's INT8 on real q/k/v). Numbers and method: `max-h3/README.md`.
+- pDMD's crosshatch at 1:1 and the dark frame are the LoRA's own (the BF16
+  DiT + LoRA shows them); of the NVFP4 merges `grid-sr` is closest to that
+  reference, ComfyUI's own NVFP4+LoRA path the furthest.
+- `models.txt`: tier 2 NVFP4 DiT + pDMD LoRA, tier 3 the BF16 DiT;
+  `fetch_models.py` takes a 4th column (local dir); `bench.py` has
+  `h3_image_2step` and names images by unet/steps.
 
 ## Loose threads
 
+- Every new text length is a new graph shape: 2-4 min compile per prompt
+  length. The graph needs a symbolic sequence dim before a pipeline.
+- MAX still borrows ComfyUI's text encoder and VAE (`comfy_inputs.py`,
+  `comfy_decode.py`); the 32B encoder does not fit beside the DiT.
+- Merged checkpoints on the desktop: `minimax_h3_image_pdmd2_nvfp4_{gridsr,
+  comfy,bf16rtn}` (12.5 GB each) and the 40 GB BF16 DiT; only `gridsr` is
+  worth keeping. MAX's own quantizer lands closer to W4A16 than ours/Comfy's
+  on real activations: unexplained.
 - **H3 full model is not bit-identical to the pre-pass graph beyond 14
   blocks** since the AdaLN kernels, though each op is (`test_adaln.py`, and
   side by side on real activations). One token differs at 15 blocks; the
@@ -74,9 +49,8 @@
 
 ## Suggested next steps
 
-1. Review/close `5zih`, `3yur`, `l5km`, `qobn`, `y85j`. ComfyUI is still the
-   tool for actual generation: these are DiT-only ports.
-2. If MAX stays interesting: H3 at 2048² is 1.39x behind Comfy and what is
-   left is activation traffic in the projection kernel (exploration log);
-   Krea's remainder is cuBLAS, attention and MAX's native W4A4 matmuls.
-3. Re-run the H3 matrix on w2 before quoting the new kernel for Ampere.
+1. Owner: close/keep `e6rx.10` and the older `5zih`, `3yur`, `l5km`,
+   `qobn`, `y85j`; decide which merged/BF16 files stay on disk.
+2. Symbolic text length in the MAX graph, then a resident MAX server
+   (DiT + VAE) — the krea2 webapp's shape.
+3. For 2-step quality: try 3 steps or the LoRA card's detail pass.

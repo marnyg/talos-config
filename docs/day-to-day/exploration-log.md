@@ -382,3 +382,19 @@ enabled by `JSON_SECRET_KEY`) does the rest; no login form ever.
   re-reads its activation tile). Wider blocks need 512 threads and lose more
   to occupancy than they gain; closing the gap needs a different loop
   structure, not more tuning of this one.
+- 2026-12-01 — H3 W4A8 on MAX: our INT8 MMA ~170 TOPS vs CUTLASS ~290 was
+  the whole 2048² gap. Landed on the community NVFP4 checkpoint instead: MAX's
+  native block-scaled matmul runs 480-520 TFLOPS on H3's shapes.
+- 2026-12-01 — Tried MAX's `quantize_dynamic_block_scaled` for NVFP4
+  activations. Ruled out: needs 256-512 MiB of free pool per launch (OOMs the
+  full model at 4352 tokens) and takes the per-tensor scale only as a host
+  constant; `F.max` for that scale cost 1-1.6 ms a projection. Own kernels.
+- 2026-12-01 — pDMD LoRA into NVFP4: ComfyUI's requantization (new scale +
+  stochastic rounding, ~17% weight noise) and RTN of BF16+delta on the
+  calibrated scales (the checkpoint's codes are not RTN) both ruled out by
+  PSNR against BF16+LoRA; landed on stochastic rounding on the calibrated
+  grid. The crosshatch is the LoRA's, not the merge's.
+- 2026-12-01 — INT8 attention kernel: occupancy (32/64/128-query blocks),
+  ex2.approx, int->float magic, SIMD register arrays, s8 vs u8 P made no
+  difference; ldmatrix.x4 + last-tile-only masking did (3.67 -> 3.41 ms);
+  Hadamard on Q/K took accuracy 4.1% -> 1.8%.

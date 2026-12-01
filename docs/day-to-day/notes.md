@@ -773,3 +773,17 @@
   row, not a regression. A daemon older than this revision ignores the
   grant and reads a member's `tcp@*` advertisement as nothing; reaching
   any port needs the new irohup on **both** ends.
+- 2026-12-01 — **MAX takes all free VRAM when it starts**: the krea2
+  webapp (`max-krea2/webapp.py`, ~14.6 GB), a ComfyUI server or another MAX
+  run must be stopped before an H3 MAX run at 2048²; a leftover ComfyUI
+  server showed up as `vmm_oom ... budget=11.75GB`.
+- 2026-12-01 — ComfyUI **in-process scripts** (`max-h3/comfy_*.py`) need
+  `TRITON_LIBCUDA_PATH=/run/opengl-driver/lib` (NixOS has no ldconfig); the
+  32B text encoder needs `--lowvram --reserve-vram 4` and leaks VRAM across
+  prompts (one prompt per process); the H3 VAE decode at 2048² asks for
+  ~14 GB in-process, so decode through the server (`comfy_decode.py`).
+- 2026-12-01 — `k8s/apps/comfyui/__pycache__/*.pyc` are tracked and change
+  on every bench/fetch run: `git checkout` them before committing.
+- 2026-12-01 — `fetch_models.py` sat 5+ min on an idle HF connection (the
+  60 s socket timeout never fired); killing and rerunning resumes via the
+  `.part` file.
