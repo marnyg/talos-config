@@ -785,3 +785,4 @@
 - 2026-12-01 — `fetch_models.py` once sat 5+ min on an idle HF connection
   (the 60 s socket timeout never fired); it now drops an attempt that moves
   under 1 MiB in 2 minutes and resumes from the `.part` file.
+- 2026-12-01 — `comfy_decode.py` removed (superseded). ComfyUI reference decodes: `max-h3/ref_vae.py` (in-process, works at 2048²); MAX decodes: `max-h3/vae.py`. The earlier entry that names comfy_decode.py predates it.

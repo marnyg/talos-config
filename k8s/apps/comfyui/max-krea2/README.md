@@ -206,7 +206,7 @@ row was measured separately in the ComfyUI venv with the same BF16 GEMM.
 | MAX runtime-weight input + cuBLAS (`input`) | 11–14 ms | **256 MiB** |
 | Mojo dequant + cuBLAS (`mojo`) | 9.9 ms | 512 MiB |
 | Mojo dequant per forward + cuBLAS (`runtime`) | **10.4 ms** | 256 MiB + 192 MiB transient |
-| Mojo tensor-core fused GEMM (`tc`) | **36–38 ms** | **256 MiB** |
+| Mojo tensor-core fused GEMM (`tc`) | **~55 ms** (re-measured 2026-12-01; 36–38 ms when first recorded) | **256 MiB** |
 | Mojo scalar fused GEMM (`fused`) | 953 ms | 256 MiB |
 | Mojo direct FP8 MMA (`direct`) | 1.08 s | 256 MiB |
 | MAX native dynamic FP8 (`fp8`) | 2.03 s | 256 MiB |
@@ -214,7 +214,9 @@ row was measured separately in the ComfyUI venv with the same BF16 GEMM.
 The optimization pass reduced `tc` from 112 ms to 36–38 ms by transposing B
 during tensor-core fragment loads, using every block thread for tile copies,
 and choosing a 64x32 warp tile. Larger/smaller blocks and K=64 were slower.
-It remains about 4x slower than ComfyUI/PyTorch on this projection.
+It remains about 6x slower than ComfyUI/PyTorch on this projection. The
+2026-12-01 re-run (`micro_fp8.py tc`, 8 runs: 53.8–58.1 ms) does not match
+the 36–38 ms recorded when the pass landed; the cause is not known yet.
 `micro_comfy.py` runs the ComfyUI side and shares the exact NumPy input;
 the optimized Mojo and ComfyUI output slices are bit-for-bit identical.
 

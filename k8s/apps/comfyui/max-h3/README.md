@@ -489,7 +489,8 @@ and images are the measures.
 
 Real prompts end to end: `comfy_inputs.py` (ComfyUI's text encoder and
 KSampler's seeded noise; one prompt per process), `sample.py --inputs`,
-`comfy_decode.py` (a running ComfyUI server's VAE). 2048², 2 steps,
+and the VAE of ComfyUI's server (at the time; `vae.py` replaces it, below).
+2048², 2 steps,
 NVFP4 + pDMD (grid-sr) + INT8 attention: **1.23-1.26 s of sampling, ~620 ms
 a forward** with 21-28 text tokens; ComfyUI's server on the same: 1.32 s.
 The images match ComfyUI's renders of the same seeds in composition and
@@ -507,5 +508,26 @@ and a 2-4 minute compile.
   Comfy's NVFP4 at 4352 tokens; attention is the remaining gap.
 - The full model fits a 16 GB card with about 1 GiB to spare and nothing
   offloaded; the 8 GB cards still cannot hold it.
-- No Qwen3-VL text encoder, VAE, iterative image sampler, video, ref2va, LoRA,
-  ControlNet or weight offload. ComfyUI remains the complete-pipeline tool.
+- Not ported: video, ref2va, reference images (`<Picture n>`, the vision
+  tower and DeepStack), iterative samplers other than Euler, LoRA at run
+  time (merged offline only), ControlNet. ComfyUI remains the tool for those.
+
+## Text encoder, VAE, and the whole pipeline on MAX (talos-config-e6rx.12)
+
+- `text.py`: the Qwen3-VL-32B text tower, 50 layers, NVFP4 with W4A16
+  matmuls (`kernels/h3_text.mojo` dequantizes ComfyUI's layout; the GEMM is
+  max-krea2's `krea2_matmul_bt`). Text-only prompts. Against ComfyUI: token
+  ids equal; layer 49 rel-L2 0.006, cosine 0.99999.
+- `vae.py`: the MiniMax-H3-Image VAE decoder, 24 blocks over 256 px tiles
+  with ComfyUI's blending. Against ComfyUI: 57 dB PSNR on a 2048² image.
+- `pipeline.render`: one model resident at a time (text, then DiT, then
+  VAE). With them loaded together the DiT's first forward runs out of pool
+  memory: the models are too big for one card when they coexist.
+  `generate.py --prompt ... --seed ...` runs it end to end, no ComfyUI.
+- `stream.py`: the text and VAE blocks stay on the host and upload per
+  forward; the 32B tower costs about 47 s for two prompts (the checkpoint is
+  read from disk when the page cache has evicted it).
+- `ref_text.py`, `ref_vae.py`: the ComfyUI references the tests compare to.
+
+Measured 2026-12-01, 2048², 2 steps, two ComfyUI-conditioned prompts:
+text 47 s, sampling 1.3–1.6 s, decode 0.9 s per image.
