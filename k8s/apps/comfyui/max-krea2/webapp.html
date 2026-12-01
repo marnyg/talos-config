@@ -31,8 +31,18 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 .meta{font-size:12px;padding:6px 8px;color:#aaa}
 .meta b{color:#ddd;font-weight:500}
 .meta a{color:#6af;cursor:pointer;margin-left:6px}
-#big{position:fixed;inset:0;background:#000e;display:none;align-items:center;justify-content:center;z-index:2}
-#big img{max-width:98vw;max-height:98vh}
+#big{position:fixed;inset:0;background:#0a0a0af7;display:none;flex-direction:column;z-index:2;user-select:none}
+#big .main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative;cursor:zoom-out}
+#bigimg{max-width:98vw;max-height:100%;object-fit:contain}
+#big .nav{position:absolute;top:50%;transform:translateY(-50%);background:#0008;color:#ddd;border:0;border-radius:6px;
+  font-size:34px;line-height:1;padding:18px 12px;cursor:pointer;font-weight:300}
+#big .nav:hover{background:#000c}#big .nav:disabled{opacity:.15;cursor:default}
+#big .prev{left:10px}#big .next{right:10px}
+#bigcap{font-size:13px;color:#aaa;padding:4px 16px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bigcap b{color:#ddd;font-weight:500}#bigcap a{color:#6af;cursor:pointer;margin-left:8px}
+#strip{display:flex;gap:6px;justify-content:center;align-items:center;padding:4px 8px 10px;height:92px;flex:none}
+#strip img{height:80px;width:auto;opacity:.5;cursor:pointer;border-radius:4px;border:2px solid transparent}
+#strip img:hover{opacity:.85}#strip img.cur{opacity:1;border-color:#2b6;height:86px}
 </style></head><body>
 <div id="top">
 <div id="form">
@@ -64,7 +74,8 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="jobs"></div></div>
 </div>
 <div id="grid"></div>
-<div id="big" onclick="this.style.display='none'"><img></div>
+<div id="big"><div class="main"><img id="bigimg" alt=""><button class="nav prev" title="previous (←, wheel up)">‹</button><button class="nav next" title="next (→, wheel down)">›</button></div>
+<div id="bigcap"></div><div id="strip" title="wheel or ←/→ to step, Esc to close"></div></div>
 <script>
 const $=id=>document.getElementById(id);
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
@@ -80,12 +91,62 @@ function card(m,top){
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
     `<a>reuse</a></div>`;
   d.querySelector('b').textContent=m.prompt;
-  d.querySelector('img').onclick=()=>{$('big').querySelector('img').src='/out/'+m.file;$('big').style.display='flex'};
-  d.querySelector('a').onclick=()=>{$('prompt').value=m.prompt;$('seed').value=m.seed;$('steps').value=m.steps;setSize(m.width,m.height);
-    $('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))};
+  d.meta=m;
+  d.querySelector('img').onclick=()=>openViewer(m.file);
+  d.querySelector('a').onclick=()=>reuse(m);
   if((m.lora_notes||[]).length) d.querySelector('.meta').title=m.lora_notes.join('\n');
   top?$('grid').prepend(d):$('grid').append(d);
 }
+
+function reuse(m){$('prompt').value=m.prompt;$('seed').value=m.seed;$('steps').value=m.steps;setSize(m.width,m.height);
+  $('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}
+
+// ---- viewer: the zoomed image, stepped through in gallery order (newest first)
+const STRIP=6;  // neighbours shown on each side in the filmstrip
+let viewing=null;  // file name of the image shown, null when closed
+const cards=()=>[...document.querySelectorAll('#grid .card')];
+function show(file){
+  const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
+  if(i<0)return closeViewer();
+  viewing=file;const m=cs[i].meta;
+  $('bigimg').src='/out/'+file;
+  const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
+  $('bigcap').innerHTML=`${i+1} / ${cs.length} · seed ${m.seed} · ${m.width}x${m.height} · ${m.steps} steps`+
+    (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a>reuse</a>';
+  $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
+  $('bigcap').querySelector('a').onclick=()=>{reuse(m);closeViewer()};
+  document.querySelector('#big .prev').disabled=i===0;
+  document.querySelector('#big .next').disabled=i===cs.length-1;
+  const strip=$('strip');strip.innerHTML='';
+  for(let j=Math.max(0,i-STRIP);j<=Math.min(cs.length-1,i+STRIP);j++){
+    const t=document.createElement('img'),f=cs[j].meta.file;t.src='/out/'+f;t.title=cs[j].meta.prompt;
+    if(j===i)t.className='cur';t.onclick=()=>show(f);strip.append(t)}
+  for(const j of [i-1,i+1])if(cs[j])new Image().src='/out/'+cs[j].meta.file;  // preload the neighbours
+}
+function step(d){
+  const cs=cards(),i=cs.findIndex(c=>c.meta.file===viewing),j=Math.max(0,Math.min(cs.length-1,i+d));
+  if(cs[j]&&j!==i)show(cs[j].meta.file)}
+function openViewer(file){$('big').style.display='flex';document.body.style.overflow='hidden';show(file)}
+function closeViewer(){viewing=null;$('big').style.display='none';document.body.style.overflow=''}
+document.querySelector('#big .main').onclick=e=>{if(!e.target.classList.contains('nav'))closeViewer()};
+document.querySelector('#big .prev').onclick=()=>step(-1);
+document.querySelector('#big .next').onclick=()=>step(1);
+document.addEventListener('keydown',e=>{
+  if(viewing===null)return;
+  const k={ArrowLeft:-1,ArrowUp:-1,PageUp:-1,ArrowRight:1,ArrowDown:1,PageDown:1,' ':1}[e.key];
+  if(k)step(k);else if(e.key==='Home')step(-1e9);else if(e.key==='End')step(1e9);
+  else if(e.key==='Escape')closeViewer();else return;
+  e.preventDefault()});
+let wheel=0,wheelT=0;  // accumulate, so one trackpad flick is not twenty images
+$('big').addEventListener('wheel',e=>{
+  e.preventDefault();
+  const now=performance.now();if(now-wheelT>400)wheel=0;wheelT=now;
+  wheel+=(e.deltaMode===1?40:e.deltaMode===2?800:1)*(Math.abs(e.deltaY)>=Math.abs(e.deltaX)?e.deltaY:e.deltaX);
+  if(Math.abs(wheel)>=80){step(wheel>0?1:-1);wheel=0}},{passive:false});
+let touchX=null;
+$('big').addEventListener('touchstart',e=>{touchX=e.touches[0].clientX},{passive:true});
+$('big').addEventListener('touchend',e=>{if(touchX===null)return;const dx=e.changedTouches[0].clientX-touchX;touchX=null;
+  if(Math.abs(dx)>50)step(dx<0?1:-1)});
 
 // ---- LoRA rows
 let kinds={};  // name -> adapter kind; LoRA and LoKr can be applied
