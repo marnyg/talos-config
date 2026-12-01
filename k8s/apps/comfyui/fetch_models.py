@@ -82,12 +82,15 @@ def entries():
         if len(f) < 3 or int(f[0]) > tier:
             continue
         repo, path = f[1], f[2]
+        # Optional 4th field: the local directory, for a repo that does not
+        # use ComfyUI's layout (a LoRA at the repo root).
+        local = (lambda p: os.path.join(f[3], os.path.basename(p))) if len(f) > 3 else (lambda p: p)
         if "*" in path:  # a directory glob: ask the hub what is in it
             with get(f"{HF}/api/models/{repo}/tree/main/{os.path.dirname(path)}") as r:
-                out += [(repo, e["path"]) for e in json.load(r)
+                out += [(repo, e["path"], local(e["path"])) for e in json.load(r)
                         if e["type"] == "file" and fnmatch.fnmatch(e["path"], path)]
         else:
-            out.append((repo, path))
+            out.append((repo, path, local(path)))
     return out
 
 
@@ -124,12 +127,13 @@ def sha256(path):
     return h.hexdigest()
 
 
-def fetch(repo, path, mirror_only=False, wait=True):
-    dst = os.path.join(models, path)
+def fetch(repo, path, local, mirror_only=False, wait=True):
+    """`path` in the hub repo, `local` under the model tree (and the mirror's)."""
+    dst = os.path.join(models, local)
     if os.path.exists(dst):
         return True
     with locks_guard:
-        lock = locks.setdefault(path, threading.Lock())
+        lock = locks.setdefault(local, threading.Lock())
     if not lock.acquire(blocking=wait):
         return False  # the other thread is on this file
     try:
@@ -140,21 +144,21 @@ def fetch(repo, path, mirror_only=False, wait=True):
             size, sha = hub_meta(repo, path)
         except Exception:
             size, sha = None, None  # WAN down: the mirror can still serve, unverified by hash
-        sources = ([("mirror", f"{mirror}/{path}")] if mirror else []) + (
+        sources = ([("mirror", f"{mirror}/{local}")] if mirror else []) + (
             [] if mirror_only else [("hub", f"{HF}/{repo}/resolve/main/{path}")])
         for name, url in sources:
             try:
                 pull(url, dst + ".part", size)
             except (urllib.error.URLError, OSError, TimeoutError) as e:
                 if name == "hub":
-                    log(f"hub failed {path}: {e}")
+                    log(f"hub failed {local}: {e}")
                 continue
             if sha and sha256(dst + ".part") != sha:
-                log(f"sha256 mismatch from {name}, discarded: {path}")
+                log(f"sha256 mismatch from {name}, discarded: {local}")
                 os.remove(dst + ".part")
                 continue
             os.replace(dst + ".part", dst)
-            log(f"{name:6} {path}  ({os.path.getsize(dst) / 1e9:.1f} GB{'' if sha else ', no hash to check'})")
+            log(f"{name:6} {local}  ({os.path.getsize(dst) / 1e9:.1f} GB{'' if sha else ', no hash to check'})")
             return True
         return False
     finally:
@@ -216,22 +220,22 @@ def main():
     if mirror:
         def sweep():
             while True:
-                for repo, path in todo:
-                    fetch(repo, path, mirror_only=True, wait=False)
+                for e in todo:
+                    fetch(*e, mirror_only=True, wait=False)
                 time.sleep(60)
-        for repo, path in todo:  # once, synchronously: everything the peer already has
-            fetch(repo, path, mirror_only=True)
+        for e in todo:  # once, synchronously: everything the peer already has
+            fetch(*e, mirror_only=True)
         threading.Thread(target=sweep, daemon=True).start()
     order = todo[::-1] if os.environ.get("MODEL_ORDER") == "reverse" else todo
     missing = []
-    for repo, path in order:
+    for e in order:
         for attempt in range(6):
-            if fetch(repo, path):
+            if fetch(*e):
                 break
             time.sleep(20)
         else:
-            missing.append(path)
-    total = sum(os.path.getsize(os.path.join(models, p)) for _, p in todo if os.path.exists(os.path.join(models, p)))
+            missing.append(e[2])
+    total = sum(os.path.getsize(os.path.join(models, p)) for _, _, p in todo if os.path.exists(os.path.join(models, p)))
     log(f"done: {len(todo) - len(missing)}/{len(todo)} files, {total / 1e9:.0f} GB in {models}")
     for p in missing:
         log(f"MISSING {p}")

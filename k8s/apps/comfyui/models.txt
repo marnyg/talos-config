@@ -1,6 +1,7 @@
-# Model manifest: <tier> <hf-repo> <path-in-repo>   (sizes in GB, comment only)
-# Every repo here already uses ComfyUI's directory layout, so a file
-# lands at $MODELS/<path-in-repo>. fetch_models.py reads this top to
+# Model manifest: <tier> <hf-repo> <path-in-repo> [<local-dir>]   (sizes in GB, comment only)
+# A file lands at $MODELS/<path-in-repo>, which is ComfyUI's layout for
+# most repos here; <local-dir> puts it at $MODELS/<local-dir>/<basename>
+# instead (a repo with its own layout). fetch_models.py reads this top to
 # bottom; tier 1 is what every GPU gets (the smallest set that runs
 # every model, then the fastest one), tier 2 is the other variants. File choices
 # follow the stock templates in comfyui-workflow-templates
@@ -48,3 +49,8 @@
 2 Comfy-Org/MiniMax-H3 loras/pika_h3_flex_fl2va_v1_bf16.safetensors                # 2.0
 2 Comfy-Org/MiniMax-H3 loras/pika_h3_flex_ref2va_v1_bf16.safetensors               # 2.0
 2 Comfy-Org/MiniMax-H3 model_patches/minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors # 4.5
+# --- H3 Image, community (talos-config-e6rx.10): W4A4 NVFP4 for Blackwell (RTX 50;
+# the 3070s have no FP4 tensor cores), and the pDMD 2-step LoRA (strength 1,
+# MiniMaxH3SigmaShift 12, euler/simple, 2-4 steps: bench.py h3_image_2step).
+2 BennyDaBall/MiniMax-H3-Image-ComfyUI-NVFP4 diffusion_models/MiniMax-H3-Image-ComfyUI-NVFP4.safetensors # 12.5
+2 akhaliq/minimax-h3-image-pdmd-2step minimax_h3_pdmd_2nfe_comfyui.safetensors loras  # 2.0

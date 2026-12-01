@@ -53,6 +53,10 @@ DEFAULTS = {
                    width=832, height=480, length=56, steps=6, fps=24),
 }
 DEFAULTS["h3_i2v"] = {**DEFAULTS["h3_t2v"], "image": "first_frame.jpg"}
+# The pDMD 2-NFE LoRA (akhaliq/minimax-h3-image-pdmd-2step): strength 1,
+# MiniMaxH3SigmaShift 12, plain euler/simple at 2 steps (3-4 for quality).
+DEFAULTS["h3_image_2step"] = {**DEFAULTS["h3_image"], "lora": "minimax_h3_pdmd_2nfe_comfyui.safetensors",
+                              "shift": 12, "steps": 2}
 
 
 def ref(node, slot=0):
@@ -76,7 +80,7 @@ def krea2_turbo(p, prompt, seed):
 
 
 def h3_image(p, prompt, seed):
-    return {
+    g = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": p["unet"], "weight_dtype": "default"}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": p["clip"], "type": "minimax", "device": "default"}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": p["vae"]}},
@@ -89,6 +93,19 @@ def h3_image(p, prompt, seed):
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ref(7), "vae": ref(3)}},
         "9": {"class_type": "SaveImage", "inputs": {"images": ref(8), "filename_prefix": "bench/h3_image"}},
     }
+    model = ref(1)
+    if p.get("lora"):
+        g["10"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model, "lora_name": p["lora"], "strength_model": 1}}
+        model = ref(10)
+    if p.get("shift"):
+        g["11"] = {"class_type": "MiniMaxH3SigmaShift", "inputs": {
+            "model": model, "shift_video": p["shift"], "shift_audio": 3}}
+        model = ref(11)
+    g["7"]["inputs"]["model"] = model
+    if p.get("lora"):
+        g["9"]["inputs"]["filename_prefix"] = "bench/h3_image_lora"
+    return g
 
 
 def h3_t2v(p, prompt, seed):
@@ -130,14 +147,15 @@ def h3_i2v(p, prompt, seed):
     return g
 
 
-CASES = {"krea2_turbo": krea2_turbo, "h3_image": h3_image, "h3_t2v": h3_t2v, "h3_i2v": h3_i2v}
+CASES = {"krea2_turbo": krea2_turbo, "h3_image": h3_image, "h3_image_2step": h3_image, "h3_t2v": h3_t2v,
+         "h3_i2v": h3_i2v}
 I2V_PROMPTS = [
     "Slow dolly forward through the greenhouse, fern fronds swaying gently, dust drifting through the sunbeams",
     "The camera pans left across the ferns as the morning fog thins and the light grows warmer",
     "A light breeze moves the fronds, water drips from the glass panes, the camera holds still",
     "The camera rises slowly toward the glass roof while the mist curls between the plants",
 ]
-LOADERS = {"UNETLoader", "CLIPLoader", "VAELoader", "LoraLoaderModelOnly"}
+LOADERS = {"UNETLoader", "CLIPLoader", "VAELoader", "LoraLoaderModelOnly", "MiniMaxH3SigmaShift"}
 ENCODERS = {"CLIPTextEncode", "MiniMaxH3ImageConditioning", "MiniMaxH3ImageToVideo", "ConditioningZeroOut"}
 SAMPLERS = {"KSampler", "SamplerCustomAdvanced"}
 DECODERS = {"VAEDecode", "VAEDecodeAudio", "CreateVideo", "SaveImage", "SaveVideo"}
