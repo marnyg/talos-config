@@ -18,6 +18,7 @@ import random
 import threading
 import time
 import traceback
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -35,6 +36,10 @@ AI = Path.home() / "disks/1TB-2024/ai"
 M = AI / "models"
 OUT = Path(os.environ.get("KREA2_WEB_OUT", AI / "output/krea2-max"))
 OUT.mkdir(parents=True, exist_ok=True)
+# Extra folders the gallery also shows (read only, searched recursively),
+# ":"-separated: by default the tomb in OUT/vault, which is only readable
+# while unsealed (`vault/vault unseal`); a sealed one is skipped.
+READ = [Path(p) for p in os.environ.get("KREA2_WEB_READ", str(OUT / "vault/mnt")).split(":") if p]
 LORA_RANK = 64           # rank budget of the compiled side path (see lora.Packer.pack)
 MAX_PIXELS = 1536 * 1536  # beside a desktop: 1792² only sometimes, 2048² never (5.4 GB DiT arena)
 HISTORY = 50             # finished jobs kept in /queue
@@ -81,6 +86,58 @@ def list_loras() -> dict[str, str]:
                 _kinds[key] = "unreadable"
         out[p.stem] = _kinds[key]
     return out
+
+
+def _created_ms(png: Path) -> int:
+    """The playground names files <unix ms>_<seed>.png; anything else sorts by mtime."""
+    head = png.name.split("_", 1)[0]
+    return int(head) if head.isdigit() and len(head) >= 12 else int(png.stat().st_mtime * 1000)
+
+
+def gallery() -> list[dict]:
+    """Metadata of every image, newest first: OUT's own (file = its name)
+    and those under each READ folder (file = "@<index>/<path in it>")."""
+    found = []
+    for png in OUT.glob("*.png"):
+        found.append((png, png.name))
+    for i, root in enumerate(READ, 1):
+        try:
+            found += [(png, f"@{i}/{png.relative_to(root).as_posix()}") for png in root.rglob("*.png")]
+        except OSError:  # sealed tomb (root-owned mount point), missing folder
+            continue
+    metas = []
+    for png, token in found:
+        try:
+            side = png.with_name(png.name + ".json")
+            if side.exists():
+                meta = json.loads(side.read_text())
+            else:  # no sidecar: what the file itself says
+                with Image.open(png) as im:
+                    meta = dict(prompt=f"({png.name}, no metadata)", seed=None, steps=None,
+                                width=im.width, height=im.height, loras=[], nometa=True)
+            meta.update(file=token, created=_created_ms(png), source="vault" if token[0] == "@" else None)
+            metas.append(meta)
+        except (OSError, ValueError) as e:
+            print(f"  gallery: skipping {png}: {e}", flush=True)
+    return sorted(metas, key=lambda m: m["created"], reverse=True)
+
+
+def image_path(token: str) -> Path | None:
+    """A gallery file token -> the PNG on disk, None if it is not one."""
+    if token.startswith("@"):
+        index, _, rel = token[1:].partition("/")
+        if not index.isdigit() or not 1 <= int(index) <= len(READ):
+            return None
+        root = READ[int(index) - 1].resolve()
+        f = (root / rel).resolve()
+        if not f.is_relative_to(root):
+            return None
+    else:
+        f = OUT / Path(token).name
+    try:
+        return f if f.suffix == ".png" and f.is_file() else None
+    except OSError:  # a sealed tomb
+        return None
 
 
 def lora_file(name: str) -> Path:
@@ -351,17 +408,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             return self._send(200, (HERE / "webapp.html").read_text(), "text/html; charset=utf-8")
         if self.path == "/list":
-            metas = [json.loads(p.read_text()) for p in sorted(OUT.glob("*.png.json"), reverse=True)]
-            return self._send(200, metas)
+            return self._send(200, gallery())
         if self.path == "/loras":
             return self._send(200, list_loras())
         if self.path == "/queue":
             with cv:
                 return self._send(200, [public(j) for j in jobs.values()])
         if self.path.startswith("/out/"):
-            f = OUT / Path(self.path[5:]).name
-            if f.suffix == ".png" and f.exists():
-                return self._send(200, f.read_bytes(), "image/png")
+            try:
+                f = image_path(urllib.parse.unquote(self.path[5:]))
+                if f is not None:
+                    return self._send(200, f.read_bytes(), "image/png")
+            except OSError:  # sealed meanwhile
+                pass
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -392,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
 # run them; HTTP is served from a background thread.
 server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-print(f"ready on http://127.0.0.1:{PORT}  ({gib()}), images in {OUT}", flush=True)
+print(f"ready on http://127.0.0.1:{PORT}  ({gib()}), images in {OUT}, also shown: {':'.join(map(str, READ))}", flush=True)
 try:
     worker()
 except KeyboardInterrupt:

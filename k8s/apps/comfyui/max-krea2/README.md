@@ -33,7 +33,11 @@ folder), a server-side queue with per-step progress and cancel, and a
 gallery. DiT + VAE stay resident; the encoder is loaded per new prompt
 (~6 s) and encodings are cached, so re-rolls take ~7 s at 1024². Images
 and their settings go to `~/disks/1TB-2024/ai/output/krea2-max`
-(`KREA2_WEB_OUT`). Startup ~30 s once MAX's compile cache is warm.
+(`KREA2_WEB_OUT`). The gallery also shows, read only and recursively, the
+images in `vault/mnt` there (`KREA2_WEB_READ`, `:`-separated): the tomb
+while it is unsealed, nothing while it is sealed; reload the page after
+unsealing. Click an image to step through the gallery (wheel, arrow keys,
+filmstrip). Startup ~30 s once MAX's compile cache is warm.
 
 ```sh
 ./run.sh generate.py --prompt "a red fox in fresh snow at dawn" --seed 1 --out /tmp/fox.png

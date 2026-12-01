@@ -80,13 +80,14 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 const $=id=>document.getElementById(id);
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
 const short=n=>n.replace('krea2_','');
+const src=f=>'/out/'+encodeURI(f);  // file tokens of vault images carry a path
 
 // ---- gallery
 function card(m,top){
   const d=document.createElement('div');d.className='card';
   const t=m.times||{};
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  d.innerHTML=`<img loading="lazy" src="/out/${m.file}"><div class="meta"><b></b><br>seed ${m.seed} · ${m.width}x${m.height} · ${m.steps} steps`+
+  d.innerHTML=`<img loading="lazy" src="${src(m.file)}"><div class="meta"><b></b><br>${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
     `<a>reuse</a></div>`;
@@ -98,7 +99,7 @@ function card(m,top){
   top?$('grid').prepend(d):$('grid').append(d);
 }
 
-function reuse(m){$('prompt').value=m.prompt;$('seed').value=m.seed;$('steps').value=m.steps;setSize(m.width,m.height);
+function reuse(m){if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
   $('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}
 
 // ---- viewer: the zoomed image, stepped through in gallery order (newest first)
@@ -109,9 +110,9 @@ function show(file){
   const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
   if(i<0)return closeViewer();
   viewing=file;const m=cs[i].meta;
-  $('bigimg').src='/out/'+file;
+  $('bigimg').src=src(file);
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  $('bigcap').innerHTML=`${i+1} / ${cs.length} · seed ${m.seed} · ${m.width}x${m.height} · ${m.steps} steps`+
+  $('bigcap').innerHTML=`${i+1} / ${cs.length} · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a>reuse</a>';
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
   $('bigcap').querySelector('a').onclick=()=>{reuse(m);closeViewer()};
@@ -119,9 +120,9 @@ function show(file){
   document.querySelector('#big .next').disabled=i===cs.length-1;
   const strip=$('strip');strip.innerHTML='';
   for(let j=Math.max(0,i-STRIP);j<=Math.min(cs.length-1,i+STRIP);j++){
-    const t=document.createElement('img'),f=cs[j].meta.file;t.src='/out/'+f;t.title=cs[j].meta.prompt;
+    const t=document.createElement('img'),f=cs[j].meta.file;t.src=src(f);t.title=cs[j].meta.prompt;
     if(j===i)t.className='cur';t.onclick=()=>show(f);strip.append(t)}
-  for(const j of [i-1,i+1])if(cs[j])new Image().src='/out/'+cs[j].meta.file;  // preload the neighbours
+  for(const j of [i-1,i+1])if(cs[j])new Image().src=src(cs[j].meta.file);  // preload the neighbours
 }
 function step(d){
   const cs=cards(),i=cs.findIndex(c=>c.meta.file===viewing),j=Math.max(0,Math.min(cs.length-1,i+d));
