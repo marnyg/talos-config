@@ -1,0 +1,169 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Qwen-Image 2.1 on MAX</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#ddd;margin:0;padding:16px}
+#top{display:flex;gap:16px;align-items:flex-start;position:sticky;top:0;background:#111;padding-bottom:12px;z-index:1}
+#form{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;flex:1}
+textarea{width:min(900px,100%);height:70px;background:#222;color:#eee;border:1px solid #444;border-radius:6px;padding:8px;font-size:15px}
+label{font-size:12px;color:#999;display:flex;flex-direction:column;gap:2px}
+input,select{background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:5px;width:90px}
+button{background:#2b6;color:#000;border:0;border-radius:6px;padding:9px 18px;font-weight:600;cursor:pointer}
+button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
+#loras{display:flex;gap:8px;flex-wrap:wrap}
+.lrow{display:flex;gap:4px;align-items:flex-end;background:#1b1b1b;border-radius:6px;padding:4px 6px}
+.lrow select{width:150px}
+.lrow input[type=range]{width:140px;padding:0;accent-color:#2b6}
+.lrow .val{display:inline-block;width:38px;text-align:right;color:#ddd;font-variant-numeric:tabular-nums}
+.lrow button{background:#433;color:#ddd;padding:5px 8px;font-weight:400}
+#status{font-size:13px;color:#8c8;min-height:18px;width:100%}
+#queue{width:340px;max-height:260px;overflow:auto;background:#181818;border-radius:8px;padding:6px 8px;font-size:12px}
+#queue h4{margin:2px 0 6px;font-size:12px;color:#999;font-weight:500;display:flex;justify-content:space-between;align-items:center}
+#queue h4 a{color:#6af;cursor:pointer;margin-left:8px;font-weight:400}
+.job{display:flex;gap:6px;align-items:center;padding:4px 0;border-top:1px solid #222}
+.job .txt{flex:1;min-width:0}
+.job .p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ccc}
+.job .s{color:#888}
+.job.running .s{color:#8c8}.job.error .s{color:#e77}.job.cancelled .s{color:#777}
+.bar{height:3px;background:#2b6;border-radius:2px;margin-top:2px;transition:width .3s}
+.job button{background:#433;color:#ddd;padding:3px 7px;font-weight:400;font-size:11px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px}
+.card{background:#1a1a1a;border-radius:8px;overflow:hidden}
+.card img{width:100%;display:block;cursor:zoom-in}
+.meta{font-size:12px;padding:6px 8px;color:#aaa}
+.meta b{color:#ddd;font-weight:500}
+.meta a{color:#6af;cursor:pointer;margin-left:6px}
+#big{position:fixed;inset:0;background:#000e;display:none;align-items:center;justify-content:center;z-index:2}
+#big img{max-width:98vw;max-height:98vh}
+</style></head><body>
+<div id="top">
+<div id="form">
+<textarea id="prompt" placeholder="prompt (Ctrl+Enter to queue)">a red fox sitting in fresh snow at dawn, soft golden light</textarea>
+<label>size<select id="size">
+<optgroup label="~1 MP (native)">
+<option value="1024x1024">1024×1024 (1:1)</option><option value="1152x896">1152×896 (9:7)</option><option value="896x1152">896×1152 (7:9)</option>
+<option value="1216x832">1216×832 (~3:2)</option><option value="832x1216">832×1216 (~2:3)</option><option value="1344x768">1344×768 (7:4)</option>
+<option value="768x1344">768×1344 (4:7)</option><option value="1536x640">1536×640 (12:5)</option><option value="640x1536">640×1536 (5:12)</option>
+</optgroup><optgroup label="small, fast">
+<option value="512x512">512×512 (1:1)</option><option value="640x640">640×640 (1:1)</option><option value="768x768">768×768 (1:1)</option>
+<option value="896x640">896×640 (7:5)</option><option value="640x896">640×896 (5:7)</option>
+</optgroup><optgroup label="large, up to 2.4 MP (slower)">
+<option value="1280x1280">1280×1280 (1:1)</option><option value="1536x1024">1536×1024 (3:2)</option><option value="1024x1536">1024×1536 (2:3)</option>
+<option value="1920x1088">1920×1088 (~16:9)</option><option value="1088x1920">1088×1920 (~9:16)</option><option value="1536x1536">1536×1536 (1:1)</option>
+</optgroup><option value="custom">custom…</option></select></label>
+<label id="customw" style="display:none">width<input id="cw" type="number" value="1024" step="16" min="256" max="2048"></label>
+<label id="customh" style="display:none">height<input id="ch" type="number" value="1024" step="16" min="256" max="2048"></label>
+<label>steps<input id="steps" type="number" value="4" min="1" max="50"></label>
+<label>seed (-1 random)<input id="seed" type="number" value="-1"></label>
+<label>count<input id="count" type="number" value="1" min="1" max="64"></label>
+<button id="go">Queue</button>
+<div id="loras"></div>
+<button class="small" id="addlora" title="add a LoRA">+ LoRA</button>
+<button class="small" id="refresh" title="re-read the LoRA folder">↻</button>
+<div style="font-size:12px;color:#888;width:100%">The 4-step Turbo LoRA at strength 1 is what makes this a 4-step, CFG-free model: keep it (without it the merge wants ~35 steps and CFG 5, which this playground does not do). Add any number of LoRAs beside it; up to a combined rank of <span id="budget">128</span> they are exact, beyond that each layer gets the best approximation of their sum at that rank.</div>
+<div id="status"></div>
+</div>
+<div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="jobs"></div></div>
+</div>
+<div id="grid"></div>
+<div id="big" onclick="this.style.display='none'"><img></div>
+<script>
+const $=id=>document.getElementById(id);
+const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
+const short=n=>n.replace('.safetensors','');
+
+// ---- gallery
+function card(m,top){
+  const d=document.createElement('div');d.className='card';
+  const t=m.times||{};
+  const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
+  d.innerHTML=`<img loading="lazy" src="/out/${m.file}"><div class="meta"><b></b><br>seed ${m.seed} · ${m.width}x${m.height} · ${m.steps} steps`+
+    (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
+    (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
+    `<a>reuse</a></div>`;
+  d.querySelector('b').textContent=m.prompt;
+  d.querySelector('img').onclick=()=>{$('big').querySelector('img').src='/out/'+m.file;$('big').style.display='flex'};
+  d.querySelector('a').onclick=()=>{$('prompt').value=m.prompt;$('seed').value=m.seed;$('steps').value=m.steps;setSize(m.width,m.height);
+    $('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))};
+  if((m.lora_notes||[]).length) d.querySelector('.meta').title=m.lora_notes.join('\n');
+  top?$('grid').prepend(d):$('grid').append(d);
+}
+
+// ---- LoRA rows
+let kinds={},turbo='';  // name -> rank of every LoRA on disk that fits this model
+const ok=k=>k>0;
+function fill(sel){const v=sel.value||sel.dataset.want||'';sel.innerHTML='<option value="">none</option>';
+  const names=Object.keys(kinds);if(v&&!(v in kinds))names.push(v);
+  names.forEach(n=>{const o=document.createElement('option');o.value=n;const k=kinds[n];
+    o.textContent=short(n)+(!k?' (gone)':` (rank ${k})`);
+    if(k&&!ok(k))o.disabled=true;sel.append(o)});sel.value=v}
+function addRow(name='',strength=1){
+  const r=document.createElement('div');r.className='lrow';
+  r.innerHTML='<label>LoRA<select class="lora"></select></label>'+
+    '<label title="double-click: back to 1">strength <span class="val"></span><input class="ls" type="range" min="-2" max="3" step="0.05"></label>'+
+    '<button title="remove">✕</button>';
+  const s=r.querySelector('select');s.dataset.want=name;fill(s);
+  const sl=r.querySelector('input'),val=r.querySelector('.val');
+  const show=()=>val.textContent=(+sl.value).toFixed(2);
+  // a reused value outside -2..3 widens that slider instead of being clamped
+  sl.min=Math.min(-2,strength);sl.max=Math.max(3,strength);sl.value=strength;show();
+  sl.oninput=show;sl.ondblclick=()=>{sl.value=1;show()};
+  r.querySelector('button').onclick=()=>r.remove();$('loras').append(r);}
+async function refresh(){const r=await (await fetch('/loras')).json();kinds=r.loras;turbo=r.default;$('budget').textContent=r.budget;
+  document.querySelectorAll('.lora').forEach(fill);
+  const n=Object.values(kinds),bad=n.filter(k=>!ok(k)).length;
+  $('status').textContent=`${n.length-bad} LoRAs on disk`+(bad?`, ${bad} not supported`:'');}
+function loras(){return [...document.querySelectorAll('.lrow')].map(r=>[r.querySelector('select').value,
+  +r.querySelector('input').value]).filter(([n,s])=>n&&s)}
+
+// ---- size
+function size(){return $('size').value==='custom'?[+$('cw').value,+$('ch').value]:$('size').value.split('x').map(Number)}
+function setSize(w,h){const v=w+'x'+h;
+  if([...$('size').options].some(o=>o.value===v))$('size').value=v;else{$('size').value='custom';$('cw').value=w;$('ch').value=h}
+  $('size').onchange()}
+$('size').onchange=()=>{const c=$('size').value==='custom';$('customw').style.display=$('customh').style.display=c?'':'none'};
+
+// ---- queue
+const shown=new Set();  // done job ids already in the gallery
+let first=true;
+function jobRow(j){
+  const p=j.params,d=document.createElement('div');d.className='job '+j.status;
+  const lo=p.loras.map(([n,s])=>short(n)+':'+s).join(', ');
+  let s=j.status;
+  if(j.status==='queued')s=`queued`;
+  if(j.status==='running')s=j.phase==='sampling'?`sampling ${j.step||0}/${p.steps}`:(j.phase||'starting')+'…';
+  if(j.status==='done')s=`done in ${((j.finished-j.started)).toFixed(1)}s`;
+  if(j.status==='error')s='error: '+j.error;
+  const pct=j.status==='running'&&j.phase==='sampling'?100*(j.step||0)/p.steps:(j.status==='running'&&j.phase==='decoding'?100:0);
+  d.innerHTML=`<div class="txt"><div class="p"></div><div class="s"></div>${j.status==='running'?`<div class="bar" style="width:${pct}%"></div>`:''}</div>`+
+    (j.status==='queued'||j.status==='running'?'<button title="cancel">✕</button>':'');
+  d.querySelector('.p').textContent=`#${j.id} ${p.prompt}`;d.querySelector('.p').title=p.prompt;
+  d.querySelector('.s').textContent=`${s} · ${p.width}x${p.height} · seed ${p.seed}`+(lo?` · ${lo}`:'');
+  const b=d.querySelector('button');if(b)b.onclick=()=>post('/cancel',{id:j.id}).then(poll);
+  return d;
+}
+async function poll(){
+  let q;try{q=await (await fetch('/queue')).json()}catch(e){$('qtitle').textContent='queue (server unreachable)';return}
+  const active=q.filter(j=>j.status==='queued'||j.status==='running');
+  $('qtitle').textContent=active.length?`queue: ${active.length} active`:'queue: idle';
+  const box=$('jobs');box.innerHTML='';
+  [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)));
+  for(const j of q){if(j.status==='done'&&!shown.has(j.id)){shown.add(j.id);if(!first)card(j.meta,true)}}
+  first=false;
+}
+async function go(){
+  const [w,h]=size();
+  const r=await post('/generate',{prompt:$('prompt').value,seed:+$('seed').value,steps:+$('steps').value,
+    width:w,height:h,loras:loras(),count:+$('count').value||1});
+  $('status').textContent=r.error?'error: '+r.error:`queued ${r.jobs.length} (#${r.jobs.join(', #')})`;
+  poll();
+}
+$('go').onclick=go;
+$('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))go()});
+$('cancelall').onclick=()=>post('/cancel',{}).then(poll);
+$('clear').onclick=()=>post('/clear').then(poll);
+$('addlora').onclick=()=>addRow();$('refresh').onclick=refresh;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+
+fetch('/list').then(r=>r.json()).then(l=>l.forEach(m=>card(m,false))).then(poll);
+refresh().then(()=>{if(!document.querySelector('.lrow'))addRow(turbo in kinds?turbo:'')});
+setInterval(poll,1000);
+</script></body></html>

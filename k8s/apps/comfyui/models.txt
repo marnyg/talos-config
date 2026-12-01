@@ -58,3 +58,16 @@
 # --- tier 3: reference-only (talos-config-e6rx.10): the unquantized H3 Image
 # DiT, for judging 4-bit LoRA merges (max-h3/merge_lora.py) and as their source.
 3 Comfy-Org/MiniMax-H3-Image diffusion_models/minimax_h3_image_pruned_bf16.safetensors # 40.2
+
+# --- Qwen-Image 2.1, community (talos-config-e6rx.13): the ChatR Labs Omni
+# merge (rank-128 adapter fused into Qwen/Qwen-Image-2.1, then quantized) and
+# its 4-step Turbo LoRA (strength 1, 4 steps, cfg 1, euler on the diffusers
+# sigmas without the terminal stretch). Text encoder and VAE are the stock
+# Qwen-Image 2.1 ones. Runs on MAX from max-qwen21/; NVFP4 is the small/fast
+# DiT, FP8 the one the model card recommends for quality.
+2 chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized chatrlabs-omni-turbo-4step-fp32.safetensors loras  # 0.7
+2 Comfy-Org/Qwen-Image-2.1 vae/qwen_image_2.1_vae_bf16.safetensors                 # 0.7
+2 chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized qwen-image-2.1-step90000-NVFP4-comfy.safetensors diffusion_models # 4.2
+2 Comfy-Org/Qwen-Image-2.1 text_encoders/qwen3vl_8b_w4a8.safetensors               # 6.3
+2 chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized qwen-image-2.1-step90000-FP8-comfy.safetensors diffusion_models # 7.1
+2 Comfy-Org/Qwen-Image-2.1 text_encoders/qwen3vl_8b_int8_convrot.safetensors       # 9.4
