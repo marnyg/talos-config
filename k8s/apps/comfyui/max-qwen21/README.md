@@ -43,7 +43,9 @@ encodings are cached. Images and settings go to
 `~/disks/1TB-2024/ai/output/qwen21-max` (`QWEN21_WEB_OUT`). Click an image
 to step through the gallery (wheel, arrow keys, filmstrip; new images join
 it as they finish); "delete" or the Delete key moves an image and its JSON
-to `trash/` there. Measured on
+to `trash/` there. Tags as in max-krea2 (form field, a tag row per image,
+the tag bar lists and filters); `QWEN21_WEB_READ` adds read-only folders
+(`:`-separated) to the gallery. Gallery code: `../max-common/gallery.py`. Measured on
 the RTX 5070 Ti beside the desktop, NVFP4, 4 steps:
 
 | | sampling | VAE | new prompt |

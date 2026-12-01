@@ -25,6 +25,15 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 .job.running .s{color:#8c8}.job.error .s{color:#e77}.job.cancelled .s{color:#777}
 .bar{height:3px;background:#2b6;border-radius:2px;margin-top:2px;transition:width .3s}
 .job button{background:#433;color:#ddd;padding:3px 7px;font-weight:400;font-size:11px}
+#tagbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 10px;font-size:12px;color:#888}
+#tagbar a{color:#6af;cursor:pointer}
+.tag{display:inline-flex;align-items:center;gap:4px;background:#253228;color:#bdb;border-radius:10px;padding:2px 8px;font-size:12px;cursor:pointer;white-space:nowrap}
+.tag:hover{background:#34483a}.tag.on{background:#2b6;color:#000}.tag.none{font-style:italic}
+.tag .n{color:#8a8}.tag.on .n{color:#030}.tag .x{color:#9a9}.tag .x:hover{color:#e77}
+.tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;align-items:center}
+.tags input{width:120px;padding:2px 6px;font-size:12px}
+.card.hidden{display:none}
+#bigtags{display:flex;gap:4px;justify-content:center;flex-wrap:wrap;padding:0 16px 4px}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px}
 .card{background:#1a1a1a;border-radius:8px;overflow:hidden}
 .card img{width:100%;display:block;cursor:zoom-in}
@@ -65,6 +74,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <label>steps<input id="steps" type="number" value="4" min="1" max="50"></label>
 <label>seed (-1 random)<input id="seed" type="number" value="-1"></label>
 <label>count<input id="count" type="number" value="1" min="1" max="64"></label>
+<label title="comma separated, saved with each new image">tags<input id="tags" list="taglist" placeholder="a, b" style="width:150px"></label>
 <button id="go">Queue</button>
 <div id="loras"></div>
 <button class="small" id="addlora" title="add a LoRA">+ LoRA</button>
@@ -74,9 +84,10 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 </div>
 <div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="jobs"></div></div>
 </div>
+<datalist id="taglist"></datalist><div id="tagbar"></div>
 <div id="grid"></div>
 <div id="big"><div class="main"><img id="bigimg" alt=""><button class="nav prev" title="previous (←, wheel up)">‹</button><button class="nav next" title="next (→, wheel down)">›</button></div>
-<div id="bigcap"></div><div id="strip" title="wheel or ←/→ to step, Esc to close"></div></div>
+<div id="bigcap"></div><div id="bigtags"></div><div id="strip" title="wheel or ←/→ to step, t to tag, Esc to close"></div></div>
 <script>
 const $=id=>document.getElementById(id);
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
@@ -91,9 +102,10 @@ function card(m,top){
   d.innerHTML=`<img loading="lazy" src="${src(m.file)}"><div class="meta"><b></b><br>${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
-    `<a class="reuse">reuse</a>${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}</div>`;
+    `<a class="reuse">reuse</a>${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}<div class="tags"></div></div>`;
   d.querySelector('b').textContent=m.prompt;
   d.meta=m;
+  tagEditor(d.querySelector('.tags'),m);d.classList.toggle('hidden',!matches(m));
   d.querySelector('img').onclick=()=>openViewer(m.file);
   d.querySelector('a.reuse').onclick=()=>reuse(m);
   if(!m.source)d.querySelector('a.del').onclick=()=>del(m.file);
@@ -101,13 +113,59 @@ function card(m,top){
   top?$('grid').prepend(d):$('grid').append(d);
 }
 
-function reuse(m){if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
+function reuse(m){$('tags').value=(m.tags||[]).join(', ');if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
   $('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}
+
+// ---- tags: in each image's JSON; the bar lists them all and filters (all selected tags must match)
+const filter=new Set();  // lower-cased tags; '' = untagged
+const lc=s=>s.toLowerCase();
+const allCards=()=>[...document.querySelectorAll('#grid .card')];
+function matches(m){const t=(m.tags||[]).map(lc);return [...filter].every(f=>f===''?!t.length:t.includes(f))}
+function applyFilter(){allCards().forEach(c=>c.classList.toggle('hidden',!matches(c.meta)));renderTagbar()}
+function toggleFilter(key){filter.has(key)?filter.delete(key):filter.add(key);applyFilter();if(viewing!==null)show(viewing)}
+function renderTagbar(){
+  const counts=new Map();let none=0;const cs=allCards();
+  for(const c of cs){const t=c.meta.tags||[];if(!t.length)none++;
+    for(const x of t){const e=counts.get(lc(x))||{name:x,n:0};e.n++;counts.set(lc(x),e)}}
+  const tags=[...counts.values()].sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name));
+  const bar=$('tagbar'),vis=cs.filter(c=>!c.classList.contains('hidden')).length;bar.innerHTML='';
+  const label=document.createElement('span');
+  label.textContent=filter.size?`showing ${vis} of ${cs.length} ·`:`${cs.length} images · tags:`;bar.append(label);
+  const chip=(name,n,key,cls='')=>{const s=document.createElement('span');s.className=`tag ${cls}`+(filter.has(key)?' on':'');
+    s.innerHTML='<span class="t"></span><span class="n"></span>';s.querySelector('.t').textContent=name;
+    s.querySelector('.n').textContent=n;s.title=filter.has(key)?'remove from the filter':'show only images with this tag';
+    s.onclick=()=>toggleFilter(key);bar.append(s)};
+  tags.forEach(t=>chip(t.name,t.n,lc(t.name)));
+  if(!tags.length){const s=document.createElement('span');s.textContent='none yet (add them under an image, or in the form for new ones)';bar.append(s)}
+  if(none&&tags.length)chip('untagged',none,'','none');
+  if(filter.size){const a=document.createElement('a');a.textContent='clear filter';a.onclick=()=>{filter.clear();applyFilter();if(viewing!==null)show(viewing)};bar.append(a)}
+  $('taglist').innerHTML='';tags.forEach(t=>{const o=document.createElement('option');o.value=t.name;$('taglist').append(o)});
+}
+function tagEditor(el,m){  // chips (click: filter, ×: remove) and an input that adds (comma separated)
+  el.innerHTML='';
+  for(const t of m.tags||[]){const s=document.createElement('span');s.className='tag'+(filter.has(lc(t))?' on':'');
+    s.innerHTML='<span class="t"></span><span class="x" title="remove this tag">×</span>';s.querySelector('.t').textContent=t;
+    s.querySelector('.t').onclick=e=>{e.stopPropagation();toggleFilter(lc(t))};
+    s.querySelector('.x').onclick=e=>{e.stopPropagation();setTags(m,(m.tags||[]).filter(x=>x!==t))};el.append(s)}
+  const inp=document.createElement('input');inp.placeholder='+ tag';inp.setAttribute('list','taglist');
+  inp.title='comma separated, Enter adds';inp.onclick=e=>e.stopPropagation();
+  inp.onkeydown=async e=>{e.stopPropagation();
+    if(e.key==='Enter'&&inp.value.trim()){await setTags(m,[...(m.tags||[]),...inp.value.split(',')]);el.querySelector('input')?.focus()}
+    else if(e.key==='Escape'){inp.value='';inp.blur()}};
+  el.append(inp);
+}
+async function setTags(m,tags){
+  const r=await post('/tags',{file:m.file,tags});
+  if(r.error){$('status').textContent='tags: '+r.error;return}
+  m.tags=r.tags;
+  const c=allCards().find(c=>c.meta.file===m.file);if(c)tagEditor(c.querySelector('.tags'),m);
+  applyFilter();if(viewing!==null)show(viewing);
+}
 
 // ---- viewer: the zoomed image, stepped through in gallery order (newest first)
 const STRIP=6;  // neighbours shown on each side in the filmstrip
 let viewing=null;  // file name of the image shown, null when closed
-const cards=()=>[...document.querySelectorAll('#grid .card')];
+const cards=()=>allCards().filter(c=>!c.classList.contains('hidden')||c.meta.file===viewing);
 function show(file){
   const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
   if(i<0)return closeViewer();
@@ -120,6 +178,7 @@ function show(file){
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
   $('bigcap').querySelector('a.reuse').onclick=()=>{reuse(m);closeViewer()};
   if(!m.source)$('bigcap').querySelector('a.del').onclick=()=>del(file);
+  tagEditor($('bigtags'),m);
   document.querySelector('#big .prev').disabled=i===0;
   document.querySelector('#big .next').disabled=i===cs.length-1;
   const strip=$('strip');strip.innerHTML='';
@@ -151,6 +210,7 @@ document.addEventListener('keydown',e=>{
   const k={ArrowLeft:-1,ArrowUp:-1,PageUp:-1,ArrowRight:1,ArrowDown:1,PageDown:1,' ':1}[e.key];
   if(k)step(k);else if(e.key==='Home')step(-1e9);else if(e.key==='End')step(1e9);
   else if(e.key==='Escape')closeViewer();
+  else if(e.key==='t')$('bigtags').querySelector('input').focus();
   else if(e.key==='Delete'&&!cards().find(c=>c.meta.file===viewing)?.meta.source)del(viewing);else return;
   e.preventDefault()});
 let wheel=0,wheelT=0;  // accumulate, so one trackpad flick is not twenty images
@@ -225,13 +285,13 @@ async function poll(){
   [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)));
   let added=false;
   for(const j of q){if(j.status==='done'&&!shown.has(j.id)){shown.add(j.id);if(!first){card(j.meta,true);added=true}}}
-  if(added&&viewing!==null)show(viewing);  // new images join the filmstrip and the count, the view stays put
+  if(added){renderTagbar();if(viewing!==null)show(viewing)}  // new images join the filmstrip and the count, the view stays put
   first=false;
 }
 async function go(){
   const [w,h]=size();
   const r=await post('/generate',{prompt:$('prompt').value,seed:+$('seed').value,steps:+$('steps').value,
-    width:w,height:h,loras:loras(),count:+$('count').value||1});
+    width:w,height:h,loras:loras(),tags:$('tags').value,count:+$('count').value||1});
   $('status').textContent=r.error?'error: '+r.error:`queued ${r.jobs.length} (#${r.jobs.join(', #')})`;
   poll();
 }
@@ -242,7 +302,7 @@ $('clear').onclick=()=>post('/clear').then(poll);
 $('addlora').onclick=()=>addRow();$('refresh').onclick=refresh;
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 
-fetch('/list').then(r=>r.json()).then(l=>l.forEach(m=>card(m,false))).then(poll);
+fetch('/list').then(r=>r.json()).then(l=>{l.forEach(m=>card(m,false));renderTagbar()}).then(poll);
 refresh().then(()=>{if(!document.querySelector('.lrow'))addRow(turbo in kinds?turbo:'')});
 setInterval(poll,1000);
 </script></body></html>

@@ -19,7 +19,9 @@ import os
 import random
 import threading
 import time
+import sys
 import traceback
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -31,12 +33,19 @@ import lora
 import pipeline
 import text_encoder
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "max-common"))
+import gallery  # noqa: E402  listing, delete and tags, shared by the playgrounds
+
 PORT = int(os.environ.get("PORT", 8191))
 HERE = Path(__file__).resolve().parent
 AI = Path.home() / "disks/1TB-2024/ai"
 M = AI / "models"
 OUT = Path(os.environ.get("QWEN21_WEB_OUT", AI / "output/qwen21-max"))
 OUT.mkdir(parents=True, exist_ok=True)
+# Extra folders the gallery also shows (searched recursively; tags are the
+# only write into them), ":"-separated, e.g. an unsealed tomb.
+READ = [Path(p) for p in os.environ.get("QWEN21_WEB_READ", "").split(":") if p]
+G = gallery.Gallery(OUT, READ)
 DITS = {"nvfp4": "qwen-image-2.1-step90000-NVFP4-comfy", "fp8": "qwen-image-2.1-step90000-FP8-comfy"}
 DIT_PATH = M / f"diffusion_models/{DITS[os.environ.get('QWEN21_DIT', 'nvfp4')]}.safetensors"
 TE_PATH = M / "text_encoders/qwen3vl_8b_w4a8.safetensors"
@@ -73,22 +82,6 @@ def list_loras() -> dict[str, int]:
         if _fits[key]:
             out[p.stem] = _fits[key]
     return out
-
-
-def delete_image(name: str) -> str:
-    """Move one of OUT's own images and its JSON to OUT/trash (recoverable;
-    empty it by hand). Read-only gallery folders are never touched."""
-    if not name or name != Path(name).name or not name.endswith(".png"):
-        raise ValueError(f"not an image of this playground: {name!r}")
-    png = OUT / name
-    if not png.is_file():
-        raise ValueError(f"no such image: {name}")
-    trash = OUT / "trash"
-    trash.mkdir(exist_ok=True)
-    for f in (png, png.with_name(name + ".json")):
-        if f.exists():
-            f.rename(trash / f.name)
-    return name
 
 
 def lora_file(name: str) -> Path:
@@ -197,7 +190,7 @@ def generate(job: dict, save: bool = True) -> dict:
     name = f"{int(time.time() * 1000)}_{p['seed']}.png"
     Image.fromarray(img).save(OUT / name)
     meta = dict(file=name, **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height")},
-                loras=[list(x) for x in p["loras"]], lora_notes=lora_state["notes"] if p["loras"] else [],
+                loras=[list(x) for x in p["loras"]], tags=list(p.get("tags", [])), lora_notes=lora_state["notes"] if p["loras"] else [],
                 times={k: round(v, 2) for k, v in t.items()})
     (OUT / (name + ".json")).write_text(json.dumps(meta))
     return meta
@@ -281,7 +274,7 @@ def parse(req: dict) -> dict:
     if missing:
         raise ValueError(f"LoRA not on disk (any more): {missing}; press \u21bb")
     return dict(prompt=prompt, seed=int(req.get("seed", -1)), steps=max(1, min(50, int(req.get("steps", 4)))),
-                width=w, height=h,
+                width=w, height=h, tags=gallery.normalize_tags(req.get("tags")),
                 loras=tuple((str(n), round(float(s), 3)) for n, s in req.get("loras", []) if float(s)))
 
 
@@ -310,17 +303,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             return self._send(200, (HERE / "webapp.html").read_text(), "text/html; charset=utf-8")
         if self.path == "/list":
-            metas = [json.loads(p.read_text()) for p in sorted(OUT.glob("*.png.json"), reverse=True)]
-            return self._send(200, metas)
+            return self._send(200, G.list())
         if self.path == "/loras":
             return self._send(200, {"loras": list_loras(), "default": TURBO, "budget": LORA_RANK})
         if self.path == "/queue":
             with cv:
                 return self._send(200, [public(j) for j in jobs.values()])
         if self.path.startswith("/out/"):
-            f = OUT / Path(self.path[5:]).name
-            if f.suffix == ".png" and f.exists():
-                return self._send(200, f.read_bytes(), "image/png")
+            try:
+                f = G.path(urllib.parse.unquote(self.path[5:]))
+                if f is not None:
+                    return self._send(200, f.read_bytes(), "image/png")
+            except OSError:  # sealed meanwhile
+                pass
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -331,7 +326,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/cancel":
                 return self._send(200, {"cancelled": cancel(req.get("id"))})
             if self.path == "/delete":
-                return self._send(200, {"deleted": delete_image(str(req.get("file", "")))})
+                return self._send(200, {"deleted": G.delete(str(req.get("file", "")))})
+            if self.path == "/tags":
+                return self._send(200, {"tags": G.set_tags(str(req.get("file", "")), req.get("tags", []))})
             if self.path == "/clear":  # drop finished jobs from the list
                 with cv:
                     for i in [i for i, j in jobs.items() if j["status"] in ("done", "error", "cancelled")]:

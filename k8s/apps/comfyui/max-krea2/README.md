@@ -39,7 +39,13 @@ while it is unsealed, nothing while it is sealed; reload the page after
 unsealing. Click an image to step through the gallery (wheel, arrow keys,
 filmstrip; new images join it as they finish). "delete" (or the Delete key
 in the zoomed view) moves an image and its JSON to `trash/` in the output
-folder; vault images cannot be deleted from the page. Startup ~30 s once MAX's compile cache is warm.
+folder; vault images cannot be deleted from the page. Tags: the form's
+tags field goes onto new images, every image (and the zoomed view, `t`)
+has a tag row, and the bar above the gallery lists every tag with its count
+and filters by them (all selected must match; "untagged" too). Tags live in
+each image's JSON, so a vault image's tags stay in the tomb (an image
+without JSON gets one holding only its tags). Server side:
+`../max-common/gallery.py`, shared with max-qwen21. Startup ~30 s once MAX's compile cache is warm.
 
 ```sh
 ./run.sh generate.py --prompt "a red fox in fresh snow at dawn" --seed 1 --out /tmp/fox.png
