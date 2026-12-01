@@ -23,8 +23,10 @@ import h3
 ap = argparse.ArgumentParser()
 ap.add_argument("--ckpt", default=os.path.expanduser(
     "~/disks/1TB-2024/ai/models/diffusion_models/minimax_h3_image_pdmd2_nvfp4_gridsr.safetensors"))
+ap.add_argument("--attn", choices=("bf16", "int8"), default="bf16", help="DiT attention kernel")
 ap.add_argument("--quant", choices=("nvfp4", "nvfp4_unit"), default="nvfp4")
 ap.add_argument("--ref", help=".npz from ref_sample.py")
+ap.add_argument("--inputs", help=".npz from comfy_inputs.py: real context + KSampler noise")
 ap.add_argument("--layers", type=int, default=50)
 ap.add_argument("--latent", type=int, default=128)
 ap.add_argument("--txt", type=int, default=256)
@@ -57,6 +59,7 @@ def flow_sigmas(steps: int, shift: float) -> np.ndarray:
 
 
 ref = np.load(a.ref) if a.ref else None
+text_tags = None  # per-token AdaLN modality tags of the text (default: all 1)
 dev = Accelerator()
 t0 = time.monotonic()
 weights = load_weights([Path(a.ckpt)])
@@ -74,6 +77,11 @@ for key, value in weights.items():
 
 if ref is not None:
     noise, context, sigmas = ref["noise"], ref["context"], ref["sigmas"]
+elif a.inputs:
+    _inputs = np.load(a.inputs)
+    noise, context = _inputs["noise"], _inputs["context"]
+    text_tags = _inputs["tags"]
+    sigmas = flow_sigmas(a.steps, a.shift) if a.shift else h3.PDD_SIGMAS
 else:
     rng = np.random.default_rng(0)
     noise = rng.standard_normal((1, 24, 1, a.latent, a.latent), dtype=np.float32)
@@ -87,14 +95,14 @@ if a.shift and ref is not None:
 def prepare(x, sigma):
     return h3.prepare_inputs(bf16_round(x), context, float(sigma), sigmas, host["adaln_t_table"],
                              host["rope.inv_freq"], host["final_layer.video_out.weight"],
-                             host["final_layer.video_out.bias"])
+                             host["final_layer.video_out.bias"], text_token_tags=text_tags)
 
 
 p = prepare(noise, sigmas[0])
 if ref is not None and not np.array_equal(p["position_ids"], ref["position_ids"]):
     raise AssertionError("packed layout differs from Comfy's")
 with F.lazy():
-    model = h3.H3ImageDiT(layers=a.layers, quant=a.quant)
+    model = h3.H3ImageDiT(layers=a.layers, quant=a.quant, attn=a.attn)
     model.to(dev)
 missing, extra = set(dict(model.parameters)) - set(sd), set(sd) - set(dict(model.parameters))
 if missing or extra:

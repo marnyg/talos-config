@@ -433,6 +433,52 @@ and fading by 4, and `grid-sr` drew a dark frame around one image. The
 6-step stock model has neither. Whether that is the LoRA at few steps or
 the 4-bit merge is open: it needs the BF16 checkpoint + LoRA as reference.
 
+## INT8 attention: `--attn int8`, `kernels/h3_attn.mojo`
+
+`talos-config-e6rx.10`. MAX's flash attention is BF16 with FP32
+accumulation, ~89 TFLOPS here (the card's rate for that): 5.8 ms a block at
+4352 tokens. The checkpoint asks ComfyUI for `comfy_kitchen_int8`
+(SageAttention-style) attention: 2.47 ms. Ours is the same idea:
+
+- `h3_attn_prep` (0.6 ms): K minus its per-head mean (softmax-invariant);
+  Q and K rotated by the same orthonormal 128-point Hadamard (dot products
+  unchanged, outlier channels spread) and quantized per token; V per
+  channel, transposed, keys permuted within 32-key groups so P.V takes P
+  straight from the score registers.
+- `h3_int8_attention` (2.8 ms): flash loop, 64 queries a block (4 warps x
+  16 rows), 64-key tiles by cp.async, Q.K^T on s8 m16n8k32 MMA, FP32 online
+  softmax, P as u8 against each tile's own row max, P.V on u8 x s8 MMA.
+  Tuning that mattered: ldmatrix.x4 and masking only the last tile
+  (3.67 -> 3.41 ms), 64- not 128-query blocks. Did not matter: ex2.approx
+  (already emitted), the magic-number int->float, register arrays as SIMD,
+  s8 instead of u8 P.
+
+`test_attn.py` (synthetic, or `--load` real q/k/v from
+`comfy_dump_qkv.py`) against FP32 NumPy, with `comfy_attn.py` running
+ComfyUI's kernel on the same inputs. rel-L2, 4352 tokens:
+
+| q/k/v | MAX int8 | ComfyUI int8 | MAX bf16 flash |
+|---|---:|---:|---:|
+| synthetic, outlier channels + key offset | 1.83% | 2.38% | 0.15% |
+| real, block 0 | 0.41% | 0.49% | 0.17% |
+| real, block 24 | 0.75% | 0.96% | 0.17% |
+| real, block 49 (\|k\| to 572, \|v\| to 1600) | 2.11% | 2.61% | 0.14% |
+
+The Hadamard took the synthetic case from 4.1% to 1.83%. Through 50 blocks
+any INT8 attention moves the output a lot: in ComfyUI itself, INT8 against
+BF16 attention is 0.253 rel-L2 on one forward and 0.535 on the 2-step final
+latent, the same size as MAX-vs-ComfyUI differences, so per-call accuracy
+and images are the measures.
+
+Real prompts end to end: `comfy_inputs.py` (ComfyUI's text encoder and
+KSampler's seeded noise; one prompt per process), `sample.py --inputs`,
+`comfy_decode.py` (a running ComfyUI server's VAE). 2048², 2 steps,
+NVFP4 + pDMD (grid-sr) + INT8 attention: **1.23-1.26 s of sampling, ~620 ms
+a forward** with 21-28 text tokens; ComfyUI's server on the same: 1.32 s.
+The images match ComfyUI's renders of the same seeds in composition and
+detail, crosshatch included. Every new text length is a new graph shape
+and a 2-4 minute compile.
+
 ## Remaining limitations
 
 - The W4A8 projection kernels require N divisible by 64 and K divisible by

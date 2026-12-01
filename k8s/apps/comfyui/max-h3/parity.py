@@ -16,6 +16,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--weights", help="export written by ref_dump.py (default for nvfp4: --ckpt itself)")
 ap.add_argument("--ref", help="optional reference .npz written by ref_dump.py")
 ap.add_argument("--layers", type=int, default=2)
+ap.add_argument("--attn", choices=("bf16", "int8"), default="bf16", help="DiT attention kernel")
 ap.add_argument("--quant", choices=("bf16", "w4a8", "nvfp4", "nvfp4_unit"), default="bf16")
 ap.add_argument("--ckpt", help="original packed W4A8 / NVFP4 checkpoint (required for those --quant)")
 ap.add_argument("--latent", type=int, help="synthetic latent H=W when --ref is omitted")
@@ -107,7 +108,7 @@ print("packed layout prepared; time levels", prepared["unique_t"],
 
 t0 = time.monotonic()
 with F.lazy():
-    model = h3.H3ImageDiT(layers=a.layers, quant=a.quant)
+    model = h3.H3ImageDiT(layers=a.layers, quant=a.quant, attn=a.attn)
     model.to(dev)
 missing = set(dict(model.parameters)) - set(sd)
 extra = set(sd) - set(dict(model.parameters))

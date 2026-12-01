@@ -26,6 +26,7 @@ ap.add_argument("--steps", type=int, default=2)
 ap.add_argument("--shift", type=float, default=12.0, help="0: the checkpoint's PDD grid (stock 6-step)")
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--w4a16", action="store_true", help="BF16 activations (dequantized weights): the 4-bit-activation-free yardstick")
+ap.add_argument("--attn-bf16", action="store_true", help="ComfyUI's default attention instead of the checkpoint's comfy_kitchen_int8")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -61,6 +62,12 @@ print(model.load_state_dict(sd, strict=True))
 del sd
 model.requires_grad_(False)
 model.eval()
+if a.attn_bf16:
+    _attention = hm.optimized_attention
+
+    def _bf16_attention(*args, preferred_attention=None, **kw):
+        return _attention(*args, **kw)
+    hm.optimized_attention = _bf16_attention
 
 if a.shift:
     class Sampling(ms.ModelSamplingAV, ms.CONST):

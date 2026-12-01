@@ -54,3 +54,7 @@
 # MiniMaxH3SigmaShift 12, euler/simple, 2-4 steps: bench.py h3_image_2step).
 2 BennyDaBall/MiniMax-H3-Image-ComfyUI-NVFP4 diffusion_models/MiniMax-H3-Image-ComfyUI-NVFP4.safetensors # 12.5
 2 akhaliq/minimax-h3-image-pdmd-2step minimax_h3_pdmd_2nfe_comfyui.safetensors loras  # 2.0
+
+# --- tier 3: reference-only (talos-config-e6rx.10): the unquantized H3 Image
+# DiT, for judging 4-bit LoRA merges (max-h3/merge_lora.py) and as their source.
+3 Comfy-Org/MiniMax-H3-Image diffusion_models/minimax_h3_image_pruned_bf16.safetensors # 40.2

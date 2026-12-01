@@ -230,6 +230,32 @@ def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
                       value.name, value.dtype, shape)
 
 
+def int8_attention(q: Tensor, k: Tensor, v: Tensor, mode: int = 0) -> Tensor:
+    """INT8 attention (kernels/h3_attn.mojo) on [1, S, H, 128] BF16 q/k/v,
+    softmax scale 1/sqrt(128), no mask -> [S, H * 128] BF16."""
+    seq, heads = int(q.shape[1]), int(q.shape[2])
+    padded = (seq + 63) // 64 * 64
+    dev = q.device
+    q8, qs, k8, ks, vt, vs, _, _ = F.custom(
+        "h3_attn_prep", device=dev, values=[q, k, v],
+        out_types=[
+            TensorType(DType.int8, [heads, seq, HEAD_DIM], dev),
+            TensorType(FP32, [heads, seq], dev),
+            TensorType(DType.int8, [heads, padded, HEAD_DIM], dev),
+            TensorType(FP32, [heads, padded], dev),
+            TensorType(DType.int8, [heads, HEAD_DIM, padded], dev),
+            TensorType(FP32, [heads, HEAD_DIM], dev),
+            TensorType(FP32, [heads, HEAD_DIM], dev),  # scratch: K mean
+            TensorType(FP32, [heads, (seq + 127) // 128, 2, HEAD_DIM], dev),  # scratch
+        ],
+    )
+    return F.custom(
+        "h3_int8_attention", device=dev, values=[q8, qs, k8, ks, vt, vs],
+        out_types=[TensorType(BF16, [seq, heads * HEAD_DIM], dev)],
+        parameters={"mode": mode},  # 1, 2: profiling ablations (wrong output)
+    )[0]
+
+
 def make_linear(in_dim: int, out_dim: int, quant: str) -> Module:
     if quant == "w4a8":
         return W4A8Linear(in_dim, out_dim)
@@ -241,7 +267,8 @@ def make_linear(in_dim: int, out_dim: int, quant: str) -> Module:
 
 
 class Attention(Module[..., Tensor]):
-    def __init__(self, quant: str = "bf16") -> None:
+    def __init__(self, quant: str = "bf16", attn: str = "bf16") -> None:
+        self.attn = attn  # "bf16": MAX flash attention; "int8": kernels/h3_attn.mojo
         self.heads = HEADS
         self.head_dim = HEAD_DIM
         self.qkv_proj = make_linear(HIDDEN, INNER * 3, quant)
@@ -258,6 +285,8 @@ class Attention(Module[..., Tensor]):
         q, k = self.q_norm(q), self.k_norm(k)
         if rope is not None:
             q, k = apply_rope(q, *rope), apply_rope(k, *rope)
+        if self.attn == "int8":
+            return self.out_proj(int8_attention(q, k, v))
         out = flash_attention_gpu(
             q, k, v, mask_variant=MHAMaskVariant.NULL_MASK,
             scale=math.sqrt(1.0 / HEAD_DIM),
@@ -336,10 +365,10 @@ class TokenRefiner(Module[[Tensor], Tensor]):
 
 
 class DiTBlock(Module[..., Tensor]):
-    def __init__(self, quant: str = "bf16") -> None:
+    def __init__(self, quant: str = "bf16", attn: str = "bf16") -> None:
         self.norm1 = RMSNorm(HIDDEN)
         self.norm2 = RMSNorm(HIDDEN)
-        self.attn = Attention(quant)
+        self.attn = Attention(quant, attn)
         self.mlp = MLP(quant)
         self.adaln_proj = AdaLNProj(6, 3)
 
@@ -370,11 +399,11 @@ class FinalLayer(Module[..., Tensor]):
 
 
 class H3ImageDiT(Module[..., Tensor]):
-    def __init__(self, layers: int = 2, quant: str = "bf16") -> None:
+    def __init__(self, layers: int = 2, quant: str = "bf16", attn: str = "bf16") -> None:
         self.video_patch_proj = FP32Linear(PATCH_DIM, HIDDEN)
         self.condition_proj = Linear(TEXT_DIM, HIDDEN, bias=True)
-        self.token_refiner = TokenRefiner()
-        self.blocks = ModuleList([DiTBlock(quant) for _ in range(layers)])
+        self.token_refiner = TokenRefiner()  # 256 text tokens: BF16 attention
+        self.blocks = ModuleList([DiTBlock(quant, attn) for _ in range(layers)])
         self.final_layer = FinalLayer()
 
     def input_types(
