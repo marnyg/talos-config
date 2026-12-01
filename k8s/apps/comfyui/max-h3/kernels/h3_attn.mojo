@@ -366,7 +366,6 @@ def int8_attention_kernel[
     k8_layout: TensorLayout, ks_layout: TensorLayout,
     vt_layout: TensorLayout, vs_layout: TensorLayout,
     o_layout: TensorLayout,
-    MODE: Int,  # profiling: 0 full, 1 QK only, 2 QK + softmax, 3/4 P.V split
 ](
     Q8: TileTensor[DType.int8, q8_layout, MutAnyOrigin],
     QS: TileTensor[DType.float32, qs_layout, MutAnyOrigin],
@@ -507,10 +506,6 @@ def int8_attention_kernel[
                     s[nf * 4 + 1] = Float32(-1e30)
                     s[nf * 4 + 3] = Float32(-1e30)
 
-        comptime if MODE == 1:
-            comptime for i in range(32):
-                o[i] += s[i]
-            continue
         # Online softmax for rows g (values 0, 1) and g + 8 (values 2, 3).
         var t0 = Float32(-1e30)
         var t1 = Float32(-1e30)
@@ -562,21 +557,10 @@ def int8_attention_kernel[
         l0 = l0 * alpha0 + sum0.cast[DType.float32]() * ps0
         l1 = l1 * alpha1 + sum1.cast[DType.float32]() * ps1
 
-        comptime if MODE == 2:
-            comptime for i in range(8):
-                o[i] += pa[i].cast[DType.float32]() * ps0
-            continue
         # O = O * alpha + P.V (16 d-frags x 2 key chunks).
         comptime for df in range(16):
             var acc = SIMD[DType.int32, 4](0)
             var vrow = df * 8 + b_row
-            comptime if MODE == 4:  # profiling: O update without the MMAs
-                acc = SIMD[DType.int32, 4](Int32(pa[df % 8]))
-                o[df * 4 + 0] = o[df * 4 + 0] * alpha0 + i2f(acc[0]) * ps0
-                o[df * 4 + 1] = o[df * 4 + 1] * alpha0 + i2f(acc[1]) * ps0
-                o[df * 4 + 2] = o[df * 4 + 2] * alpha1 + i2f(acc[2]) * ps1
-                o[df * 4 + 3] = o[df * 4 + 3] * alpha1 + i2f(acc[3]) * ps1
-                continue
             var b = bitcast[DType.uint32, 4](
                 ld_matrix[simd_width=16](
                     sp.unsafe_offset(base + K_TILE + vrow * BN + ((lane >> 3) ^ ((vrow >> 1) & 3)) * 16)
@@ -620,7 +604,7 @@ struct H3Int8Attention:
     """h3_attn_prep's operands -> attention output [S, H * 128] BF16."""
 
     @staticmethod
-    def execute[target: StaticString, mode: Int](
+    def execute[target: StaticString](
         O: OutputTensor[dtype=DType.bfloat16, rank=2, ...],
         Q8: InputTensor[dtype=DType.int8, rank=3, ...],
         QS: InputTensor[dtype=DType.float32, rank=2, ...],
@@ -646,7 +630,6 @@ struct H3Int8Attention:
             type_of(k8_tt).LayoutType, type_of(ks_tt).LayoutType,
             type_of(vt_tt).LayoutType, type_of(vs_tt).LayoutType,
             type_of(o_tt).LayoutType,
-            mode,
         ]
         var c = ctx
         c.enqueue_function[kernel](

@@ -782,8 +782,6 @@
   32B text encoder needs `--lowvram --reserve-vram 4` and leaks VRAM across
   prompts (one prompt per process); the H3 VAE decode at 2048² asks for
   ~14 GB in-process, so decode through the server (`comfy_decode.py`).
-- 2026-12-01 — `k8s/apps/comfyui/__pycache__/*.pyc` are tracked and change
-  on every bench/fetch run: `git checkout` them before committing.
-- 2026-12-01 — `fetch_models.py` sat 5+ min on an idle HF connection (the
-  60 s socket timeout never fired); killing and rerunning resumes via the
-  `.part` file.
+- 2026-12-01 — `fetch_models.py` once sat 5+ min on an idle HF connection
+  (the 60 s socket timeout never fired); it now drops an attempt that moves
+  under 1 MiB in 2 minutes and resumes from the `.part` file.

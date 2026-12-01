@@ -5,7 +5,8 @@
              [--cases krea2_turbo,h3_image,h3_t2v,h3_i2v] [--warm 2] [--set k=v ...]
 
 Per case: one COLD run (models dropped with /free first, so it pays
-disk load + text encode + sampling + decode) and --warm runs with a
+disk load + text encode + sampling + decode; with --no-free nothing is
+dropped and that run is recorded as "first") and --warm runs with a
 new seed and prompt (weights resident; pays text encode + sampling +
 decode). Reported per run: wall time, per-node-class time, sampler
 s/it (first step excluded: it carries the model move to the GPU), peak
@@ -259,8 +260,8 @@ async def bench(a):
                 async with s.post(f"{a.url}/upload/image", data=form) as r:
                     p["image"] = (await r.json())["name"]
             for i in range(1 + a.warm):
-                kind = "cold" if i == 0 else "warm"
-                if i == 0:
+                kind = "warm" if i else ("first" if a.no_free else "cold")
+                if i == 0 and not a.no_free:
                     async with s.post(f"{a.url}/free", json={"unload_models": True, "free_memory": True}):
                         pass
                     await asyncio.sleep(3)
@@ -308,6 +309,9 @@ if __name__ == "__main__":
     ap.add_argument("--label")
     ap.add_argument("--cases", default="krea2_turbo,h3_image,h3_t2v")
     ap.add_argument("--warm", type=int, default=2)
+    ap.add_argument("--no-free", action="store_true",
+                    help="skip the /free before each case's first run, so models other cases share (the 15.7 GB "
+                         "H3 text encoder) stay loaded; that run is recorded as 'first', not 'cold'")
     ap.add_argument("--set", action="append")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds without any server event")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench-results"))

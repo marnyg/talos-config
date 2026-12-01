@@ -17,8 +17,9 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+import sys
+
 import numpy as np
-from max.driver import Buffer
 from max.dtype import DType
 from max.experimental import functional as F
 from max.experimental.nn import Linear, Module
@@ -29,6 +30,9 @@ from max.experimental.tensor import Tensor, TensorType
 from max.graph.weights import WeightData
 from max.nn.attention.mask_config import MHAMaskVariant
 from max.nn.kernels import flash_attention_gpu as _flash_attention_gpu
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "max-common"))
+import nvfp4  # noqa: E402  shared with max-krea2
 
 flash_attention_gpu = F.functional(_flash_attention_gpu)
 
@@ -208,62 +212,9 @@ class NVFP4Linear(Module[[Tensor], Tensor]):
 
 
 def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
-    """Comfy's packed NVFP4 weight/scales -> what NVFP4Linear binds.
-
-    Codes go from high-nibble-first to low-nibble-first (host side, as in
-    max-krea2). Block scales keep their bytes: Comfy stores the cuBLAS/TCGEN
-    tile order, which is exactly what MAX's block_scales_interleave produces
-    (checked byte for byte), so they only get the rank-5 shape.
-    """
-    if name.endswith(".weight") and value.dtype == DType.uint8:
-        packed = value.to_buffer().view(DType.uint8).to_numpy()
-        swapped = ((packed << np.uint8(4)) | (packed >> np.uint8(4))).astype(np.uint8)
-        return WeightData(np.ascontiguousarray(swapped), value.name, value.dtype, value.shape)
-    if not (name.endswith(".weight_scale") and value.dtype == DType.float8_e4m3fn):
-        return value
-    rows, cols = map(int, value.shape)
-    if rows % 128 or cols % 4:
-        raise ValueError(f"NVFP4 scale shape is not 128x4 aligned: {name}: {value.shape}")
-    shape = (rows // 128, cols // 4, 32, 4, 4)
-    buf = value.to_buffer().view(DType.uint8).to_numpy().reshape(shape)
-    return WeightData(Buffer.from_numpy(np.ascontiguousarray(buf)).view(value.dtype, shape),
-                      value.name, value.dtype, shape)
-
-
-def qk_norm_rope(qkv: Tensor, q_weight: Tensor, k_weight: Tensor, cos: Tensor, sin: Tensor) -> tuple[Tensor, Tensor]:
-    """q_norm/k_norm + apply_rope for both, straight from the fused qkv
-    [S, 3 * INNER] output, in one kernel (kernels/h3_attn.mojo)."""
-    seq = int(qkv.shape[0])
-    t = TensorType(BF16, [1, seq, HEADS, HEAD_DIM], qkv.device)
-    q, k = F.custom("h3_qk_norm_rope", device=qkv.device,
-                    values=[qkv, q_weight, k_weight, cos, sin], out_types=[t, t])
-    return q, k
-
-
-def int8_attention(q: Tensor, k: Tensor, v: Tensor, mode: int = 0) -> Tensor:
-    """INT8 attention (kernels/h3_attn.mojo) on [1, S, H, 128] BF16 q/k/v,
-    softmax scale 1/sqrt(128), no mask -> [S, H * 128] BF16."""
-    seq, heads = int(q.shape[1]), int(q.shape[2])
-    padded = (seq + 63) // 64 * 64
-    dev = q.device
-    q8, qs, k8, ks, vt, vs, _, _ = F.custom(
-        "h3_attn_prep", device=dev, values=[q, k, v],
-        out_types=[
-            TensorType(DType.int8, [heads, seq, HEAD_DIM], dev),
-            TensorType(FP32, [heads, seq], dev),
-            TensorType(DType.int8, [heads, padded, HEAD_DIM], dev),
-            TensorType(FP32, [heads, padded], dev),
-            TensorType(DType.int8, [heads, HEAD_DIM, padded], dev),
-            TensorType(FP32, [heads, HEAD_DIM], dev),
-            TensorType(FP32, [heads, HEAD_DIM], dev),  # scratch: K mean
-            TensorType(FP32, [heads, (seq + 127) // 128, 2, HEAD_DIM], dev),  # scratch
-        ],
-    )
-    return F.custom(
-        "h3_int8_attention", device=dev, values=[q8, qs, k8, ks, vt, vs],
-        out_types=[TensorType(BF16, [seq, heads * HEAD_DIM], dev)],
-        parameters={"mode": mode},  # 1, 2: profiling ablations (wrong output)
-    )[0]
+    """Comfy's packed NVFP4 weight/scales -> what NVFP4Linear binds: low
+    nibble first, block scales as the rank-5 tensor (../max-common/nvfp4.py)."""
+    return nvfp4.prepare(name, value, scales="rank5")
 
 
 def make_linear(in_dim: int, out_dim: int, quant: str) -> Module:

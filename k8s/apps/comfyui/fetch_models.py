@@ -45,6 +45,7 @@ models = sys.argv[2] if len(sys.argv) > 2 and not serving else os.environ.get(
     "MODELS", os.path.expanduser("~/disks/1TB-2024/ai/models"))
 mirror = os.environ.get("MODEL_MIRROR", "").rstrip("/")
 locks, locks_guard = {}, threading.Lock()
+STALL_S, STALL_BYTES = 120, 1 << 20  # under 1 MiB in 2 minutes: drop and resume
 
 
 def log(msg):
@@ -113,7 +114,20 @@ def pull(url, part, size):
             have = 0
         total = have + int(r.headers["Content-Length"]) if r.headers.get("Content-Length") else size
         with open(part, "ab" if have else "wb") as f:
-            shutil.copyfileobj(r, f, 4 << 20)
+            # Watchdog: a hub connection once sat open for 5+ minutes moving
+            # (almost) nothing while the 60 s socket timeout never fired.
+            # read1 returns after one socket read, so a trickle cannot hold
+            # us either; under STALL_BYTES in STALL_S is a failed attempt,
+            # and the caller's retry resumes from the .part file.
+            window_t, window_bytes = time.monotonic(), 0
+            while chunk := r.read1(1 << 20):
+                f.write(chunk)
+                window_bytes += len(chunk)
+                now = time.monotonic()
+                if window_bytes >= STALL_BYTES:
+                    window_t, window_bytes = now, 0
+                elif now - window_t > STALL_S:
+                    raise TimeoutError(f"stalled: {window_bytes} bytes in {now - window_t:.0f} s")
     got = os.path.getsize(part)
     if total and got != total:
         raise OSError(f"short read {got}/{total}")

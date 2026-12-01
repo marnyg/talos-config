@@ -1,0 +1,2 @@
+# bench.py / fetch_models.py byte-compile here when imported (tests, tooling)
+__pycache__/

@@ -463,6 +463,8 @@ accumulation, ~89 TFLOPS here (the card's rate for that): 5.8 ms a block at
   `h3_qk_norm_rope` feeds it: q/k RMSNorm + split-half RoPE straight from
   the fused qkv output, 0.39 ms against 0.75 for the graph ops (84%
   bit-identical, the rest one BF16 ulp; ~6 ms a forward end to end).
+  Where the time went, before tuning (temporary ablations, since removed):
+  Q.K^T 1.15 ms, softmax 0.41, P.V 1.52 of the main kernel's 3.1.
   Tuning that mattered: ldmatrix.x4 and masking only the last tile
   (3.67 -> 3.41 ms), 64- not 128-query blocks. Did not matter: ex2.approx
   (already emitted), the magic-number int->float, register arrays as SIMD,

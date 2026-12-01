@@ -25,7 +25,6 @@ ap.add_argument("--heads", type=int, default=56)
 ap.add_argument("--runs", type=int, default=20)
 ap.add_argument("--check-rows", type=int, default=256, help="rows checked against FP32 NumPy")
 ap.add_argument("--load", help="real q/k/v .npz from comfy_dump_qkv.py instead of synthetic data")
-ap.add_argument("--mode", type=int, default=0, help="kernel ablation: 1 QK only, 2 QK + softmax")
 ap.add_argument("--save", help="write q, k, v, rows and the FP32 reference to this .npz (for comfy_attn.py)")
 a = ap.parse_args()
 S, H, D = a.seq, a.heads, 128
@@ -58,7 +57,7 @@ SP = (S + 63) // 64 * 64
 
 class Int8Attn(Module[..., Tensor]):
     def forward(self, q, k, v):
-        return h3.int8_attention(q, k, v, mode=a.mode)
+        return h3.int8_attention(q, k, v)
 
 
 class Prep(Module[..., Tensor]):

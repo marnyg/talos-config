@@ -15,10 +15,10 @@ from __future__ import annotations
 import functools
 import math
 import operator
+import sys
 from pathlib import Path
 
 import numpy as np
-from max.driver import Buffer
 from max.dtype import DType
 from max.experimental import functional as F
 from max.experimental.nn import Linear, Module
@@ -52,6 +52,9 @@ _WEIGHT_SCALE_SPEC = WeightScaleSpec(
     granularity=ScaleGranularity.ROWWISE,
     dtype=DType.float32,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "max-common"))
+import nvfp4  # noqa: E402  shared with max-h3
 
 BF16 = DType.bfloat16
 KERNELS = Path(__file__).parent / "kernels"
@@ -702,27 +705,10 @@ def lora_weight_key(key: str, layout: dict) -> str:
 # ---- host side ---------------------------------------------------------
 
 def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
-    """Convert Comfy's packed NVFP4 weight or scales to MAX's conventions.
-
-    Weights change from high-nibble-first to low-nibble-first. Block scales
-    change from flattened cuBLAS/TCGEN [M/128, K/64, 32, 4, 4] order to true
-    row-major [N, K/16]. No values are dequantized or widened.
-    """
-    if name.endswith(".weight") and value.dtype == DType.uint8:
-        packed = value.to_buffer().view(DType.uint8).to_numpy()
-        swapped = ((packed << np.uint8(4)) | (packed >> np.uint8(4))).astype(np.uint8)
-        return WeightData(np.ascontiguousarray(swapped), value.name, value.dtype, value.shape)
-    if not (name.endswith(".weight_scale") and value.dtype == DType.float8_e4m3fn):
-        return value
-
-    rows, cols = map(int, value.shape)
-    if rows % 128 or cols % 4:
-        raise ValueError(f"NVFP4 scale shape is not 128x4 aligned: {name}: {value.shape}")
-    buf = value.to_buffer()
-    scales = buf.view(DType.uint8).to_numpy().reshape(rows // 128, cols // 4, 32, 4, 4)
-    plain = np.ascontiguousarray(scales.transpose(0, 3, 2, 1, 4).reshape(rows, cols))
-    plain_buf = Buffer.from_numpy(plain).view(value.dtype, buf.shape)
-    return WeightData(plain_buf, value.name, value.dtype, value.shape)
+    """Comfy's packed NVFP4 weight/scales -> low nibble first, row-major
+    [N, K/16] block scales (the dequant kernels index them by row and
+    column; NativeNVFP4Linear re-interleaves). ../max-common/nvfp4.py."""
+    return nvfp4.prepare(name, value, scales="row-major")
 
 
 def timestep_embedding(t: np.ndarray, dim: int = 256, max_period: float = 10000.0,
