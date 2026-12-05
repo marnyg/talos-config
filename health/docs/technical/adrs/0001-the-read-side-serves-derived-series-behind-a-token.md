@@ -1,8 +1,6 @@
 # ADR-0001: The read side serves derived series, behind a token, to Grafana first
 
-- Status: Proposed (built and live 2026-12-05; the owner chose "Grafana
-  first, own pages in the end" and accepted the exposure below in
-  session — flip to Accepted on review)
+- Status: Accepted 2026-12-05 (owner). Built and live the same day.
 - Date: 2026-12-05
 - Beads: task `talos-config-psv6`; follow-up `talos-config-mt8y` (own
   pages); spike `talos-config-ujfj`
