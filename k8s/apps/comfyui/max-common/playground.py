@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""The MAX playground: Krea 2, Qwen-Image 2.1 and MiniMax H3 Image behind
+one local page, one generation queue and one gallery.
+
+    ./run.sh playground.py        # http://127.0.0.1:8190 (PORT=... to change)
+
+The server itself never touches the GPU. MAX takes the whole card, so one
+model is on it at a time: a job runs in that model's GPU process
+(../max-*/*_worker.py, models.py says which and with what spec; worker.py
+is the protocol), which stays resident so that the next job costs its
+sampling and decode, not a load. The process is replaced when a job needs
+another one (another model, or what models.py lists per model) and stopped
+after PLAYGROUND_IDLE seconds without work (default 300), which gives the
+card back to other GPU users. Since a replacement is a model load (tens of
+seconds), queued jobs the resident process can run go first, then the
+oldest. A process that fails takes its job with it and the next job starts
+a fresh one.
+
+One thread drains the queue; the page polls /queue. Images and their JSON
+go to each model's own folder (models.py). Local and unauthenticated: binds
+127.0.0.1 only.
+"""
+import itertools
+import json
+import os
+import random
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import models
+
+PORT = int(os.environ.get("PORT", 8190))
+HERE = Path(__file__).resolve().parent
+HISTORY = 50  # finished jobs kept in /queue
+IDLE = float(os.environ.get("PLAYGROUND_IDLE", 300))  # seconds a model stays on the card after the last job
+MODELS = models.all_models()
+FINISHED = ("done", "error", "cancelled")
+
+
+class Cancelled(Exception):
+    pass
+
+
+class JobFailed(Exception):
+    """The worker turned the job down and is still there."""
+
+
+class Process:
+    """A model's GPU process, resident with one spec."""
+
+    def __init__(self, model: models.Model, spec: dict) -> None:
+        self.model, self.spec, self.ready = model, spec, False
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(spec, f)
+            self.spec_file = f.name
+        self.errors = tempfile.NamedTemporaryFile("w+", suffix=".log", delete=False)
+        self.lock = threading.Lock()  # stdin: the queue thread sends jobs, an HTTP thread cancels
+        self.proc = subprocess.Popen([sys.executable, str(model.worker), self.spec_file], cwd=model.worker.parent,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True,
+                                     bufsize=1)
+        print(f"  GPU process {self.proc.pid}: {model.worker.name}", flush=True)
+
+    def send(self, msg: dict) -> None:
+        with self.lock:
+            try:
+                self.proc.stdin.write(json.dumps(msg) + "\n")
+                self.proc.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass  # it died or was stopped; run() reports that
+
+    def cancel(self, jid: int) -> None:
+        """At the job's next progress report once the models are loaded; a
+        load or compile is not interruptible, so then the process goes."""
+        if self.ready:
+            self.send({"cancel": jid})
+        else:
+            self.proc.kill()
+
+    def run(self, job: dict, png: Path) -> dict:
+        """One job; returns what the worker reports for the image's JSON.
+        Raises RuntimeError when the process is gone."""
+        if not self.ready:
+            job["phase"] = "loading the model"
+        self.send(dict(job["params"], id=job["id"], png=str(png)))
+        for line in self.proc.stdout:
+            word, _, rest = line.rstrip("\n").partition(" ")
+            if word in ("PROGRESS", "DONE", "CANCELLED", "FAILED"):
+                jid, _, rest = rest.partition(" ")
+                if jid != str(job["id"]):
+                    continue  # an earlier job's
+            if word == "READY":
+                self.ready = True
+            elif word == "LOADING" and not self.ready:
+                job["phase"] = rest
+            elif word == "PROGRESS":
+                stage, _, step = rest.partition("|")
+                job["phase"], job["step"] = stage, int(step) if step else None
+            elif word == "DONE":
+                return json.loads(rest)
+            elif word == "CANCELLED":
+                raise Cancelled()
+            elif word == "FAILED":
+                raise JobFailed(json.loads(rest))
+            else:
+                print("  " + line.rstrip("\n"), flush=True)
+        self.proc.wait()
+        if job.get("cancel"):
+            raise Cancelled()
+        self.errors.seek(0)
+        text = self.errors.read()
+        sys.stderr.write(text[-4000:])
+        cut = text.rfind("Error")
+        oom = "out of GPU memory: " if "cannot satisfy allocation" in text or "OUT_OF_MEMORY" in text else ""
+        raise RuntimeError(oom + (text[cut:] if cut >= 0 else text[-300:]).strip()[:300] or f"exit {self.proc.returncode}")
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def stop(self) -> None:
+        """Closing stdin ends it; the card is free when this returns."""
+        with self.lock:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+        try:
+            self.proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.errors.close()
+        for path in (self.spec_file, self.errors.name):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+resident: Process | None = None
+
+
+def release() -> None:
+    global resident
+    with cv:
+        gone, resident = resident, None
+    if gone is not None:
+        gone.stop()
+
+
+def serves(process: Process | None, params: dict) -> bool:
+    model = MODELS[params["model"]]
+    return process is not None and process.model is model and process.alive() and model.serves(process.spec, params)
+
+
+def generate(job: dict) -> dict:
+    """Runs on the queue thread: the job goes to the resident GPU process,
+    which is started, or replaced, when it is not one that runs this job."""
+    global resident
+    p = job["params"]
+    model = MODELS[p["model"]]
+    name = f"{int(time.time() * 1000)}_{p['seed']}.png"
+    if resident is not None and not serves(resident, p):
+        job["phase"] = "freeing the GPU"
+        release()
+    with cv:
+        if job.get("cancel"):
+            raise Cancelled()
+        if resident is None:
+            resident = Process(model, model.spec(p))
+        gpu = resident
+    try:
+        result = gpu.run(job, model.out / name)
+    except (Cancelled, JobFailed):
+        if not gpu.alive():
+            release()
+        raise
+    except Exception:
+        release()
+        raise
+    meta = dict(file=name, model=model.id, checkpoint=model.checkpoint(gpu.spec),
+                **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height", "loras", "tags")},
+                lora_notes=[]) | result
+    (model.out / (name + ".json")).write_text(json.dumps(meta))
+    return listed(model, meta)
+
+
+def listed(model: models.Model, meta: dict) -> dict:
+    """An image as the page gets it: its file token names the model's folder too."""
+    return dict(meta, model=model.id, file=f"{model.id}/{meta['file']}")
+
+
+def image(token: str) -> tuple[models.Model, str]:
+    """A page's file token -> the model and its gallery's token."""
+    mid, _, rest = token.partition("/")
+    if mid not in MODELS or not rest:
+        raise ValueError(f"no such image: {token!r}")
+    return MODELS[mid], rest
+
+
+# ---- queue -------------------------------------------------------------------
+
+jobs: dict[int, dict] = {}  # insertion-ordered
+ids = itertools.count(1)
+cv = threading.Condition()
+idle_since = time.monotonic()
+release_asked = False
+
+
+def next_job() -> dict | None:
+    """Called with cv held. A job the resident process runs as it is, before
+    one that costs a model load; the oldest of either."""
+    queued = [j for j in jobs.values() if j["status"] == "queued"]
+    return next((j for j in queued if serves(resident, j["params"])), queued[0] if queued else None)
+
+
+def worker():
+    global idle_since, release_asked
+    while True:
+        with cv:
+            while not (job := next_job()):
+                left = None if resident is None else IDLE - (time.monotonic() - idle_since)
+                if left is not None and (left <= 0 or release_asked):
+                    break
+                cv.wait(left)
+            release_asked = False
+            if job is not None:
+                job["status"], job["started"] = "running", time.time()
+        if job is None:
+            release()
+            print("  GPU released", flush=True)
+            continue
+        try:
+            meta = generate(job)
+            status, extra = "done", {"meta": meta}
+            print(f"[{meta['times']}] #{job['id']} {meta['model']} seed {meta['seed']} "
+                  f"{meta['width']}x{meta['height']} {meta['prompt'][:60]!r}", flush=True)
+        except Cancelled:
+            status, extra = "cancelled", {}
+        except JobFailed as e:
+            status, extra = "error", {"error": str(e)[:300]}
+        except Exception as e:
+            traceback.print_exc()
+            status, extra = "error", {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+        with cv:
+            job.update(status=status, finished=time.time(), phase=None, step=None, **extra)
+            finished = [i for i, j in jobs.items() if j["status"] in FINISHED]
+            for i in finished[:-HISTORY]:
+                del jobs[i]
+            idle_since = time.monotonic()
+
+
+def public(job: dict) -> dict:
+    return {k: v for k, v in job.items() if k != "cancel"}
+
+
+def gpu_status() -> dict | None:
+    """Called with cv held: which model holds the card, and for how long
+    still when no job is running."""
+    if resident is None:
+        return None
+    busy = any(j["status"] == "running" for j in jobs.values())
+    return dict(model=resident.model.id, release=None if busy else max(0, round(IDLE - (time.monotonic() - idle_since))))
+
+
+def enqueue(params: dict, count: int) -> list[int]:
+    new = []
+    with cv:
+        for i in range(count):
+            seed = random.randrange(2**31) if params["seed"] < 0 else params["seed"] + i
+            jid = next(ids)
+            jobs[jid] = dict(id=jid, status="queued", created=time.time(), params={**params, "seed": seed})
+            new.append(jid)
+        cv.notify()
+    return new
+
+
+def cancel(jid: int | None) -> int:
+    """One job, or every queued and running one (jid None)."""
+    n = 0
+    with cv:
+        for j in jobs.values():
+            if (jid is None or j["id"] == jid) and j["status"] in ("queued", "running"):
+                if j["status"] == "queued":
+                    j.update(status="cancelled", finished=time.time())
+                else:
+                    j["cancel"] = True
+                    if resident is not None:
+                        resident.cancel(j["id"])
+                n += 1
+    return n
+
+
+# ---- HTTP --------------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code, body, ctype="application/json"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body)
+        if isinstance(body, str):
+            body = body.encode()
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the browser gave up on it (page reload, image scrolled away)
+
+    def _json(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n)) if n else {}
+
+    def _model(self, mid) -> models.Model:
+        if mid not in MODELS:
+            raise ValueError(f"no such model: {mid!r}")
+        return MODELS[mid]
+
+    def do_GET(self):
+        try:
+            path, _, query = self.path.partition("?")
+            query = dict(urllib.parse.parse_qsl(query))
+            if path == "/":
+                return self._send(200, (HERE / "playground.html").read_text(), "text/html; charset=utf-8")
+            if path == "/models":
+                return self._send(200, [m.describe() for m in MODELS.values()])
+            if path == "/list":
+                found = [listed(m, meta) for m in MODELS.values() for meta in m.gallery.list()]
+                return self._send(200, sorted(found, key=lambda m: m["created"], reverse=True))
+            if path == "/loras":
+                return self._send(200, self._model(query.get("model")).loras())
+            if path == "/queue":
+                with cv:
+                    return self._send(200, dict(jobs=[public(j) for j in jobs.values()], gpu=gpu_status()))
+            if path.startswith("/out/"):
+                try:
+                    model, token = image(urllib.parse.unquote(path[5:]))
+                    f = model.gallery.path(token)
+                    if f is not None:
+                        return self._send(200, f.read_bytes(), "image/png")
+                except OSError:  # sealed meanwhile
+                    pass
+            self._send(404, {"error": "not found"})
+        except ValueError as e:
+            self._send(400, {"error": str(e)})
+
+    def do_POST(self):
+        global release_asked
+        try:
+            req = self._json()
+            if self.path == "/generate":
+                params = self._model(req.get("model")).parse(req)
+                return self._send(200, {"jobs": enqueue(params, max(1, min(64, int(req.get("count", 1)))))})
+            if self.path == "/cancel":
+                return self._send(200, {"cancelled": cancel(req.get("id"))})
+            if self.path == "/delete":
+                model, token = image(str(req.get("file", "")))
+                return self._send(200, {"deleted": f"{model.id}/{model.gallery.delete(token)}"})
+            if self.path == "/tags":
+                model, token = image(str(req.get("file", "")))
+                return self._send(200, {"tags": model.gallery.set_tags(token, req.get("tags", []))})
+            if self.path == "/clear":  # drop finished jobs from the list
+                with cv:
+                    for i in [i for i, j in jobs.items() if j["status"] in FINISHED]:
+                        del jobs[i]
+                return self._send(200, {})
+            if self.path == "/release":  # give the card back now rather than after IDLE; waits for a running job
+                with cv:
+                    release_asked = resident is not None
+                    cv.notify()
+                return self._send(200, {})
+            self._send(404, {"error": "not found"})
+        except ValueError as e:
+            self._send(400, {"error": str(e)})
+        except Exception as e:
+            traceback.print_exc()
+            self._send(500, {"error": f"{type(e).__name__}: {str(e)[:300]}"})
+
+    def log_message(self, *a):
+        pass
+
+
+# The queue owns the main thread; HTTP is served from a background thread.
+def interrupt(*_):
+    raise KeyboardInterrupt
+
+
+# A plain `kill` ends it as Ctrl+C does: the GPU process stopped, its files removed.
+signal.signal(signal.SIGTERM, interrupt)
+server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(f"ready on http://127.0.0.1:{PORT}, images in " + ", ".join(str(m.out) for m in MODELS.values()), flush=True)
+try:
+    worker()
+except KeyboardInterrupt:
+    pass
+finally:
+    release()

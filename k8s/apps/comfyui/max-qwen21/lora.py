@@ -17,12 +17,12 @@ from pathlib import Path
 import numpy as np
 from max.graph.weights import load_weights
 
-import qwen21
+import qwen21  # also puts ../max-common on sys.path
+from adapters import adapter_kind, rank  # noqa: E402,F401  the header-only half
 
 _spec = importlib.util.spec_from_file_location("krea2_lora", Path(qwen21.krea2.__file__).with_name("lora.py"))
 krea2_lora = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(krea2_lora)
-adapter_kind = krea2_lora.adapter_kind
 
 
 def module_path(name: str) -> str:
@@ -53,24 +53,6 @@ def read(path: Path) -> tuple[dict[str, dict[str, np.ndarray]], list[str]]:
 class Packer(krea2_lora.Packer):
     def load(self, path: Path):
         return self._cached(path, read)
-
-
-def header(path: Path) -> dict:
-    return krea2_lora._header(Path(path))
-
-
-def fits(path: Path) -> bool:
-    """Whether a file names Qwen-Image 2.1 block projections (from the header)."""
-    try:
-        return any(".img_mlp.gate_layer." in k or ".img_mlp.gate_up." in k for k in header(path))
-    except Exception:
-        return False
-
-
-def rank(path: Path) -> int:
-    """The largest LoRA rank in a file (from the header)."""
-    return max((v["shape"][0] for k, v in header(path).items()
-                if k.endswith(("lora_A.weight", "lora_down.weight"))), default=0)
 
 
 def budget(paths: list[Path], step: int = 64) -> int:

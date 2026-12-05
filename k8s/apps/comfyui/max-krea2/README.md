@@ -23,29 +23,13 @@ ComfyUI's own DiT forward for the NVFP4 checkpoint at that shape takes
 
 ### Playground
 
-```sh
-./run.sh webapp.py    # http://127.0.0.1:8190, local only
-```
-
-A small web UI over the same pipeline: prompt, size presets up to 1536²
-(or custom), steps, seed, count, any number of LoRAs (↻ re-reads the
-folder), a server-side queue with per-step progress and cancel, and a
-gallery. DiT + VAE stay resident; the encoder is loaded per new prompt
-(~6 s) and encodings are cached, so re-rolls take ~7 s at 1024². Images
-and their settings go to `~/disks/1TB-2024/ai/output/krea2-max`
-(`KREA2_WEB_OUT`). The gallery also shows, read only and recursively, the
-images in `vault/mnt` there (`KREA2_WEB_READ`, `:`-separated): the tomb
-while it is unsealed, nothing while it is sealed; reload the page after
-unsealing. Click an image to step through the gallery (wheel, arrow keys,
-filmstrip; new images join it as they finish). "delete" (or the Delete key
-in the zoomed view) moves an image and its JSON to `trash/` in the output
-folder; vault images cannot be deleted from the page. Tags: the form's
-tags field goes onto new images, every image (and the zoomed view, `t`)
-has a tag row, and the bar above the gallery lists every tag with its count
-and filters by them (all selected must match; "untagged" too). Tags live in
-each image's JSON, so a vault image's tags stay in the tomb (an image
-without JSON gets one holding only its tags). Server side:
-`../max-common/gallery.py`, shared with max-qwen21. Startup ~30 s once MAX's compile cache is warm.
+`../max-common/playground.py` ([README](../max-common/README.md)): one
+page for this model, Qwen-Image 2.1 and H3 Image, with a queue and a
+gallery. Krea 2 runs there in `krea2_worker.py`, a GPU process that keeps
+the DiT (with the LoRA side path) and the VAE resident; the text encoder is
+loaded per new prompt (~6 s) and encodings are cached, so re-rolls take
+~7 s at 1024². Sizes up to 1536², any number of LoRAs, one LoKr (below).
+Images and their settings go to `~/disks/1TB-2024/ai/output/krea2-max`.
 
 ```sh
 ./run.sh generate.py --prompt "a red fox in fresh snow at dawn" --seed 1 --out /tmp/fox.png
@@ -178,10 +162,15 @@ only for decomposed factors, else 1.
   for 8 steps at 1024² against ~7 s (+45%). First compile of the
   28-block LoKr graph ~25 min (mostly one core, ~42 GB RAM), then ~20 s.
 - Memory: LoKr DiT 7.6 GB + inputs 1.9 GB leave no room for the text
-  encoder (3.5 GB), so the playground encodes a new prompt before switching
-  models, with the adapter inputs released from the GPU meanwhile (their
-  packed host copy is re-uploaded), and never keeps the encoder beside the
-  LoKr variant. The variant then stays and serves plain jobs too.
+  encoder (3.5 GB), so the playground encodes a new prompt with the
+  adapter inputs released from the GPU meanwhile (their packed host copy is
+  re-uploaded), and never keeps the encoder beside the LoKr model. Nor do
+  they leave room for the VAE's 1.2 GB arena at 1024²: the inputs leave the
+  card for the decode too (2026-12-05; until then such a job ran out of
+  memory there). In the playground the LoKr model is its own GPU process,
+  which also runs the jobs without a LoKr until the GPU is released
+  (10.5 s against 6.6 s for 8 steps at 1024², with the plain model on INT8
+  attention).
 
 The MAX venv needs cuDNN for the VAE's convolutions (`nvidia-cudnn-cu13`,
 pinned; `run.sh` puts it on the library path). Seeds use NumPy's RNG, so a

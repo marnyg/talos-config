@@ -15,7 +15,7 @@ entirely on MAX: text encoder, DiT, sampler, VAE, and a playground.
 | Qwen-Image 2.1 VAE decoder (64 ch, 16x, RGBA) | `pipeline.py` | PSNR 63 dB on ComfyUI's latent |
 | sampler: flux shift by size, `simple`, Euler | `pipeline.py` | sigmas identical |
 | prompt to PNG | `generate.py` | final latent cosine 0.991, same picture |
-| playground with a queue | `webapp.py`, `webapp.html` | |
+| playground with a queue | `qwen21_worker.py` under `../max-common/playground.py` | |
 
 Models (tier 2 in `../models.txt`, `fetch_models.py 2`): the Omni
 `NVFP4-comfy` (4.2 GB) and `FP8-comfy` (7.1 GB) DiTs, the Turbo LoRA
@@ -27,7 +27,7 @@ max-h3's, loaded from there (`qwen21.KERNELS`).
 ## Use
 
 ```sh
-./run.sh webapp.py    # http://127.0.0.1:8191, local only; QWEN21_DIT=fp8 for the FP8 DiT
+(cd ../max-common && ./run.sh playground.py)    # http://127.0.0.1:8190, local only; QWEN21_DIT=fp8 for the FP8 DiT
 ./run.sh generate.py --prompt "a red fox in fresh snow at dawn" --seed 1 --out /tmp/fox.png
 ```
 
@@ -37,28 +37,25 @@ LoRA at 1, 4 steps, 1024²); `--quant fp8`, `--lora NAME[:S]` (repeatable,
 use NumPy's RNG, so a seed does not reproduce ComfyUI's image; `--ref`
 reuses a ComfyUI dump's noise and prompt.
 
-The playground keeps a DiT, VAE and, up to 1024², the text encoder
-resident; encodings are cached. The DiT is the Turbo-merged checkpoint
-without a LoRA side path while jobs select the Turbo LoRA alone at
-strength 1, else the plain one with a rank-128 LoRA budget (the Turbo LoRA
-and as much again, exact); see "Turbo LoRA merged" below. Images and settings go to
-`~/disks/1TB-2024/ai/output/qwen21-max` (`QWEN21_WEB_OUT`). Click an image
-to step through the gallery (wheel, arrow keys, filmstrip; new images join
-it as they finish); "delete" or the Delete key moves an image and its JSON
-to `trash/` there. Tags as in max-krea2 (form field, a tag row per image,
-the tag bar lists and filters); `QWEN21_WEB_READ` adds read-only folders
-(`:`-separated) to the gallery. Gallery code: `../max-common/gallery.py`. Measured on
-the RTX 5070 Ti beside the desktop, NVFP4, 4 steps:
+The playground is `../max-common/playground.py`
+([README](../max-common/README.md)): one page for this model, Krea 2 and
+H3 Image. This model runs there in `qwen21_worker.py`, a GPU process that
+keeps a DiT, the VAE and, up to 1024², the text encoder resident;
+encodings are cached. The DiT is the Turbo-merged checkpoint without a
+LoRA side path for jobs that select the Turbo LoRA alone at strength 1,
+else the plain one with a rank-128 LoRA budget (the Turbo LoRA and as much
+again, exact); see "Turbo LoRA merged" below. Each is its own process.
+Images and settings go to `~/disks/1TB-2024/ai/output/qwen21-max`.
+Measured on the RTX 5070 Ti beside the desktop, NVFP4, 4 steps:
 
 | | sampling | VAE | new prompt |
 |---|---:|---:|---:|
 | 1024² | 1.55 s (1.28 s on the merged checkpoint, below) | 0.96 s (tiled, so the encoder stays) | 0.02 s |
 | 1536² | 4.6 s | 2.2 s | +8 s (encoder evicted, reloaded for the next one) |
 
-Startup loads the text encoder and packs the Turbo LoRA too, so the first
-job is as fast as the rest (it used to wait 12-32 s for the encoder and
-4-14 s for the pack; `talos-config-wt50`). Before that, startup was ~20 s
-with MAX's compile cache warm; the first-ever compile of the rank-128 DiT
+A process starts in ~20 s with MAX's compile cache and the page cache
+warm, and its first job loads the text encoder (8 s) and, on the side
+path, packs the LoRAs (4-14 s); the first-ever compile of the rank-128 DiT
 graph takes ~4.5 min, the encoder and VAE ~1 min each.
 
 ## The DiT (`qwen21.py`)
@@ -133,9 +130,10 @@ moved to its neighbour with probability delta/step), which reads this
 LoRA's names and writes `gate_layer` and `proj` into the two row halves of
 `gate_up`. The playground runs a job on the merged checkpoint, without the
 side path, when its selection is exactly the Turbo LoRA at strength 1 (the
-page's default), and loads the plain checkpoint with the side path for
-anything else (a switch is a DiT load, 8-45 s; it switches back once no
-queued job needs the side path). `QWEN21_WEB_MERGED=0` turns that off.
+page's default), and on the plain checkpoint with the side path for
+anything else. Each is its own GPU process (a switch is ~30 s with the
+page cache warm), and the queue runs the jobs the resident one can take
+first. `QWEN21_WEB_MERGED=0` turns the merged one off.
 
 | 1024², 4 steps | side path | merged |
 |---|---:|---:|

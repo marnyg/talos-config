@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><title>Qwen-Image 2.1 on MAX</title>
+<!doctype html><html><head><meta charset="utf-8"><title>MAX playground</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#111;color:#ddd;margin:0;padding:16px}
 #top{display:flex;gap:16px;align-items:flex-start;position:sticky;top:0;background:#111;padding-bottom:12px;z-index:1}
@@ -8,7 +8,9 @@ label{font-size:12px;color:#999;display:flex;flex-direction:column;gap:2px}
 input,select{background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:5px;width:90px}
 button{background:#2b6;color:#000;border:0;border-radius:6px;padding:9px 18px;font-weight:600;cursor:pointer}
 button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
+#lorabox{display:contents}
 #loras{display:flex;gap:8px;flex-wrap:wrap}
+#hint{font-size:12px;color:#888;width:100%}
 .lrow{display:flex;gap:4px;align-items:flex-end;background:#1b1b1b;border-radius:6px;padding:4px 6px}
 .lrow select{width:150px}
 .lrow input[type=range]{width:140px;padding:0;accent-color:#2b6}
@@ -17,7 +19,8 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #status{font-size:13px;color:#8c8;min-height:18px;width:100%}
 #queue{width:340px;max-height:260px;overflow:auto;background:#181818;border-radius:8px;padding:6px 8px;font-size:12px}
 #queue h4{margin:2px 0 6px;font-size:12px;color:#999;font-weight:500;display:flex;justify-content:space-between;align-items:center}
-#queue h4 a{color:#6af;cursor:pointer;margin-left:8px;font-weight:400}
+#queue h4 a,#gpu a{color:#6af;cursor:pointer;margin-left:8px;font-weight:400}
+#gpu{color:#888;margin-bottom:4px}
 .job{display:flex;gap:6px;align-items:center;padding:4px 0;border-top:1px solid #222}
 .job .txt{flex:1;min-width:0}
 .job .p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ccc}
@@ -29,7 +32,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #tagbar a{color:#6af;cursor:pointer}
 .tag{display:inline-flex;align-items:center;gap:4px;background:#253228;color:#bdb;border-radius:10px;padding:2px 8px;font-size:12px;cursor:pointer;white-space:nowrap}
 .tag:hover{background:#34483a}.tag.on{background:#2b6;color:#000}.tag.none{font-style:italic}
-.tag .n{color:#8a8}.tag.on .n{color:#030}.tag .x{color:#9a9}.tag .x:hover{color:#e77}
+.tag .n{color:#8a8}.tag.on .n{color:#030}.tag.model{background:#252c3a;color:#bcd}.tag.model.on{background:#6af;color:#000}.tag .x{color:#9a9}.tag .x:hover{color:#e77}
 .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;align-items:center}
 .tags input{width:120px;padding:2px 6px;font-size:12px}
 .card.hidden{display:none}
@@ -38,7 +41,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 .card{background:#1a1a1a;border-radius:8px;overflow:hidden}
 .card img{width:100%;display:block;cursor:zoom-in}
 .meta{font-size:12px;padding:6px 8px;color:#aaa}
-.meta b{color:#ddd;font-weight:500}
+.meta b{color:#ddd;font-weight:500}.mdl{color:#9bd}
 .meta a{color:#6af;cursor:pointer;margin-left:6px}
 #big{position:fixed;inset:0;background:#0a0a0af7;display:none;flex-direction:column;z-index:2;user-select:none}
 #big .main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;position:relative;cursor:zoom-out}
@@ -57,32 +60,22 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <div id="top">
 <div id="form">
 <textarea id="prompt" placeholder="prompt (Ctrl+Enter to queue)">a red fox sitting in fresh snow at dawn, soft golden light</textarea>
-<label>size<select id="size">
-<optgroup label="~1 MP (native)">
-<option value="1024x1024">1024×1024 (1:1)</option><option value="1152x896">1152×896 (9:7)</option><option value="896x1152">896×1152 (7:9)</option>
-<option value="1216x832">1216×832 (~3:2)</option><option value="832x1216">832×1216 (~2:3)</option><option value="1344x768">1344×768 (7:4)</option>
-<option value="768x1344">768×1344 (4:7)</option><option value="1536x640">1536×640 (12:5)</option><option value="640x1536">640×1536 (5:12)</option>
-</optgroup><optgroup label="small, fast">
-<option value="512x512">512×512 (1:1)</option><option value="640x640">640×640 (1:1)</option><option value="768x768">768×768 (1:1)</option>
-<option value="896x640">896×640 (7:5)</option><option value="640x896">640×896 (5:7)</option>
-</optgroup><optgroup label="large, up to 2.4 MP (slower)">
-<option value="1280x1280">1280×1280 (1:1)</option><option value="1536x1024">1536×1024 (3:2)</option><option value="1024x1536">1024×1536 (2:3)</option>
-<option value="1920x1088">1920×1088 (~16:9)</option><option value="1088x1920">1088×1920 (~9:16)</option><option value="1536x1536">1536×1536 (1:1)</option>
-</optgroup><option value="custom">custom…</option></select></label>
-<label id="customw" style="display:none">width<input id="cw" type="number" value="1024" step="16" min="256" max="2048"></label>
-<label id="customh" style="display:none">height<input id="ch" type="number" value="1024" step="16" min="256" max="2048"></label>
-<label>steps<input id="steps" type="number" value="4" min="1" max="50"></label>
+<label>model<select id="model" style="width:150px" title="one model is on the GPU at a time: a job for another one waits for a model load"></select></label>
+<label>size<select id="size" style="width:170px"></select></label>
+<label id="customw" style="display:none">width<input id="cw" type="number" value="1024"></label>
+<label id="customh" style="display:none">height<input id="ch" type="number" value="1024"></label>
+<label>steps<input id="steps" type="number" value="4" min="1"></label>
 <label>seed (-1 random)<input id="seed" type="number" value="-1"></label>
 <label>count<input id="count" type="number" value="1" min="1" max="64"></label>
 <label title="comma separated, saved with each new image">tags<input id="tags" list="taglist" placeholder="a, b" style="width:150px"></label>
 <button id="go">Queue</button>
-<div id="loras"></div>
+<span id="lorabox"><div id="loras"></div>
 <button class="small" id="addlora" title="add a LoRA">+ LoRA</button>
-<button class="small" id="refresh" title="re-read the LoRA folder">↻</button>
-<div style="font-size:12px;color:#888;width:100%">The 4-step Turbo LoRA at strength 1 is what makes this a 4-step, CFG-free model: keep it (without it the merge wants ~35 steps and CFG 5, which this playground does not do). Add any number of LoRAs beside it; up to a combined rank of <span id="budget">128</span> they are exact, beyond that each layer gets the best approximation of their sum at that rank.</div>
+<button class="small" id="refresh" title="re-read the LoRA folder">↻</button></span>
+<div id="hint"></div>
 <div id="status"></div>
 </div>
-<div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="jobs"></div></div>
+<div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="gpu"></div><div id="jobs"></div></div>
 </div>
 <datalist id="taglist"></datalist><div id="tagbar"></div>
 <div id="grid"></div>
@@ -91,15 +84,15 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <script>
 const $=id=>document.getElementById(id);
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
-const short=n=>n.replace('.safetensors','');
-const src=f=>'/out/'+encodeURI(f);
+const short=n=>n.replace('krea2_','');
+const src=f=>'/out/'+encodeURI(f);  // file tokens of vault images carry a path
 
 // ---- gallery
 function card(m,top){
   const d=document.createElement('div');d.className='card';
   const t=m.times||{};
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  d.innerHTML=`<img loading="lazy" src="${src(m.file)}"><div class="meta"><b></b><br>${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  d.innerHTML=`<img loading="lazy" src="${src(m.file)}"><div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
     `<a class="reuse">reuse</a>${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}<div class="tags"></div></div>`;
@@ -113,32 +106,38 @@ function card(m,top){
   top?$('grid').prepend(d):$('grid').append(d);
 }
 
-function reuse(m){$('tags').value=(m.tags||[]).join(', ');if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
-  $('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}
+async function reuse(m){if(m.model!==cur)await setModel(m.model);
+  $('tags').value=(m.tags||[]).join(', ');if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
+  if(models[cur].loras){$('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}}
 
-// ---- tags: in each image's JSON; the bar lists them all and filters (all selected tags must match)
+// ---- tags: in each image's JSON; the bar lists them all and filters (all selected tags must match),
+// after the models, which filter too (one at a time)
 const filter=new Set();  // lower-cased tags; '' = untagged
+let only=null;  // the model shown, null for all
 const lc=s=>s.toLowerCase();
 const allCards=()=>[...document.querySelectorAll('#grid .card')];
-function matches(m){const t=(m.tags||[]).map(lc);return [...filter].every(f=>f===''?!t.length:t.includes(f))}
+function matches(m){const t=(m.tags||[]).map(lc);return (!only||m.model===only)&&[...filter].every(f=>f===''?!t.length:t.includes(f))}
 function applyFilter(){allCards().forEach(c=>c.classList.toggle('hidden',!matches(c.meta)));renderTagbar()}
 function toggleFilter(key){filter.has(key)?filter.delete(key):filter.add(key);applyFilter();if(viewing!==null)show(viewing)}
 function renderTagbar(){
   const counts=new Map();let none=0;const cs=allCards();
-  for(const c of cs){const t=c.meta.tags||[];if(!t.length)none++;
+  for(const c of cs){if(only&&c.meta.model!==only)continue;const t=c.meta.tags||[];if(!t.length)none++;
     for(const x of t){const e=counts.get(lc(x))||{name:x,n:0};e.n++;counts.set(lc(x),e)}}
   const tags=[...counts.values()].sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name));
   const bar=$('tagbar'),vis=cs.filter(c=>!c.classList.contains('hidden')).length;bar.innerHTML='';
   const label=document.createElement('span');
-  label.textContent=filter.size?`showing ${vis} of ${cs.length} ·`:`${cs.length} images · tags:`;bar.append(label);
-  const chip=(name,n,key,cls='')=>{const s=document.createElement('span');s.className=`tag ${cls}`+(filter.has(key)?' on':'');
+  label.textContent=filter.size||only?`showing ${vis} of ${cs.length} ·`:`${cs.length} images ·`;bar.append(label);
+  for(const id in models){const n=cs.filter(c=>c.meta.model===id).length;if(n)chip(models[id].label,n,id,'model')}
+  const tl=document.createElement('span');tl.textContent='· tags:';bar.append(tl);
+  function chip(name,n,key,cls=''){const m=cls==='model',on=m?only===key:filter.has(key);
+    const s=document.createElement('span');s.className=`tag ${cls}`+(on?' on':'');
     s.innerHTML='<span class="t"></span><span class="n"></span>';s.querySelector('.t').textContent=name;
-    s.querySelector('.n').textContent=n;s.title=filter.has(key)?'remove from the filter':'show only images with this tag';
-    s.onclick=()=>toggleFilter(key);bar.append(s)};
+    s.querySelector('.n').textContent=n;s.title=on?'remove from the filter':`show only images ${m?'of this model':'with this tag'}`;
+    s.onclick=()=>{if(m){only=on?null:key;applyFilter();if(viewing!==null)show(viewing)}else toggleFilter(key)};bar.append(s)}
   tags.forEach(t=>chip(t.name,t.n,lc(t.name)));
   if(!tags.length){const s=document.createElement('span');s.textContent='none yet (add them under an image, or in the form for new ones)';bar.append(s)}
   if(none&&tags.length)chip('untagged',none,'','none');
-  if(filter.size){const a=document.createElement('a');a.textContent='clear filter';a.onclick=()=>{filter.clear();applyFilter();if(viewing!==null)show(viewing)};bar.append(a)}
+  if(filter.size||only){const a=document.createElement('a');a.textContent='clear filter';a.onclick=()=>{filter.clear();only=null;applyFilter();if(viewing!==null)show(viewing)};bar.append(a)}
   $('taglist').innerHTML='';tags.forEach(t=>{const o=document.createElement('option');o.value=t.name;$('taglist').append(o)});
 }
 function tagEditor(el,m){  // chips (click: filter, ×: remove) and an input that adds (comma separated)
@@ -172,7 +171,7 @@ function show(file){
   viewing=file;const m=cs[i].meta;
   $('bigimg').src=src(file);
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  $('bigcap').innerHTML=`${i+1} / ${cs.length} · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${label(m.model)}</span> · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a class="reuse">reuse</a>'+
     (m.source?'':'<a class="del" title="move to the trash folder (Delete key)">delete</a>');
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
@@ -224,14 +223,34 @@ $('big').addEventListener('touchstart',e=>{touchX=e.touches[0].clientX},{passive
 $('big').addEventListener('touchend',e=>{if(touchX===null)return;const dx=e.changedTouches[0].clientX-touchX;touchX=null;
   if(Math.abs(dx)>50)step(dx<0?1:-1)});
 
+// ---- models: what the form offers follows the selected one (/models); each keeps its settings while the page lives
+let models={},cur=null;
+const label=id=>models[id]?.label||id||'?';
+const kept={};  // model -> {size, cw, ch, steps, loras}
+async function setModel(id){
+  if(cur&&cur!==id)kept[cur]={size:$('size').value,cw:$('cw').value,ch:$('ch').value,steps:$('steps').value,loras:loras()};
+  cur=id;const m=models[id],k=kept[id];$('model').value=id;localStorage.setItem('model',id);
+  const sel=$('size');sel.innerHTML='';
+  for(const [group,sizes] of m.sizes){let box=sel;if(group){box=document.createElement('optgroup');box.label=group;sel.append(box)}
+    for(const [w,h,note] of sizes){const o=document.createElement('option');o.value=w+'x'+h;o.textContent=`${w}×${h} (${note})`;box.append(o)}}
+  const c=document.createElement('option');c.value='custom';c.textContent='custom…';sel.append(c);
+  for(const i of ['cw','ch']){$(i).step=m.side.step;$(i).min=m.side.min;$(i).max=m.side.max;$(i).value=k?k[i]:1024}
+  sel.value=k?k.size:m.size;sel.onchange();
+  $('steps').max=m.steps.max;$('steps').value=k?k.steps:m.steps.default;
+  $('hint').textContent=m.hint;$('lorabox').style.display=m.loras?'':'none';$('loras').innerHTML='';kinds={};$('status').textContent='';
+  if(!m.loras)return;
+  const start=await refresh();if(cur!==id)return;  // switched again meanwhile
+  if(k)k.loras.forEach(([n,s])=>addRow(n,s));else addRow(start in kinds?start:'');
+}
+$('model').onchange=()=>setModel($('model').value);
+
 // ---- LoRA rows
-let kinds={},turbo='';  // name -> rank of every LoRA on disk that fits this model
-const ok=k=>k>0;
+let kinds={};  // name -> {label, ok}: the selected model's LoRAs on disk
 function fill(sel){const v=sel.value||sel.dataset.want||'';sel.innerHTML='<option value="">none</option>';
   const names=Object.keys(kinds);if(v&&!(v in kinds))names.push(v);
   names.forEach(n=>{const o=document.createElement('option');o.value=n;const k=kinds[n];
-    o.textContent=short(n)+(!k?' (gone)':` (rank ${k})`);
-    if(k&&!ok(k))o.disabled=true;sel.append(o)});sel.value=v}
+    o.textContent=k?k.label:short(n)+' (gone)';
+    if(k&&!k.ok)o.disabled=true;sel.append(o)});sel.value=v}
 function addRow(name='',strength=1){
   const r=document.createElement('div');r.className='lrow';
   r.innerHTML='<label>LoRA<select class="lora"></select></label>'+
@@ -244,12 +263,15 @@ function addRow(name='',strength=1){
   sl.min=Math.min(-2,strength);sl.max=Math.max(3,strength);sl.value=strength;show();
   sl.oninput=show;sl.ondblclick=()=>{sl.value=1;show()};
   r.querySelector('button').onclick=()=>r.remove();$('loras').append(r);}
-async function refresh(){const r=await (await fetch('/loras')).json();kinds=r.loras;turbo=r.default;$('budget').textContent=r.budget;
-  document.querySelectorAll('.lora').forEach(fill);
-  const n=Object.values(kinds),bad=n.filter(k=>!ok(k)).length;
-  $('status').textContent=`${n.length-bad} LoRAs on disk`+(bad?`, ${bad} not supported`:'');}
-function loras(){return [...document.querySelectorAll('.lrow')].map(r=>[r.querySelector('select').value,
-  +r.querySelector('input').value]).filter(([n,s])=>n&&s)}
+async function refresh(){  // re-reads the selected model's LoRA folder; returns the LoRA a fresh form starts with
+  const id=cur;if(!models[id]?.loras)return '';
+  const r=await (await fetch('/loras?model='+id)).json();if(cur!==id)return '';
+  kinds=r.loras;document.querySelectorAll('.lora').forEach(fill);
+  const n=Object.values(kinds),bad=n.filter(k=>!k.ok).length;
+  $('status').textContent=`${label(id)}: ${n.length-bad} LoRAs on disk`+(bad?`, ${bad} not supported`:'');
+  return r.default||'';}
+function loras(){return models[cur]?.loras?[...document.querySelectorAll('.lrow')].map(r=>[r.querySelector('select').value,
+  +r.querySelector('input').value]).filter(([n,s])=>n&&s):[]}
 
 // ---- size
 function size(){return $('size').value==='custom'?[+$('cw').value,+$('ch').value]:$('size').value.split('x').map(Number)}
@@ -263,7 +285,7 @@ const shown=new Set();  // done job ids already in the gallery
 let first=true;
 function jobRow(j){
   const p=j.params,d=document.createElement('div');d.className='job '+j.status;
-  const lo=p.loras.map(([n,s])=>short(n)+':'+s).join(', ');
+  const lo=(p.loras||[]).map(([n,s])=>short(n)+':'+s).join(', ');
   let s=j.status;
   if(j.status==='queued')s=`queued`;
   if(j.status==='running')s=j.phase==='sampling'?`sampling ${j.step||0}/${p.steps}`:(j.phase||'starting')+'…';
@@ -273,12 +295,18 @@ function jobRow(j){
   d.innerHTML=`<div class="txt"><div class="p"></div><div class="s"></div>${j.status==='running'?`<div class="bar" style="width:${pct}%"></div>`:''}</div>`+
     (j.status==='queued'||j.status==='running'?'<button title="cancel">✕</button>':'');
   d.querySelector('.p').textContent=`#${j.id} ${p.prompt}`;d.querySelector('.p').title=p.prompt;
-  d.querySelector('.s').textContent=`${s} · ${p.width}x${p.height} · seed ${p.seed}`+(lo?` · ${lo}`:'');
+  d.querySelector('.s').textContent=`${s} · ${label(p.model)} · ${p.width}x${p.height} · seed ${p.seed}`+(lo?` · ${lo}`:'');
   const b=d.querySelector('button');if(b)b.onclick=()=>post('/cancel',{id:j.id}).then(poll);
   return d;
 }
 async function poll(){
-  let q;try{q=await (await fetch('/queue')).json()}catch(e){$('qtitle').textContent='queue (server unreachable)';return}
+  let r;try{r=await (await fetch('/queue')).json()}catch(e){$('qtitle').textContent='queue (server unreachable)';return}
+  const q=r.jobs,g=r.gpu;
+  const left=!g||g.release===null?'':g.release>90?Math.round(g.release/60)+' min':g.release+' s';
+  const gt=!g?'GPU: free':`GPU: ${label(g.model)}`+(left?`, idle (released in ${left})`:'');
+  if($('gpu').dataset.t!==gt){$('gpu').dataset.t=$('gpu').textContent=gt;  // rebuilt only on change: its link stays clickable
+    if(left){const a=document.createElement('a');a.textContent='release now';a.title='stop the model\'s process now: the GPU is free for other things, the next job loads again';
+      a.onclick=()=>post('/release').then(poll);$('gpu').append(a)}}
   const active=q.filter(j=>j.status==='queued'||j.status==='running');
   $('qtitle').textContent=active.length?`queue: ${active.length} active`:'queue: idle';
   const box=$('jobs');box.innerHTML='';
@@ -290,7 +318,7 @@ async function poll(){
 }
 async function go(){
   const [w,h]=size();
-  const r=await post('/generate',{prompt:$('prompt').value,seed:+$('seed').value,steps:+$('steps').value,
+  const r=await post('/generate',{model:cur,prompt:$('prompt').value,seed:+$('seed').value,steps:+$('steps').value,
     width:w,height:h,loras:loras(),tags:$('tags').value,count:+$('count').value||1});
   $('status').textContent=r.error?'error: '+r.error:`queued ${r.jobs.length} (#${r.jobs.join(', #')})`;
   poll();
@@ -302,7 +330,12 @@ $('clear').onclick=()=>post('/clear').then(poll);
 $('addlora').onclick=()=>addRow();$('refresh').onclick=refresh;
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 
-fetch('/list').then(r=>r.json()).then(l=>{l.forEach(m=>card(m,false));renderTagbar()}).then(poll);
-refresh().then(()=>{if(!document.querySelector('.lrow'))addRow(turbo in kinds?turbo:'')});
-setInterval(poll,1000);
+(async()=>{
+  const all=await (await fetch('/models')).json();
+  for(const m of all){models[m.id]=m;const o=document.createElement('option');o.value=m.id;o.textContent=m.label;$('model').append(o)}
+  const was=localStorage.getItem('model');
+  await setModel(was in models?was:all[0].id);
+  (await (await fetch('/list')).json()).forEach(m=>card(m,false));renderTagbar();
+  await poll();setInterval(poll,1000);
+})();
 </script></body></html>

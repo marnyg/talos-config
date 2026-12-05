@@ -10,7 +10,6 @@ reported and skipped.
 """
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -20,7 +19,9 @@ from max.dtype import DType
 from max.graph.weights import load_weights
 from max.pipelines.lib.bfloat16_utils import float32_to_bfloat16_as_uint16
 
-import krea2
+import krea2  # also puts ../max-common on sys.path
+import adapters  # noqa: E402  the header-only half, shared with the playground's server
+from adapters import adapter_kind  # noqa: E402,F401
 
 # comfy/utils.py krea2_to_diffusers, inverted, onto this port's names
 _BLOCK = {"attn.to_q": "attn.wq", "attn.to_k": "attn.wk", "attn.to_v": "attn.wv", "attn.to_gate": "attn.gate",
@@ -61,23 +62,6 @@ def _numpy(wd) -> np.ndarray:
     return buf.to_numpy().astype(np.float32)
 
 
-_KINDS = (("lokr_w1", "LoKr"), ("lokr_w2", "LoKr"), ("hada_w1_a", "LoHa"), ("lora_A.weight", "LoRA"),
-          ("lora_down.weight", "LoRA"), (".diff", "full weight diff"))
-
-
-def adapter_kind(path: Path) -> str:
-    """'LoRA', 'LoKr', 'LoHa', 'full weight diff' or 'unknown', from the
-    safetensors header alone (no tensor data is read)."""
-    with open(path, "rb") as f:
-        n = int.from_bytes(f.read(8), "little")
-        keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
-    found = {kind for k in keys for suffix, kind in _KINDS if k.endswith(suffix)}
-    for kind in ("LoKr", "LoHa", "full weight diff", "LoRA"):  # anything non-low-rank wins
-        if kind in found:
-            return kind
-    return "unknown"
-
-
 def read(path: Path) -> tuple[dict[str, dict[str, np.ndarray]], list[str]]:
     """LoRA file -> {module path: {A, B[, alpha]}} and the skipped keys."""
     kind = adapter_kind(path)
@@ -96,29 +80,10 @@ def read(path: Path) -> tuple[dict[str, dict[str, np.ndarray]], list[str]]:
     return mods, skipped
 
 
-def _header(path: Path) -> dict:
-    with open(path, "rb") as f:
-        n = int.from_bytes(f.read(8), "little")
-        return {k: v for k, v in json.loads(f.read(n)).items() if k != "__metadata__"}
-
-
 def lokr_shapes(path: Path) -> dict[str, tuple[int, int, int, int]]:
     """LoKr file -> {module path: (a1, b1, a2, b2)}, from the header alone.
     The compiled graph's LoKr layout; files sharing it share the graph."""
-    h = _header(Path(path))
-    shapes = {}
-    for mod in sorted({k.rsplit(".", 1)[0] for k in h if ".lokr_" in k}):
-        def shape(name):
-            if f"{mod}.lokr_{name}" in h:
-                return h[f"{mod}.lokr_{name}"]["shape"]
-            if f"{mod}.lokr_{name}_a" in h:
-                return [h[f"{mod}.lokr_{name}_a"]["shape"][0], h[f"{mod}.lokr_{name}_b"]["shape"][1]]
-            raise ValueError(f"{Path(path).name}: {mod} has no lokr_{name}")
-        if f"{mod}.lokr_t2" in h:
-            raise ValueError(f"{Path(path).name}: Tucker-decomposed LoKr (lokr_t2) is for convolutions")
-        (a1, b1), (a2, b2) = shape("w1"), shape("w2")
-        shapes[module_path(mod)] = (a1, b1, a2, b2)
-    return shapes
+    return adapters.lokr_shapes(path, module_path)
 
 
 def read_lokr(path: Path) -> dict[str, tuple[np.ndarray, np.ndarray, float]]:

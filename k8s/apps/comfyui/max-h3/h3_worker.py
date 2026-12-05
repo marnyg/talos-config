@@ -1,42 +1,30 @@
 #!/usr/bin/env python3
-"""The H3 Image playground's GPU process (started by webapp.py).
-
-    h3_worker.py <spec.json>          jobs on stdin, one JSON object per line
+"""MiniMax H3 Image for the playground: its GPU process (the protocol and
+the loop are ../max-common/worker.py; ../max-common/playground.py starts it).
 
 Resident for one image size: the DiT compiled for it, the VAE decoder and,
 from the first prompt that is not cached, the text tower. The VAE and the
 text tower are streamed (stream.py: one block's weights on the card at a
 time), so both run beside the DiT, up to 2048^2, once MAX's pool is 95%
-of the free GPU memory rather than its default 12.75 GiB (`pool_percent`).
-A job is {"id", "prompt", "seed", "steps", "png"}; {"cancel": id} stops a
-job between sampling steps or text layers. The process prints
-    READY                             models loaded and warm
-    PROGRESS <id> <stage>|[step]      before each stage, after each sampling step
-    DONE <id> <json>                  the PNG is written; the stage times
-    CANCELLED <id>
-and anything else is for the console. It exits when stdin closes (the server
-releases the card after an idle period, or wants another size: a second
-size's DiT in the same process fragments the pool) and on any error, with
-the traceback on stderr: the server starts a fresh one.
+of the free GPU memory (`pool_percent`): by default it is 12.75 of the
+14.4 GiB free here (90%, rounded down to its 256 MB pages), of which the
+DiT at 2048^2 leaves 0.75 GiB; 95% is 13.5 GiB. What is left outside the
+pool has to hold CUDA's own allocations and whatever the desktop grows by.
+Another size is another process: a second size's DiT in the same one
+fragments the pool. A cancel lands between sampling steps or text layers.
 
 Conditionings are cached as .npy in spec["cache"], so a repeat prompt skips
 the text tower in every later process too.
 """
 import hashlib
-import json
-import os
-import queue
 import sys
-import threading
 import time
 from pathlib import Path
 
-spec = json.loads(Path(sys.argv[1]).read_text())
-# Read at Accelerator creation. MAX's pool is 12.75 of the 14.4 GiB free
-# here by default (90%, rounded down to its 256 MB pages), of which the DiT
-# at 2048^2 leaves 0.75 GiB; 95% is 13.5 GiB. What is left outside the pool
-# has to hold CUDA's own allocations and whatever the desktop grows by.
-os.environ.setdefault("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT", str(spec.get("pool_percent", 95)))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "max-common"))
+import worker  # noqa: E402
+
+spec = worker.start()  # sets the pool share: before MAX is imported
 
 import numpy as np  # noqa: E402
 from max.driver import Accelerator  # noqa: E402
@@ -48,36 +36,14 @@ import text  # noqa: E402
 import vae  # noqa: E402
 
 
-class Cancelled(Exception):
-    pass
-
-
-def say(line: str) -> None:
-    print(line, flush=True)
-
-
 def main() -> None:
-    jobs: queue.Queue = queue.Queue()
-    cancelled: set[int] = set()
-
-    def reader():
-        for line in sys.stdin:
-            msg = json.loads(line)
-            if "cancel" in msg:
-                cancelled.add(msg["cancel"])
-            else:
-                jobs.put(msg)
-        jobs.put(None)
-
-    threading.Thread(target=reader, daemon=True).start()
-
     paths = {k: Path(v) for k, v in spec["paths"].items()}
     cache = Path(spec["cache"])
     cache.mkdir(parents=True, exist_ok=True)
     h, w = spec["height"] // 16, spec["width"] // 16
     dev = Accelerator()
     checkpoint, swapped = pipeline.checkpoint(
-        paths["dit"], Path(spec["nibble_cache"]) if spec.get("nibble_cache") else None, say)
+        paths["dit"], Path(spec["nibble_cache"]) if spec.get("nibble_cache") else None, worker.say)
     stream.prefetch(checkpoint)
     dit = pipeline.DiT(checkpoint, dev, latent_hw=(h, w), attn=spec["attn"], swapped=swapped)
     # First executions in the order that fits: the DiT's, then the VAE's;
@@ -89,8 +55,7 @@ def main() -> None:
     decoder = vae.VAEDecoder(paths["vae"], dev)
     decoder.decode(np.zeros((1, 24, 1, vae.TILE, vae.TILE), dtype=np.float32))
     dev.synchronize()
-    say(f"resident for {spec['width']}x{spec['height']}: pool free {dev.stats['free_memory'] / 2**30:.2f} GiB")
-    say("READY")
+    worker.say(f"resident for {spec['width']}x{spec['height']}: pool free {dev.stats['free_memory'] / 2**30:.2f} GiB")
 
     encoder = None
     contexts: dict[str, np.ndarray] = {}
@@ -118,14 +83,7 @@ def main() -> None:
                 contexts.pop(next(iter(contexts)))
         return contexts[prompt]
 
-    while (job := jobs.get()) is not None:
-        jid = job["id"]
-
-        def progress(stage, step=None):
-            if jid in cancelled:
-                raise Cancelled()
-            say(f"PROGRESS {jid} {stage}|{'' if step is None else step}")
-
+    def run(job: dict, progress) -> dict:
         try:
             t0 = time.monotonic()
             context = conditioning(job["prompt"], progress)
@@ -141,12 +99,13 @@ def main() -> None:
             t3 = time.monotonic()
             # zlib level 3: a third of level 6's time (0.4 s against 1.3 s at 2048^2) for 6% more bytes
             Image.fromarray(image).save(job["png"], compress_level=3)
-            times = dict(text=round(t1 - t0, 2), sample=round(t2 - t1, 2), vae=round(t3 - t2, 2),
-                         save=round(time.monotonic() - t3, 2))
-            say(f"DONE {jid} " + json.dumps(times))
-        except Cancelled:
+            return dict(times=dict(text=round(t1 - t0, 2), sample=round(t2 - t1, 2), vae=round(t3 - t2, 2),
+                                   save=round(time.monotonic() - t3, 2)))
+        except worker.Cancelled:
             dev.synchronize()
-            say(f"CANCELLED {jid}")
+            raise
+
+    worker.serve(run)
 
 
 if __name__ == "__main__":

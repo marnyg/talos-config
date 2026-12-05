@@ -773,10 +773,15 @@
   row, not a regression. A daemon older than this revision ignores the
   grant and reads a member's `tcp@*` advertisement as nothing; reaching
   any port needs the new irohup on **both** ends.
-- 2026-12-01 — **MAX takes all free VRAM when it starts**: the krea2
-  webapp (`max-krea2/webapp.py`, ~14.6 GB), a ComfyUI server or another MAX
+- 2026-12-01 — **MAX takes all free VRAM when it starts**: the
+  playground (`max-common/playground.py`, ~14.6 GB while a model is
+  resident; "release now" on its page frees it), a ComfyUI server or another MAX
   run must be stopped before an H3 MAX run at 2048²; a leftover ComfyUI
   server showed up as `vmm_oom ... budget=11.75GB`.
+- 2026-12-05 — **The MAX playground is one server** on :8190
+  (`max-common/playground.py`); a process started with `&` from a script
+  ignores SIGINT, so stop it with `kill` (SIGTERM is handled: the GPU
+  process is stopped and its temp files removed).
 - 2026-12-01 — ComfyUI **in-process scripts** (`max-h3/comfy_*.py`) need
   `TRITON_LIBCUDA_PATH=/run/opengl-driver/lib` (NixOS has no ldconfig); the
   32B text encoder needs `--lowvram --reserve-vram 4` and leaks VRAM across

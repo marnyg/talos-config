@@ -3,46 +3,44 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-05): MAX playgrounds, serving pass (`wt50`, `m8xe`)
+## Last session (2026-12-05, evening): one MAX playground (`e6rx.14`)
 
-- **H3 playground is resident** (`max-h3/h3_worker.py` replaces
-  `h3_job.py`): one GPU process per image size holds the DiT, the streamed
-  VAE and the streamed text tower. Re-roll 23.8 s -> 1.26 s at 1024x1536,
-  ~25 s -> 2.5 s at 2048²; a new prompt +1.2 s with the tower in the page
-  cache. Same pixels for a seed. Released after `H3_WEB_IDLE` (300 s).
-  What made it fit: MAX's pool at 95% of the free GPU memory (default 90%)
-  and a `synchronize` wherever queued executions piled up memory
-  (`vae.py` per chunk, `text.py` a layer as four executions).
-- **NVFP4 DiT checkpoints are stored nibble-swapped** (`m8xe`,
-  `max-common/nvfp4.py`, `~/disks/1TB-2024/ai/cache/max-nvfp4`, 28 GB for
-  the four files): MAX kept a host copy of every swapped code tensor; the
-  H3 process went from ~10 GiB anonymous to 1.5.
-- **qwen21:** the Turbo LoRA merged into the checkpoint (`max-h3/
-  merge_lora.py`, grid-sr) serves the default selection without the LoRA
-  side path: 0.40 -> 0.32 s a step, a job 3.2 -> 2.4 s; any other selection
-  switches to the side-path model. Encoder loaded at startup.
-- **krea2:** the playground's attention is max-h3's INT8 kernel
-  (`KREA2_WEB_ATTN`), 7% off a step, as close to ComfyUI as the BF16 path.
-- All three write PNGs at zlib level 3. Numbers, quality comparisons and
-  what was tried and dropped are in the three READMEs.
+- **The three webapps are one**: `k8s/apps/comfyui/max-common/playground.py`
+  (+ `playground.html`, `models.py`, `worker.py`), `./run.sh playground.py`,
+  http://127.0.0.1:8190. The server never touches the GPU; each model is a
+  GPU process (`max-krea2/krea2_worker.py`, `max-qwen21/qwen21_worker.py`,
+  `max-h3/h3_worker.py`) that stays resident, is replaced when a job needs
+  another one and released after `PLAYGROUND_IDLE` (300 s) or "release
+  now". The queue runs what the resident process can take first. One
+  gallery over the three output folders, model filter, per-model form.
+  `max-*/webapp.py` and their pages are gone. `max-common/README.md` has
+  the design, the knobs and the measured times.
+- Per-job times are unchanged (krea2 6.8 s, qwen21 2.4 s, H3 1.3 s
+  re-rolls); a model switch is a process start, 15-40 s warm, 60-75 s with
+  the checkpoints cold.
+- **krea2 LoKr at 1024² was failing** (VAE arena refused beside the LoKr
+  DiT and its inputs), in the old webapp too: the inputs now leave the
+  card for the decode. LoKr re-roll 11.3 s.
+- Earlier the same day (`wt50`, `m8xe`): resident H3 process, NVFP4
+  checkpoints stored nibble-swapped, qwen21 Turbo merge, krea2 INT8
+  attention. Details in the three model READMEs.
 
 ## Loose threads
 
-- **krea2 encoder reload (6-8 s per new prompt at 1024²)** is graph tracing
-  + load; a bigger pool does not help there (its process cannot back 97%).
-  The H3-style streamed encoder would: `otte`. Same for qwen21 above 1024².
-- qwen21 untiled VAE at 1024² (0.44 s against 0.98 s) asks for a 3.8 GB
-  arena and evicts the encoder: needs the VAE's last stage restructured.
-- The quality calls for the qwen21 merge and krea2 INT8 attention are
-  12 image pairs each, looked at, plus one ComfyUI reference each. Contact
-  sheets were in `/tmp/h3opt/{q21,krea}/` (not in git).
-- krea2's LoKr model stays on BF16 attention (25 min, 42 GB compile).
-- `stream.prefetch` (cold checkpoint read-ahead): 63-75 s against 102 s in
-  three starts, 138 s in one while the box was swapping.
-- Timings taken on 2026-12-05 afternoon carry ~5-20% of desktop load (GPU
-  at 10-18%, 17-22 GB in swap).
+- **H3's text tower beside the DiT needs MAX's 13.5 GiB pool**: with the
+  desktop at ~1.75 GiB of VRAM instead of ~1.55 the pool is 13.25 and a new
+  prompt at 1024x1536 failed once (the job errors, the next one starts a
+  fresh process). No fix yet.
+- qwen21's merged/side-path switch is now a process start (~30 s warm);
+  krea2 and qwen21 lose their prompt cache with the process (H3's is on
+  disk). A disk cache for both would make switches cheaper.
+- The playground runs detached (`setsid nohup`, log `/tmp/max-playground.log`);
+  stop it with `kill` (SIGTERM releases the GPU process). Nothing starts it
+  at login.
+- krea2 encoder reload (6-8 s per new prompt at 1024²): `otte`. qwen21
+  untiled VAE at 1024² needs the VAE's last stage restructured.
 - A second session was committing on `main` in this checkout at the same
-  time (health archive, `5kpj`); this file does not cover it.
+  time (health archive read side); this file does not cover it.
 - Carried over: H3 full model not bit-identical to the pre-pass graph
   beyond 14 blocks; krea2 `tc` GEMM at ~55 ms, not 36-38; merged H3
   checkpoints to prune (only `gridsr` is used); `fp8_rt` at 1024²
@@ -51,8 +49,8 @@
 
 ## Suggested next steps
 
-1. Owner: look at a few images from the three playgrounds; close `wt50`,
-   `m8xe`, `e6rx.11`/`.12` (the resident server `.12` asked for exists).
+1. Owner: use the playground for a while; close `e6rx.14`, `wt50`, `m8xe`,
+   `e6rx.11`/`.12`.
 2. Streamed text encoder for krea2 (`otte`), parity against the current one.
 3. Move `ai/` (or just `cache/max-nvfp4`) to NVMe if space allows: cold
    loads are bound by the SATA SSD's ~200 MB/s (`e6rx.7`).

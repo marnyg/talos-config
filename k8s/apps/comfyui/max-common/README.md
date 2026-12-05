@@ -1,0 +1,101 @@
+# max-common: the MAX playground, and what the three ports share
+
+| File | |
+|---|---|
+| `playground.py`, `playground.html` | the playground's server (queue, GPU process, HTTP) and its page |
+| `models.py` | the three models, server side: form, limits, which GPU process a job needs |
+| `worker.py` | the GPU processes' side of the protocol; `../max-*/*_worker.py` are the three |
+| `gallery.py` | images on disk: listing, delete, tags |
+| `adapters.py` | what a LoRA / LoKr file is, from its safetensors header (no MAX) |
+| `nvfp4.py` | NVFP4 weights for MAX; checkpoints stored nibble-swapped (`talos-config-m8xe`) |
+
+## Playground (`talos-config-e6rx.14`)
+
+```sh
+./run.sh playground.py    # http://127.0.0.1:8190, local only (PORT=...)
+```
+
+Krea 2, Qwen-Image 2.1 and MiniMax H3 Image behind one page, one queue and
+one gallery. Until 2026-12-05 each model had its own `webapp.py` (queue,
+HTTP handler and page copied three times; two of them on port 8191), and
+since MAX takes the whole card, a second one failed or blocked.
+
+**One model on the GPU at a time.** The server never touches the GPU. A job
+runs in its model's GPU process (`max-krea2/krea2_worker.py`,
+`max-qwen21/qwen21_worker.py`, `max-h3/h3_worker.py`), which stays
+resident, so the next job costs its sampling and decode. The process is
+replaced when a job needs another one:
+
+| Model | A process is | Replaced for |
+|---|---|---|
+| Krea 2 | the plain DiT with the LoRA side path, or a LoKr-capable one | a LoKr of another factor layout (the LoKr one also runs plain jobs, at 1.6x the time a step) |
+| Qwen-Image 2.1 | the Turbo-merged checkpoint, or the plain one with the side path | a LoRA selection other than Turbo alone at 1, and back |
+| H3 Image | the DiT for one image size | another size |
+
+A replacement is a model load, so the queue runs the jobs the resident
+process can run as it is first, then the oldest: jobs for two models queued
+alternately run as two groups. The process is stopped after
+`PLAYGROUND_IDLE` seconds without work (default 300), or by "release now"
+in the queue box, which gives the card back to other GPU users. A process
+that fails (out of memory) takes its job with it and the next job starts a
+fresh one; a cancel lands between sampling steps, or kills a process that
+is still loading.
+
+Measured 2026-12-05 on the RTX 5070 Ti beside the desktop (GPU process
+started for the job; "cold" is the checkpoints read from the SATA SSD):
+
+| | re-roll | first job of a process, page cache warm / cold |
+|---|---:|---:|
+| Krea 2, 1024², 8 steps | 6.8 s (1536²: 16.8 s) | ~40 s / 73 s |
+| Krea 2 with a LoKr, 1024² | 11.3 s | 50 s |
+| Qwen-Image 2.1 merged, 1024², 4 steps | 2.4 s | 30 s / 65 s |
+| Qwen-Image 2.1 side path | 2.7 s | 57 s (DiT cold) |
+| H3 Image, 1024x1536, 4 steps | 1.3 s | ~15 s / 71 s |
+
+The per-job times are the three separate playgrounds' (same code in the
+workers). What a process per model costs: Qwen-Image 2.1's merged/side-path
+switch was a DiT load in the same process (8-45 s) and is now a process
+start (30 s with the page cache warm), and a new process starts with an
+empty prompt cache (Krea 2, Qwen-Image 2.1: the text encoder loads again,
+6-8 s; H3's cache is on disk).
+
+**The page.** Model, prompt, size (the model's presets, or custom), steps,
+seed, count, tags, and for Krea 2 and Qwen-Image 2.1 any number of LoRAs
+(↻ re-reads the folder); each model keeps its settings while the page is
+open. The queue shows every job with its model, per-step progress and
+cancel, and which model holds the GPU. The gallery shows the three
+models' folders together, newest first; the bar above it filters by model
+and by tags (all selected tags must match; "untagged" too). Click an image
+to step through the gallery (wheel, arrow keys, filmstrip; new images join
+it as they finish). "reuse" puts an image's model and settings back into
+the form. "delete" (or the Delete key in the zoomed view) moves an image
+and its JSON to `trash/` in its folder. Tags: the form's field goes onto
+new images, every image (and the zoomed view, `t`) has a tag row. Tags live
+in each image's JSON (an image without one gets one holding only its tags).
+
+**Folders and knobs.** Each model writes where its own playground did, so
+the old images are all there:
+
+| | |
+|---|---|
+| `KREA2_WEB_OUT`, `QWEN21_WEB_OUT`, `H3_WEB_OUT` | images and JSON; default `~/disks/1TB-2024/ai/output/{krea2,qwen21,h3}-max` |
+| `KREA2_WEB_READ`, `QWEN21_WEB_READ`, `H3_WEB_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Krea 2's default is `vault/mnt` in its output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page |
+| `PLAYGROUND_IDLE` | seconds a model stays on the card after the last job (300) |
+| `KREA2_WEB_ATTN` | `int8` (default) or `bf16` attention for Krea 2's plain model |
+| `QWEN21_DIT`, `QWEN21_WEB_MERGED`, `QWEN21_WEB_VAE_TILE` | `fp8` for the FP8 DiT; `0` to never use the merged checkpoint; latent pixels above which the VAE tiles (48²) |
+| `H3_WEB_POOL` | % of the free GPU memory for MAX's pool in the H3 process (95) |
+
+**Adding a model**: a `Model` in `models.py` (form, `parse`, `spec`) and a
+worker that calls `worker.start()`, loads what its spec says and hands
+`worker.serve()` a `run(job, progress)`.
+
+Found while porting, 2026-12-05:
+
+- **A Krea 2 LoKr job at 1024² ran out of memory in the VAE decode** (a
+  1.2 GB arena refused beside the LoKr DiT and its 1.9 GB of inputs), in
+  the old playground too. The inputs now leave the card for the decode and
+  are uploaded again for the next job (0.1 s).
+- **H3's text tower beside the DiT needs the 13.5 GiB pool.** With the
+  desktop holding ~1.75 GiB instead of ~1.55 the pool is 13.25 GiB (95% of
+  what is free, in 256 MB pages) and a new prompt failed once at 1024x1536;
+  the next job started a process with 13.5 and ran.

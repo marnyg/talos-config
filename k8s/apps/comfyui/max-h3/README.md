@@ -512,15 +512,18 @@ and a 2-4 minute compile.
   tower and DeepStack), iterative samplers other than Euler, LoRA at run
   time (merged offline only), ControlNet. ComfyUI remains the tool for those.
 
-## Playground: `webapp.py` (talos-config-e6rx.12)
+## Playground: `h3_worker.py` (talos-config-e6rx.12)
 
-    ./run.sh webapp.py            # http://127.0.0.1:8191 (PORT=... to change)
+    (cd ../max-common && ./run.sh playground.py)    # http://127.0.0.1:8190
 
-A local queue and gallery, like max-krea2's: prompt, size (multiples of 32,
-up to 2048²), steps (2 by default; 3-4 are the LoRA card's alternatives),
-seed, count, tags. Images and JSON go to `~/disks/1TB-2024/ai/output/h3-max`
-(`H3_WEB_OUT`). The server never touches the GPU; jobs go to one GPU process
-(`h3_worker.py`) that stays resident for one image size: the DiT, the VAE
+`../max-common/playground.py` ([README](../max-common/README.md)): one
+page, queue and gallery for this model, Krea 2 and Qwen-Image 2.1 (since
+2026-12-05; this model's own `webapp.py` was where its design came from).
+Here: size (multiples of 32, up to 2048²), steps (2 by default; 3-4 are the
+LoRA card's alternatives). Images and JSON go to
+`~/disks/1TB-2024/ai/output/h3-max` (`H3_WEB_OUT`). The server never touches
+the GPU; jobs go to one GPU process (`h3_worker.py`) that stays resident
+for one image size: the DiT, the VAE
 decoder and, from the first prompt that is not cached, the text tower
 (`talos-config-wt50`, 2026-12-05; until then every job was its own process
 and loaded everything). Conditionings are cached on disk under
@@ -568,7 +571,7 @@ steps, compared). What it took:
 
 The process is replaced when a job asks for another size (a second size's
 DiT in the same process fragments the pool) and stopped after
-`H3_WEB_IDLE` seconds without work (default 300), which frees the card for
+`PLAYGROUND_IDLE` seconds without work (default 300), which frees the card for
 other GPU users; the first job at a new size compiles the DiT for it
 (minutes cold; cached afterwards). Cancel stops a job between sampling
 steps or text layers and keeps the process; during a load it kills it.
