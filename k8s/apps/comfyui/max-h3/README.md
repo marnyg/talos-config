@@ -519,29 +519,80 @@ and a 2-4 minute compile.
 A local queue and gallery, like max-krea2's: prompt, size (multiples of 32,
 up to 2048²), steps (2 by default; 3-4 are the LoRA card's alternatives),
 seed, count, tags. Images and JSON go to `~/disks/1TB-2024/ai/output/h3-max`
-(`H3_WEB_OUT`). Each job runs in its own process (`h3_job.py`): nothing
-stays on the card between jobs, and the server never touches the GPU, so
-other GPU users can run beside it. Measured on the desktop, warm:
-a repeat prompt ~25 s (text cached on disk under `~/disks/1TB-2024/ai/cache/h3-cond`),
-a new prompt ~40-70 s (the 12.8 GiB text tower is read from disk), sampling
-1.5 s and decode 0.9 s at 2048². The first job at a new size compiles the
-DiT for it (minutes cold; cached afterwards). Cancel kills the job's process.
+(`H3_WEB_OUT`). The server never touches the GPU; jobs go to one GPU process
+(`h3_worker.py`) that stays resident for one image size: the DiT, the VAE
+decoder and, from the first prompt that is not cached, the text tower
+(`talos-config-wt50`, 2026-12-05; until then every job was its own process
+and loaded everything). Conditionings are cached on disk under
+`~/disks/1TB-2024/ai/cache/h3-cond`. Measured on the desktop:
 
-Not done: a resident DiT (the pool cannot hold the DiT beside anything else,
-so every job starts from the text tower). One process per job is the price.
+| | one process per job | resident |
+|---|---:|---:|
+| re-roll, 1024x1536, 4 steps | 23.8 s | 1.26 s (sample 0.79, decode 0.33, PNG 0.13) |
+| re-roll, 2048², 2 steps | ~25 s | 2.5 s (sample 1.22, decode 0.92, PNG 0.36) |
+| new prompt, tower in the page cache | +9 s | +1.2 s (+7.5 s once per process: tokenizer and graphs; 20 s when the box is short of memory) |
+| new prompt, tower read from disk (partly, mostly) | +37-128 s | +34-95 s (three runs) |
+| first job of a process, checkpoint in the page cache | | 20-26 s |
+
+The image of a seed is the same file's pixels as before (1024x1536, 4
+steps, compared). What it took:
+
+- **MAX's pool is 90% of the free GPU memory by default**, rounded down to
+  its 256 MB pages (12.75 of 14.4 GiB here), and at 2048² the DiT leaves
+  0.75 GiB of that: the VAE ran once beside it, then the DiT's next forward
+  (a 1.15 GB arena) did not fit.
+  `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=95` (the worker sets
+  it; `H3_WEB_POOL`) makes it 13.5 GiB. With all three models at 2048²
+  `nvidia-smi` then peaked at 15 561 of 16 303 MiB, so the desktop has
+  ~0.7 GiB to grow into while such a job runs. The share outside the pool
+  is not slack everywhere: max-krea2's playground at 97% got a 13.75 GiB
+  budget it could not back (a 1.56 GB request refused with 2.5 GB
+  "available"; its process holds more outside the pool, presumably
+  cuDNN's workspaces), so that knob is set here only.
+- **Memory freed inside an execution, or by a queued one, is reusable only
+  after a `synchronize`.** The VAE queued all 16 chunks of a 2048² image
+  per block (an 86 MB arena each), and a text layer as one graph held every
+  dequantized weight it had used (~1 GiB). `vae.py` now synchronizes per
+  chunk and `text.py` runs a layer as four executions; the conditioning is
+  bit-identical to the one-graph layer's (3 prompts).
+- Tried and dropped: `MODULAR_DEBUG=device-sync-mode` also makes the
+  one-graph text layer fit, at +6% per image (sample 0.85 against 0.79 s);
+  `..._MEMORY_MANAGER_VMM_PAGE_MB=32` (less memory trapped in half-used
+  256 MB pages) slows the text tower from 0.1 to 0.65 s a layer.
+- `stream.prefetch` reads a cold checkpoint ahead of the loader (the SATA
+  SSD: 195 MB/s that way, ~100 MB/s through the loader's page faults). A
+  process start with the DiT checkpoint cold took 63, 65 and 75 s with it,
+  102 s without; one start while the box was swapping took 138 s.
+- PNGs are written at zlib level 3 (0.36 s against 1.27 s at 2048², 6%
+  larger).
+
+The process is replaced when a job asks for another size (a second size's
+DiT in the same process fragments the pool) and stopped after
+`H3_WEB_IDLE` seconds without work (default 300), which frees the card for
+other GPU users; the first job at a new size compiles the DiT for it
+(minutes cold; cached afterwards). Cancel stops a job between sampling
+steps or text layers and keeps the process; during a load it kills it.
+
+**Host memory decides how often a load is cold.** The resident process
+holds ~10 GiB of its own (the nibble-swapped NVFP4 weights, which MAX keeps
+on the host after the upload) and the desktop ~24 GiB of 61, so the page
+cache holds the DiT checkpoint (12.5 GiB) or the text tower (12.8 GiB), not
+both: after a new prompt, the next process start reads the DiT from disk
+(63-75 s instead of 20). Not solved here.
 
 ## Text encoder, VAE, and the whole pipeline on MAX (talos-config-e6rx.12)
 
 - `text.py`: the Qwen3-VL-32B text tower, 50 layers, NVFP4 with W4A16
   matmuls (`kernels/h3_text.mojo` dequantizes ComfyUI's layout; the GEMM is
   max-krea2's `krea2_matmul_bt`). Text-only prompts. Against ComfyUI: token
-  ids equal; layer 49 rel-L2 0.006, cosine 0.99999.
+  ids equal; layer 49 rel-L2 0.006, cosine 0.99999. A prompt takes ~1 s
+  once the checkpoint is in the page cache.
 - `vae.py`: the MiniMax-H3-Image VAE decoder, 24 blocks over 256 px tiles
   with ComfyUI's blending. Against ComfyUI: 57 dB PSNR on a 2048² image.
 - `pipeline.render`: one model resident at a time (text, then DiT, then
-  VAE). With them loaded together the DiT's first forward runs out of pool
-  memory: the models are too big for one card when they coexist.
-  `generate.py --prompt ... --seed ...` runs it end to end, no ComfyUI.
+  VAE), in MAX's default pool. `generate.py --prompt ... --seed ...` runs
+  it end to end, no ComfyUI. The playground's `h3_worker.py` keeps all
+  three instead (above).
 - `stream.py`: the text and VAE blocks stay on the host and upload per
   forward; the 32B tower costs about 47 s for two prompts (the checkpoint is
   read from disk when the page cache has evicted it).

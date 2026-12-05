@@ -12,6 +12,10 @@ talos-config-e6rx.12.
 """
 from __future__ import annotations
 
+import ctypes
+import os
+import threading
+
 import numpy as np
 from max.driver import Buffer
 from max.dtype import DType
@@ -34,6 +38,49 @@ def upload(raw: np.ndarray, dtype: DType, dev) -> Tensor:
     return Tensor.from_dlpack(buf).to(dev)
 
 
+def prefetch(path, chunk: int = 64 << 20) -> threading.Thread:
+    """Bring a checkpoint into the page cache from a background thread.
+
+    The loaders read through an mmap, and their page faults fetch a cold
+    file at ~100 MB/s from a SATA SSD that does 237 MB/s sequentially. This
+    reads ahead of them: sendfile to /dev/null is the kernel's sequential
+    read path without a copy, so a file already in the cache costs ~1 s."""
+    def run() -> None:
+        try:
+            with open(path, "rb", buffering=0) as f, open(os.devnull, "wb", buffering=0) as null:
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+                offset = 0
+                while (sent := os.sendfile(null.fileno(), f.fileno(), offset, chunk)) > 0:
+                    offset += sent
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def forget(path) -> int:
+    """Unmap this process's resident pages of a read-only mmapped checkpoint;
+    returns the bytes of address space covered.
+
+    Once a model is on the card, the pages its loader read stay mapped and
+    referenced, and the kernel then prefers to evict any other file's
+    cache, e.g. the text tower's 12.8 GiB the next prompt needs. Unmapped,
+    they are ordinary page cache, evicted oldest first. Any later read of
+    the mapping faults its pages back in."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    real, covered = os.path.realpath(path), 0
+    with open("/proc/self/maps") as maps:
+        for line in maps:
+            parts = line.split(None, 5)
+            if len(parts) == 6 and parts[5].rstrip("\n") == real and parts[1].startswith("r-"):
+                start, end = (int(x, 16) for x in parts[0].split("-"))
+                if libc.madvise(ctypes.c_void_p(start), ctypes.c_size_t(end - start), 4) == 0:  # MADV_DONTNEED
+                    covered += end - start
+    return covered
+
+
 class BlockWeights:
     """`blocks[i]` is one block's inputs in graph order: (host array, dtype)."""
 
@@ -45,8 +92,12 @@ class BlockWeights:
     def __len__(self) -> int:
         return len(self.blocks)
 
-    def _upload(self, i: int) -> list[Tensor]:
-        return [upload(a, dtype, self.dev) for a, dtype in self.blocks[i]]
+    def _upload(self, i: int, positions=None) -> list[Tensor]:
+        block = self.blocks[i]
+        return [upload(*block[j], self.dev) for j in (range(len(block)) if positions is None else positions)]
 
-    def device(self, i: int) -> list[Tensor]:
-        return self._device[i] if self._device is not None else self._upload(i)
+    def device(self, i: int, positions=None) -> list[Tensor]:
+        """Block i's inputs on the device, or only those at `positions`."""
+        if self._device is None:
+            return self._upload(i, positions)
+        return self._device[i] if positions is None else [self._device[i][j] for j in positions]

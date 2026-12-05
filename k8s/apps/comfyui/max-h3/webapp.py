@@ -3,17 +3,20 @@
 
     ./run.sh webapp.py            # http://127.0.0.1:8191 (PORT=... to change)
 
-Nothing stays resident between jobs: each job runs pipeline.render, which
-loads the text tower (only for a prompt not yet encoded; conditionings are
-cached here), then the DiT, then the VAE, releasing each before the next.
-So the GPU is free between jobs. Each job runs in its own process
-(h3_job.py): a previous job's memory state fragments the card, and a fresh
-process is the reliable way to get the whole card back. The server itself
-never touches the GPU. A job takes ~30 s warm; the first job at a new size
-compiles the DiT for it (minutes cold, cached after). One worker thread
-drains the queue; the page polls /queue. Images and their JSON go to
-H3_WEB_OUT (default ~/disks/1TB-2024/ai/output/h3-max), outside the repo.
-Local and unauthenticated: binds 127.0.0.1 only.
+The server itself never touches the GPU. Jobs run in a GPU process
+(h3_worker.py) that stays resident for one image size: the DiT, the VAE
+decoder and, once a new prompt needs it, the streamed text tower. A re-roll
+then costs its sampling and decode (~1.3 s at 1024x1536, ~2.5 s at 2048^2)
+instead of a model load; conditionings are cached on disk. The process is
+replaced when a job asks for another size (a second size's DiT in the same
+process fragments the pool) and stopped after H3_WEB_IDLE seconds without
+work (default 300), which gives the card back to other GPU users.
+H3_WEB_POOL is the share of the free GPU memory MAX takes as its pool
+(default 95: 13.5 GiB beside the desktop, where MAX's own default is 12.75). The first
+job at a new size compiles the DiT for it (minutes cold, cached after). One
+worker thread drains the queue; the page polls /queue. Images and their JSON
+go to H3_WEB_OUT (default ~/disks/1TB-2024/ai/output/h3-max), outside the
+repo. Local and unauthenticated: binds 127.0.0.1 only.
 """
 import itertools
 import json
@@ -44,6 +47,8 @@ HISTORY = 50             # finished jobs kept in /queue
 COND = AI / "cache/h3-cond"  # prompt conditionings (.npy, ~0.5 MB each), shared by all jobs
 SHIFT = 12.0             # MiniMaxH3SigmaShift: the 2-step pDMD recipe (talos-config-e6rx.10)
 MAX_STEPS = 4            # the LoRA card's 2-4 step range
+IDLE = float(os.environ.get("H3_WEB_IDLE", 300))  # seconds the models stay on the card after the last job
+POOL = int(os.environ.get("H3_WEB_POOL", 95))     # % of the free GPU memory for MAX's pool
 PATHS = dict(
     dit=M / "diffusion_models/minimax_h3_image_pdmd2_nvfp4_gridsr.safetensors",
     te=M / "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
@@ -54,51 +59,127 @@ class Cancelled(Exception):
     pass
 
 
-def generate(job: dict) -> dict:
-    """Runs on the worker thread: one h3_job.py process per job."""
-    p = job["params"]
-    stamp = f"{int(time.time() * 1000)}_{p['seed']}"
-    name = stamp + ".png"
-    spec = dict(paths={k: str(v) for k, v in PATHS.items()}, prompt=p["prompt"], seed=p["seed"],
-                width=p["width"], height=p["height"], steps=p["steps"], shift=SHIFT, attn="int8",
-                cache=str(COND), png=str(OUT / name))
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-        json.dump(spec, f)
-        spec_path = f.name
-    errors = tempfile.NamedTemporaryFile("w+", suffix=".log", delete=False)
-    times = None
-    try:
-        proc = subprocess.Popen([sys.executable, str(HERE / "h3_job.py"), spec_path],
-                                stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1)
-        with cv:
-            job["proc"] = proc
-            cancelled = job.get("cancel")
-        if cancelled:
-            proc.kill()
-        for line in proc.stdout:
-            line = line.rstrip("\n")
-            if line.startswith("PROGRESS "):
-                stage, _, step = line[len("PROGRESS "):].partition("|")
-                job["phase"], job["step"] = stage, int(step) if step else None
-            elif line.startswith("DONE "):
-                times = json.loads(line[5:])
-            elif line.startswith("LOG "):
-                print("  " + line[4:], flush=True)
-        code = proc.wait()
+class Resident:
+    """The GPU process: h3_worker.py, resident for one image size."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.size, self.ready = (width, height), False
+        spec = dict(paths={k: str(v) for k, v in PATHS.items()}, width=width, height=height, shift=SHIFT,
+                    attn="int8", cache=str(COND), pool_percent=POOL)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(spec, f)
+            self.spec = f.name
+        self.errors = tempfile.NamedTemporaryFile("w+", suffix=".log", delete=False)
+        self.lock = threading.Lock()  # stdin: the worker thread sends jobs, an HTTP thread cancels
+        self.proc = subprocess.Popen([sys.executable, str(HERE / "h3_worker.py"), self.spec], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=self.errors, text=True, bufsize=1)
+        print(f"  GPU process {self.proc.pid} for {width}x{height}", flush=True)
+
+    def send(self, msg: dict) -> None:
+        with self.lock:
+            try:
+                self.proc.stdin.write(json.dumps(msg) + "\n")
+                self.proc.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass  # it died or was stopped; run() reports that
+
+    def cancel(self, jid: int) -> None:
+        """Between sampling steps or text layers once the models are loaded;
+        a load or compile is not interruptible, so then the process goes."""
+        if self.ready:
+            self.send({"cancel": jid})
+        else:
+            self.proc.kill()
+
+    def run(self, job: dict, png: Path) -> dict:
+        """One job; returns its stage times. Raises when the process is gone."""
+        p = job["params"]
+        if not self.ready:
+            job["phase"] = "loading the model"
+        self.send(dict(id=job["id"], prompt=p["prompt"], seed=p["seed"], steps=p["steps"], png=str(png)))
+        for line in self.proc.stdout:
+            word, _, rest = line.rstrip("\n").partition(" ")
+            if word == "READY":
+                self.ready = True
+            elif word == "PROGRESS":
+                jid, _, at = rest.partition(" ")
+                stage, _, step = at.partition("|")
+                if int(jid) == job["id"]:
+                    job["phase"], job["step"] = stage, int(step) if step else None
+            elif word == "DONE":
+                jid, _, times = rest.partition(" ")
+                if int(jid) == job["id"]:
+                    return json.loads(times)
+            elif word == "CANCELLED":
+                if int(rest) == job["id"]:
+                    raise Cancelled()
+            else:
+                print("  " + line.rstrip("\n"), flush=True)
+        self.proc.wait()
         if job.get("cancel"):
             raise Cancelled()
-        if code != 0 or times is None:
-            errors.seek(0)
-            text = errors.read()
-            cut = text.rfind("Error")
-            raise RuntimeError((text[cut:] if cut >= 0 else text[-300:]).strip()[:300] or f"exit {code}")
-    finally:
-        errors.close()
-        for path in (spec_path, errors.name):
+        self.errors.seek(0)
+        text = self.errors.read()
+        cut = text.rfind("Error")
+        raise RuntimeError((text[cut:] if cut >= 0 else text[-300:]).strip()[:300] or f"exit {self.proc.returncode}")
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def stop(self) -> None:
+        """Closing stdin ends it; the card is free when this returns."""
+        with self.lock:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+        try:
+            self.proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.errors.close()
+        for path in (self.spec, self.errors.name):
             try:
                 os.unlink(path)
             except OSError:
                 pass
+
+
+resident: Resident | None = None
+
+
+def release() -> None:
+    global resident
+    with cv:
+        gone, resident = resident, None
+    if gone is not None:
+        gone.stop()
+
+
+def generate(job: dict) -> dict:
+    """Runs on the worker thread: the job goes to the resident GPU process,
+    which is started, or replaced, when the size is not the one it holds."""
+    global resident
+    p = job["params"]
+    name = f"{int(time.time() * 1000)}_{p['seed']}.png"
+    if resident is not None and (resident.size != (p["width"], p["height"]) or not resident.alive()):
+        release()
+    with cv:
+        if job.get("cancel"):
+            raise Cancelled()
+        if resident is None:
+            resident = Resident(p["width"], p["height"])
+        gpu = resident
+    try:
+        times = gpu.run(job, OUT / name)
+    except Cancelled:
+        if not gpu.alive():
+            release()
+        raise
+    except Exception:
+        release()
+        raise
     meta = dict(file=name, **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height")},
                 loras=[], tags=list(p.get("tags", [])), lora_notes=[], times=times,
                 model="minimax-h3-image pdmd2 nvfp4")
@@ -114,11 +195,20 @@ cv = threading.Condition()
 
 
 def worker():
+    idle_since = time.monotonic()
     while True:
         with cv:
             while not (job := next((j for j in jobs.values() if j["status"] == "queued"), None)):
-                cv.wait()
-            job["status"], job["started"] = "running", time.time()
+                left = None if resident is None else IDLE - (time.monotonic() - idle_since)
+                if left is not None and left <= 0:
+                    break
+                cv.wait(left)
+            if job is not None:
+                job["status"], job["started"] = "running", time.time()
+        if job is None:
+            release()
+            print(f"  idle for {IDLE:.0f}s: GPU released", flush=True)
+            continue
         try:
             meta = generate(job)
             status, extra = "done", {"meta": meta}
@@ -134,10 +224,11 @@ def worker():
             finished = [i for i, j in jobs.items() if j["status"] in ("done", "error", "cancelled")]
             for i in finished[:-HISTORY]:
                 del jobs[i]
+        idle_since = time.monotonic()
 
 
 def public(job: dict) -> dict:
-    return {k: v for k, v in job.items() if k not in ("cancel", "proc")}
+    return {k: v for k, v in job.items() if k != "cancel"}
 
 
 def enqueue(params: dict, count: int) -> list[int]:
@@ -162,8 +253,8 @@ def cancel(jid: int | None) -> int:
                     j.update(status="cancelled", finished=time.time())
                 else:
                     j["cancel"] = True
-                    if j.get("proc") is not None:
-                        j["proc"].kill()  # the job's process holds the GPU
+                    if resident is not None:
+                        resident.cancel(j["id"])
                 n += 1
     return n
 
@@ -254,3 +345,5 @@ try:
     worker()
 except KeyboardInterrupt:
     pass
+finally:
+    release()

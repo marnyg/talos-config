@@ -310,7 +310,12 @@ class VAEDecoder:
         xs = [self.embed(stream.upload(tokens[i:i + self.batch], FP32, self.dev)) for i in range(0, n, self.batch)]
         for i in range(len(self.weights)):
             weights = self.weights.device(i)
-            xs = [self.block(x, self.cos, self.sin, *weights) for x in xs]
+            for j in range(len(xs)):
+                xs[j] = self.block(xs[j], self.cos, self.sin, *weights)
+                # Executions are queued: unsynchronized, every chunk's 86 MB
+                # arena is alive at once (1.3 GB for the 121 tiles of 2048^2),
+                # which does not fit beside a resident DiT.
+                self.dev.synchronize()
         out = np.concatenate([self.head(x).to_numpy() for x in xs])
         self.times["blocks"] = time.monotonic() - t0
         out = out.reshape(n, TILE, TILE, 3, PATCH, PATCH).transpose(0, 3, 1, 4, 2, 5)

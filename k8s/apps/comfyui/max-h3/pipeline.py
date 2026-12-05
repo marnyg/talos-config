@@ -142,6 +142,7 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
     """
     import gc
 
+    import stream
     import text
     import vae
 
@@ -153,6 +154,7 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
     t_text = 0.0
     if need:
         progress("text encoder")
+        stream.prefetch(paths["te"])
         encoder = text.TextEncoder(paths["te"], dev)
         for prompt in need:
             progress("text encoder")
@@ -164,6 +166,7 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
         log(f"text: {len(need)} prompt(s) in {t_text:.1f}s; released")
 
     progress("loading the model")
+    stream.prefetch(paths["dit"])
     dit = DiT(paths["dit"], dev, latent_hw=(h, w), attn=attn)
     latents, t_sample = [], []
     for job in jobs:

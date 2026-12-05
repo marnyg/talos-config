@@ -188,7 +188,7 @@ def generate(job: dict, save: bool = True) -> dict:
     if not save:
         return {}
     name = f"{int(time.time() * 1000)}_{p['seed']}.png"
-    Image.fromarray(img).save(OUT / name)
+    Image.fromarray(img).save(OUT / name, compress_level=3)  # a third of level 6's time, 6% more bytes
     meta = dict(file=name, **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height")},
                 loras=[list(x) for x in p["loras"]], tags=list(p.get("tags", [])), lora_notes=lora_state["notes"] if p["loras"] else [],
                 times={k: round(v, 2) for k, v in t.items()})
@@ -201,6 +201,13 @@ def generate(job: dict, save: bool = True) -> dict:
 cond_cache["warm-up"] = np.zeros((1, 16, 4096), dtype=np.float32)
 generate({"params": dict(prompt="warm-up", seed=0, steps=1, width=1024, height=1024, loras=())}, save=False)
 cond_cache.clear()
+# Then what the first job would otherwise wait for (12-32 s and 4-14 s in the
+# first jobs of 2026-12-01): the text encoder, and the page's default LoRA
+# selection packed and on the card.
+encode("warm-up")
+cond_cache.clear()
+if lora_file(TURBO).exists():
+    lora_inputs(((TURBO, 1.0),))
 
 # ---- queue -------------------------------------------------------------------
 

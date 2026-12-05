@@ -17,7 +17,11 @@ row and stays on the host.
 leaves 0.75 GiB at 2048^2, so one layer is compiled with its weights as
 inputs and the 50 layers stream through it (stream.py): a PCIe copy of the
 whole tower per prompt (~17 GiB/s here), each BF16 weight alive for one
-GEMM. Nor does it take host memory of its own: the layers are views of the
+GEMM. A layer is three graphs run four times (attention, the MLP's gate and
+up projections, its down projection) with a synchronize after each: memory
+freed inside one execution is reusable only after the next synchronize, so
+as one graph a layer held all ~1 GiB of its dequantized weights at once,
+and that does not fit beside a resident DiT (h3_worker.py). Nor does it take host memory of its own: the layers are views of the
 checkpoint's mmap, uploaded as stored (kernels/h3_text.mojo dequantizes
 ComfyUI's layout), so the tower lives in the page cache and is re-read
 from disk if the cache was needed for something else. The GEMM with the
@@ -101,8 +105,20 @@ def _rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     return F.concat([first * cos - second * sin, first * sin + second * cos], axis=-1)
 
 
-class Layer(Module[..., tuple[Tensor, Tensor]]):
-    """One Qwen3 decoder layer; every weight is an input (layer_inputs())."""
+# Positions in layer_inputs() of each graph's weights.
+ATTENTION_WEIGHTS = (0, 1, 2, *range(4, 17))  # in/q/k norms, then q, k, v, o_pre, o
+GATE_WEIGHTS = (3, 17, 18, 19)                # post-attention norm, then the projection
+UP_WEIGHTS = (3, 20, 21, 22)
+DOWN_WEIGHTS = (23, 24, 25, 26)               # down_pre, down
+
+
+def _types(device, positions) -> tuple[TensorType, ...]:
+    inputs = layer_inputs()
+    return tuple(TensorType(inputs[i][1], inputs[i][2], device) for i in positions)
+
+
+class Attention(Module[..., Tensor]):
+    """A Qwen3 decoder layer's attention half: x -> x + o_proj(attention)."""
 
     def input_types(self, device) -> tuple[TensorType, ...]:
         return (
@@ -110,14 +126,12 @@ class Layer(Module[..., tuple[Tensor, Tensor]]):
             TensorType(FP32, ["seq", HEAD_DIM // 2], device),
             TensorType(FP32, ["seq", HEAD_DIM // 2], device),
             TensorType(FP32, ["seq", "seq"], device),  # additive causal mask
-        ) + tuple(TensorType(dtype, shape, device) for _, dtype, shape in layer_inputs())
+        ) + _types(device, ATTENTION_WEIGHTS)
 
-    def forward(self, x: Tensor, cos: Tensor, sin: Tensor, mask: Tensor, *w: Tensor) -> tuple[Tensor, Tensor]:
-        in_norm, q_norm, k_norm, post_norm = w[:4]
-        q_w, k_w, v_w = w[4:7], w[7:10], w[10:13]
-        o_pre, o_w = w[13], w[14:17]
-        gate_w, up_w = w[17:20], w[20:23]
-        down_pre, down_w = w[23], w[24:27]
+    def forward(self, x: Tensor, cos: Tensor, sin: Tensor, mask: Tensor, *w: Tensor) -> Tensor:
+        in_norm, q_norm, k_norm = w[:3]
+        q_w, k_w, v_w = w[3:6], w[6:9], w[9:12]
+        o_pre, o_w = w[12], w[13:16]
         seq = x.shape[0]
         group = HEADS // KV_HEADS
 
@@ -137,13 +151,35 @@ class Layer(Module[..., tuple[Tensor, Tensor]]):
         p = F.softmax((q @ k) * math.sqrt(1.0 / HEAD_DIM) + mask, axis=-1)
         attn = F.reshape(F.permute(F.reshape(p @ v, [HEADS, seq, HEAD_DIM]), [1, 0, 2]), [seq, HEADS * HEAD_DIM])
         attn = attn.cast(BF16)
-        x = x + _linear(attn * o_pre, *o_w, after=attn)
+        return x + _linear(attn * o_pre, *o_w, after=attn)
 
+
+class MlpIn(Module[..., Tensor]):
+    """gate_proj or up_proj of the post-attention norm: the same graph, run
+    once with each projection's weights."""
+
+    def input_types(self, device) -> tuple[TensorType, ...]:
+        return (TensorType(BF16, ["seq", HIDDEN], device),) + _types(device, GATE_WEIGHTS)
+
+    def forward(self, x: Tensor, post_norm: Tensor, *w: Tensor) -> Tensor:
         h = rms_norm(x, post_norm, EPS)
-        gate = _linear(h, *gate_w, after=h)
-        up = _linear(h, *up_w, after=gate)
-        x = x + _linear((F.silu(gate) * up) * down_pre, *down_w, after=up)
-        return x, x.cast(FP32)  # FP32 for the host: an eager cast would compile a graph
+        return _linear(h, *w, after=h)
+
+
+class MlpOut(Module[..., tuple[Tensor, Tensor]]):
+    """x + down_proj(silu(gate) * up), and the same in FP32 for the host (an
+    eager cast would compile a graph)."""
+
+    def input_types(self, device) -> tuple[TensorType, ...]:
+        return (
+            TensorType(BF16, ["seq", HIDDEN], device),
+            TensorType(BF16, ["seq", FFN], device),
+            TensorType(BF16, ["seq", FFN], device),
+        ) + _types(device, DOWN_WEIGHTS)
+
+    def forward(self, x: Tensor, gate: Tensor, up: Tensor, down_pre: Tensor, *w: Tensor) -> tuple[Tensor, Tensor]:
+        x = x + _linear((F.silu(gate) * up) * down_pre, *w, after=up)
+        return x, x.cast(FP32)
 
 
 def rope_tables(seq: int) -> tuple[np.ndarray, np.ndarray]:
@@ -175,12 +211,22 @@ class TextEncoder:
                    for name, dtype, shape in layer_inputs()] for i in range(layers)]
         self.weights = stream.BlockWeights(blocks, dev, resident=resident)
         with F.lazy():
-            layer = Layer()
-            layer.to(dev)
-        self.layer = layer.compile(*layer.input_types(dev), custom_extensions=KERNELS)
+            parts = Attention(), MlpIn(), MlpOut()
+            for part in parts:
+                part.to(dev)
+        self.attention, self.mlp_in, self.mlp_out = (
+            part.compile(*part.input_types(dev), custom_extensions=KERNELS) for part in parts)
         self.times: dict[str, float] = {}
         print(f"text encoder ({layers} layers, {self.weights.bytes / 2**30:.1f} GiB "
               f"{'resident' if resident else 'streamed'}) ready in {time.monotonic() - t0:.1f}s", flush=True)
+
+    def _run(self, graph, layer: int, positions, *inputs):
+        out = graph(*inputs, *self.weights.device(layer, positions))
+        # The first synchronize waits for the execution, which is what lets
+        # go of its weights and temporaries; they are reusable after another.
+        self.dev.synchronize()
+        self.dev.synchronize()
+        return out
 
     def tokenize(self, prompt: str) -> list[int]:
         """ComfyUI's SDTokenizer with weights disabled: escaped parentheses
@@ -202,7 +248,11 @@ class TextEncoder:
         fixed = [stream.upload(a, FP32, self.dev) for a in (cos, sin, mask)]
         x = stream.upload(stream.bf16_bits(self.embed_rows(ids)), BF16, self.dev)
         for i in range(len(self.weights)):
-            x, x32 = self.layer(x, *fixed, *self.weights.device(i))
+            x = self._run(self.attention, i, ATTENTION_WEIGHTS, x, *fixed)
+            gate = self._run(self.mlp_in, i, GATE_WEIGHTS, x)
+            up = self._run(self.mlp_in, i, UP_WEIGHTS, x)
+            x, x32 = self._run(self.mlp_out, i, DOWN_WEIGHTS, x, gate, up)
+            del gate, up
             if tap is not None:
                 tap(i, x32)
         out = x32.to_numpy()[None]

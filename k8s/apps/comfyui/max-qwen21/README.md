@@ -53,8 +53,11 @@ the RTX 5070 Ti beside the desktop, NVFP4, 4 steps:
 | 1024² | 1.55 s | 0.96 s (tiled, so the encoder stays) | 0.02 s |
 | 1536² | 4.6 s | 2.2 s | +8 s (encoder evicted, reloaded for the next one) |
 
-Startup ~20 s with MAX's compile cache warm; the first-ever compile of the
-rank-128 DiT graph takes ~4.5 min, the encoder and VAE ~1 min each.
+Startup loads the text encoder and packs the Turbo LoRA too, so the first
+job is as fast as the rest (it used to wait 12-32 s for the encoder and
+4-14 s for the pack; `talos-config-wt50`). Before that, startup was ~20 s
+with MAX's compile cache warm; the first-ever compile of the rank-128 DiT
+graph takes ~4.5 min, the encoder and VAE ~1 min each.
 
 ## The DiT (`qwen21.py`)
 
