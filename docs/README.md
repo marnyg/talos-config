@@ -58,8 +58,10 @@ In monorepos, services/apps/packages may have their own `docs/` mirroring this l
   from Gadgetbridge on the phone through a Syncthing folder; a courier
   CronJob copies them into a write-only receiver. A read side beside
   it decodes them into series for the Grafana dashboard "Health /
-  Garmin" (`psv6`). Only
+  Garmin" (`psv6`).
   [`desired-state/domain-model.md`](../health/docs/desired-state/domain-model.md)
-  so far. Deployed from `k8s/apps/health/`; no Ingress.
+  and one decision, its ADR-0001 (`health/docs/technical/adrs/`: what
+  the read side serves and who can read it). Deployed from
+  `k8s/apps/health/`; no Ingress.
 
 <!-- e.g. - [config-server](../config-server/docs/) -->

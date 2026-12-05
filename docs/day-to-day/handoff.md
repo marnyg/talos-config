@@ -48,8 +48,9 @@
 
 - health: own pages (sleep stages, activity maps) are the second half
   of `psv6`'s ask — the JSON API is shaped for them; nothing built.
-  Types 44/72/74/79 FIT files (Garmin "metrics", undocumented) decode
-  to nothing. `5kpj`/`eyib` look done and are still in_progress.
+  That is `mt8y`; maps need positions, which health ADR-0001
+  (Proposed, owner to accept) withholds. Types 44/72/74/79 FIT files
+  (Garmin "metrics", undocumented) decode to nothing.
 
 - **H3's text tower beside the DiT needs MAX's 13.5 GiB pool**: with the
   desktop at ~1.75 GiB of VRAM instead of ~1.55 the pool is 13.25 and a new

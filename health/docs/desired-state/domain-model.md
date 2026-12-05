@@ -108,8 +108,8 @@ watch ──BLE──> Gadgetbridge ──export zip──> Syncthing folder ─
    volume only by the owner's hand. Reading is a separate, deliberate
    surface — its own container, port and Service — and it serves
    derived values only: no file, no position.
-   _(Amended 2026-12-05, task `psv6`; was "reading is … task psv6, not
-   a default".)_ **Who can read, stated so it is not mistaken for
+   _(Amended 2026-12-05, task `psv6`, ADR-0001 of this scope; was
+   "reading is … task psv6, not a default".)_ **Who can read, stated so it is not mistaken for
    more:** the read side wants a bearer token only Grafana holds, but
    Grafana takes any pod's word for who it is (ADR-0041: no
    NetworkPolicy on this CNI), so the derived series are readable by
