@@ -18,7 +18,9 @@
 //	health ingest -src DIR -to URL -source NAME
 //	    the courier. Runs beside the Syncthing volume (which no other
 //	    namespace can mount), opens every zip and loose .fit under
-//	    DIR and uploads what the archive does not have yet.
+//	    DIR and uploads what the archive does not have yet. It also
+//	    reads Garmin's account export as it is downloaded: the FIT
+//	    files there sit in zips inside the zip (-source garmin-export).
 //
 // Standard library only: no go.sum, nothing to vendor (vmpower's shape).
 package main

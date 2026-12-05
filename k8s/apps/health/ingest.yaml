@@ -76,6 +76,12 @@ spec:
                   mountPath: /sync
                   subPath: gadgetbridge
                   readOnly: true
+                # A compressed zip inside a zip is spooled here before
+                # it can be read (health/ingest.go, nested). The
+                # Gadgetbridge export has none; this keeps one from
+                # failing the run on the read-only root if it ever does.
+                - name: tmp
+                  mountPath: /tmp
               resources:
                 requests:
                   cpu: 10m
@@ -86,3 +92,6 @@ spec:
             - name: sync
               persistentVolumeClaim:
                 claimName: syncthing-data
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

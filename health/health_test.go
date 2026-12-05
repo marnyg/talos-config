@@ -329,3 +329,77 @@ func TestIngestStopsWhenTheArchiveIsUnreachable(t *testing.T) {
 		t.Fatalf("tried %d files against a dead archive, want 1", tl.seen)
 	}
 }
+
+// zipBytes builds a zip in memory; method applies to every entry.
+func zipBytes(t *testing.T, method uint16, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: method})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write(body)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// Garmin's account export: the watch's files are in zips inside the
+// zip. Both ways such a part can be stored are read, and nothing is
+// opened two levels down.
+func TestIngestReadsZipsInsideAZip(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		method uint16
+	}{{"stored", zip.Store}, {"deflated", zip.Deflate}} {
+		t.Run(c.name, func(t *testing.T) {
+			a, srv := server(t)
+			src := t.TempDir()
+			deep := zipBytes(t, zip.Deflate, map[string][]byte{"deep.fit": fit("deep")})
+			part1 := zipBytes(t, zip.Deflate, map[string][]byte{
+				"owner@example.org_1.fit": fit("u1"),
+				"owner@example.org_2.fit": fit("u2"),
+				"again.zip":               deep,
+			})
+			part2 := zipBytes(t, zip.Deflate, map[string][]byte{"owner@example.org_3.fit": fit("u3")})
+			export := zipBytes(t, c.method, map[string][]byte{
+				"DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part1.zip": part1,
+				"DI_CONNECT/DI-Connect-Uploaded-Files/UploadedFiles_0-_Part2.zip": part2,
+				"DI_CONNECT/DI-Connect-Wellness/1_sleepData.json":                 []byte("{}"),
+				"DI_CONNECT/broken.zip": []byte("PK not a zip"),
+			})
+			if err := os.WriteFile(filepath.Join(src, "export.zip"), export, 0o640); err != nil {
+				t.Fatal(err)
+			}
+			cr := &courier{base: srv.URL, source: "garmin-export", http: srv.Client()}
+			tl, err := cr.run(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tl.stored != 3 || tl.zips != 3 || len(tl.errs) != 1 {
+				t.Fatalf("%s: %v", tl, tl.errs)
+			}
+			if !strings.Contains(tl.errs[0].Error(), "broken.zip") {
+				t.Fatalf("error does not name the broken part: %v", tl.errs[0])
+			}
+			for _, tag := range []string{"u1", "u2", "u3"} {
+				if !a.Has(sumOf(fit(tag))) {
+					t.Errorf("%s not archived", tag)
+				}
+			}
+			if a.Has(sumOf(fit("deep"))) {
+				t.Error("a zip two levels down was opened")
+			}
+			if s := a.Stats(); s.BySource["garmin-export"] != 3 {
+				t.Errorf("by_source = %v", s.BySource)
+			}
+			if tl, err = cr.run(src); err != nil || tl.stored != 0 || tl.had != 3 {
+				t.Fatalf("second run: %s (%v)", tl, err)
+			}
+		})
+	}
+}

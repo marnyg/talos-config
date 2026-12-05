@@ -91,39 +91,76 @@ func isFITName(name string) bool { return strings.EqualFold(filepath.Ext(name), 
 // run stops instead of failing once per file.
 type unreachable struct{ error }
 
+// maxNested bounds a zip found inside a zip when it has to be spooled
+// to a temporary file first (Garmin's export splits years of uploads
+// into parts of this kind).
+const maxNested = 8 << 30
+
+func isZipName(name string) bool { return strings.EqualFold(filepath.Ext(name), ".zip") }
+
 func (c *courier) zipFile(t *tally, path string) error {
-	zr, err := zip.OpenReader(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	zr, err := zip.NewReader(f, st.Size())
 	if err != nil {
 		// Also what a zip still being written looks like; the Job's
 		// retry is what tells a transient one from a broken one.
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	defer zr.Close()
 	t.zips++
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || !isFITName(f.Name) {
+	return c.entries(t, path, "", zr.File, f, true)
+}
+
+// entries offers every .fit entry of an opened zip. With nest set, a
+// zip entry is opened one level down as well: Garmin's account export
+// keeps the watch's files in DI-Connect-Uploaded-Files/*.zip inside the
+// export zip. where names the zip for error messages; prefix is put in
+// front of the entry name that the archive records.
+func (c *courier) entries(t *tally, where, prefix string, files []*zip.File, backing io.ReaderAt, nest bool) error {
+	for _, f := range files {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if nest && isZipName(f.Name) {
+			if err := c.nested(t, where, f, backing); err != nil {
+				var u unreachable
+				if errors.As(err, &u) {
+					return err
+				}
+				t.errs = append(t.errs, err)
+			}
+			continue
+		}
+		if !isFITName(f.Name) {
 			continue
 		}
 		if f.UncompressedSize64 > maxFile {
-			t.errs = append(t.errs, fmt.Errorf("%s!%s: %d bytes exceeds the %d limit", path, f.Name, f.UncompressedSize64, maxFile))
+			t.errs = append(t.errs, fmt.Errorf("%s!%s: %d bytes exceeds the %d limit", where, f.Name, f.UncompressedSize64, maxFile))
 			continue
 		}
 		rc, err := f.Open()
 		if err != nil {
-			t.errs = append(t.errs, fmt.Errorf("%s!%s: %w", path, f.Name, err))
+			t.errs = append(t.errs, fmt.Errorf("%s!%s: %w", where, f.Name, err))
 			continue
 		}
 		body, err := io.ReadAll(io.LimitReader(rc, maxFile+1))
 		rc.Close()
 		if err != nil {
-			t.errs = append(t.errs, fmt.Errorf("%s!%s: %w", path, f.Name, err))
+			t.errs = append(t.errs, fmt.Errorf("%s!%s: %w", where, f.Name, err))
 			continue
 		}
 		if len(body) > maxFile {
-			t.errs = append(t.errs, fmt.Errorf("%s!%s: larger than its header says", path, f.Name))
+			t.errs = append(t.errs, fmt.Errorf("%s!%s: larger than its header says", where, f.Name))
 			continue
 		}
-		if err := c.offer(t, f.Name, body); err != nil {
+		if err := c.offer(t, prefix+f.Name, body); err != nil {
 			var ue *url.Error
 			if errors.As(err, &ue) {
 				return unreachable{err}
@@ -134,8 +171,58 @@ func (c *courier) zipFile(t *tally, path string) error {
 	return nil
 }
 
-// run walks src: every *.zip is opened for its .fit entries, every
-// loose *.fit is offered as it is. Dot-names are skipped — Syncthing's
+// nested opens a zip stored as an entry of another. Stored without
+// compression (the usual case for a zip in a zip) it is read in place;
+// otherwise it is spooled to a temporary file, because a zip is read
+// from its end and an entry is only a forward stream.
+func (c *courier) nested(t *tally, where string, f *zip.File, backing io.ReaderAt) error {
+	at := where + "!" + f.Name
+	var (
+		ra   io.ReaderAt
+		size int64
+	)
+	if f.Method == zip.Store {
+		off, err := f.DataOffset()
+		if err != nil {
+			return fmt.Errorf("%s: %w", at, err)
+		}
+		size = int64(f.CompressedSize64)
+		ra = io.NewSectionReader(backing, off, size)
+	} else {
+		if f.UncompressedSize64 > maxNested {
+			return fmt.Errorf("%s: %d bytes exceeds the %d limit for a nested zip", at, f.UncompressedSize64, maxNested)
+		}
+		tmp, err := os.CreateTemp("", "health-nested-*.zip")
+		if err != nil {
+			return fmt.Errorf("%s: %w", at, err)
+		}
+		defer os.Remove(tmp.Name())
+		defer tmp.Close()
+		rc, err := f.Open()
+		if err != nil {
+			return fmt.Errorf("%s: %w", at, err)
+		}
+		size, err = io.Copy(tmp, io.LimitReader(rc, maxNested+1))
+		rc.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", at, err)
+		}
+		if size > maxNested {
+			return fmt.Errorf("%s: larger than its header says", at)
+		}
+		ra = tmp
+	}
+	zr, err := zip.NewReader(ra, size)
+	if err != nil {
+		return fmt.Errorf("%s: %w", at, err)
+	}
+	t.zips++
+	return c.entries(t, at, f.Name+"!", zr.File, ra, false)
+}
+
+// run walks src: every *.zip is opened for its .fit entries (and for
+// the zips inside it, one level down), every loose *.fit is offered as
+// it is. Dot-names are skipped — Syncthing's
 // .stfolder, .stversions and .syncthing.*.tmp live there, and a
 // half-received file must not be read.
 func (c *courier) run(src string) (*tally, error) {
@@ -155,7 +242,7 @@ func (c *courier) run(src string) (*tally, error) {
 			return nil
 		}
 		switch {
-		case strings.EqualFold(filepath.Ext(name), ".zip"):
+		case isZipName(name):
 			if err := c.zipFile(t, path); err != nil {
 				var u unreachable
 				if errors.As(err, &u) {
