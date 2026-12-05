@@ -1,0 +1,44 @@
+# Router memory pages, to ntfy through the existing Alertmanager route.
+# Input: openwrt-scrapeconfig.yaml (job="openwrt").
+#
+# Why memory, and why these numbers: the MX4200 has ~370 MB, and its
+# ath11k driver pins page-allocator memory under WiFi traffic that only
+# a reboot releases (openwrt repo, NOTES.md). The image's halved RX
+# rings make that plateau instead of eating the box; on that kmod
+# MemAvailable bottomed at ~65 MiB over the two days before these rules
+# (watchdog stats.log, 44 d uptime). Unpatched it sat at ~8 MiB before
+# OOM kills, so:
+#   RouterMemoryLow       < 24 MiB for 15 m: well under the patched
+#                         floor. The fix is not holding (new kmod,
+#                         unpatched image flashed) or something else
+#                         grew. Plan a reboot; dashboard "Router /
+#                         OpenWrt" says which memory band grew.
+#   RouterMemoryCritical  < 10 MiB for 5 m: OOM kills (hostapd,
+#                         dnsmasq) are next, which drops WiFi or DNS for
+#                         the whole LAN. Reboot now.
+# The router or its exporter going away is the chart's TargetDown
+# (job="openwrt"), not repeated here.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: openwrt
+  namespace: monitoring
+spec:
+  groups:
+    - name: openwrt
+      rules:
+        - alert: RouterMemoryLow
+          expr: node_memory_MemAvailable_bytes{job="openwrt"} < 24 * 1024 * 1024
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "Router {{ $labels.instance }} low on memory ({{ $value | humanize1024 }}B available)"
+            description: "MemAvailable on the OpenWrt router has been under 24 MiB for 15 m; the patched ath11k image normally bottoms around 65 MiB. Check the Router / OpenWrt dashboard's memory breakdown and plan a reboot (ssh root@10.0.0.1 reboot)."
+
+        - alert: RouterMemoryCritical
+          expr: node_memory_MemAvailable_bytes{job="openwrt"} < 10 * 1024 * 1024
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: "Router {{ $labels.instance }} about to OOM ({{ $value | humanize1024 }}B available)"
+            description: "MemAvailable on the OpenWrt router is under 10 MiB; OOM kills of hostapd/dnsmasq (WiFi or DNS down for the LAN) are next. Reboot it: ssh root@10.0.0.1 reboot."

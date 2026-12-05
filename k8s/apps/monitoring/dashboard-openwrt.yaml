@@ -10,7 +10,9 @@
 # climbing with traffic and never coming down is the leak; Available
 # heading for zero is the OOM.
 #
-# WiFi stations are listed by MAC: the exporter has no lease names.
+# WiFi stations are named by joining their MAC to the router's DHCP
+# leases (dhcp_lease_info, a collector the openwrt image adds): the
+# lease hostname, else the lease IP, else the MAC (static-IP clients).
 #
 # The JSON is generated — edit dashboard-openwrt.py next to this file
 # and re-run `python3 dashboard-openwrt.py`; the Grafana UI is for
@@ -1526,8 +1528,8 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "wifi_station_signal_dbm{job=\"openwrt\",instance=~\"$instance\"}",
-              "legendFormat": "{{mac}} ({{ifname}})"
+              "expr": "label_replace(label_replace(label_replace((wifi_station_signal_dbm{job=\"openwrt\",instance=~\"$instance\"} * on (mac) group_left (hostname, ip) topk by (mac) (1, dhcp_lease_info{job=\"openwrt\",instance=~\"$instance\"})) or on (mac, ifname) wifi_station_signal_dbm{job=\"openwrt\",instance=~\"$instance\"}, \"client\", \"$1\", \"mac\", \"(.+)\"), \"client\", \"$1\", \"ip\", \"(.+)\"), \"client\", \"$1\", \"hostname\", \"(.+)\")",
+              "legendFormat": "{{client}} ({{ifname}})"
             }
           ],
           "fieldConfig": {
@@ -1583,7 +1585,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "max by (mac, ifname) (wifi_station_signal_dbm{job=\"openwrt\",instance=~\"$instance\"})",
+              "expr": "max by (client, ip, mac, ifname) (label_replace(label_replace(label_replace((wifi_station_signal_dbm{job=\"openwrt\",instance=~\"$instance\"} * on (mac) group_left (hostname, ip) topk by (mac) (1, dhcp_lease_info{job=\"openwrt\",instance=~\"$instance\"})) or on (mac, ifname) wifi_station_signal_dbm{job=\"openwrt\",instance=~\"$instance\"}, \"client\", \"$1\", \"mac\", \"(.+)\"), \"client\", \"$1\", \"ip\", \"(.+)\"), \"client\", \"$1\", \"hostname\", \"(.+)\"))",
               "legendFormat": "",
               "instant": true,
               "range": false,
@@ -1595,7 +1597,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "max by (mac, ifname) (wifi_station_receive_kilobits_per_second{job=\"openwrt\",instance=~\"$instance\"})",
+              "expr": "max by (client, ip, mac, ifname) (label_replace(label_replace(label_replace((wifi_station_receive_kilobits_per_second{job=\"openwrt\",instance=~\"$instance\"} * on (mac) group_left (hostname, ip) topk by (mac) (1, dhcp_lease_info{job=\"openwrt\",instance=~\"$instance\"})) or on (mac, ifname) wifi_station_receive_kilobits_per_second{job=\"openwrt\",instance=~\"$instance\"}, \"client\", \"$1\", \"mac\", \"(.+)\"), \"client\", \"$1\", \"ip\", \"(.+)\"), \"client\", \"$1\", \"hostname\", \"(.+)\"))",
               "legendFormat": "",
               "instant": true,
               "range": false,
@@ -1607,7 +1609,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "max by (mac, ifname) (wifi_station_transmit_kilobits_per_second{job=\"openwrt\",instance=~\"$instance\"})",
+              "expr": "max by (client, ip, mac, ifname) (label_replace(label_replace(label_replace((wifi_station_transmit_kilobits_per_second{job=\"openwrt\",instance=~\"$instance\"} * on (mac) group_left (hostname, ip) topk by (mac) (1, dhcp_lease_info{job=\"openwrt\",instance=~\"$instance\"})) or on (mac, ifname) wifi_station_transmit_kilobits_per_second{job=\"openwrt\",instance=~\"$instance\"}, \"client\", \"$1\", \"mac\", \"(.+)\"), \"client\", \"$1\", \"ip\", \"(.+)\"), \"client\", \"$1\", \"hostname\", \"(.+)\"))",
               "legendFormat": "",
               "instant": true,
               "range": false,
@@ -1619,7 +1621,7 @@ data:
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "expr": "max by (mac, ifname) (wifi_station_inactive_milliseconds{job=\"openwrt\",instance=~\"$instance\"})",
+              "expr": "max by (client, ip, mac, ifname) (label_replace(label_replace(label_replace((wifi_station_inactive_milliseconds{job=\"openwrt\",instance=~\"$instance\"} * on (mac) group_left (hostname, ip) topk by (mac) (1, dhcp_lease_info{job=\"openwrt\",instance=~\"$instance\"})) or on (mac, ifname) wifi_station_inactive_milliseconds{job=\"openwrt\",instance=~\"$instance\"}, \"client\", \"$1\", \"mac\", \"(.+)\"), \"client\", \"$1\", \"ip\", \"(.+)\"), \"client\", \"$1\", \"hostname\", \"(.+)\"))",
               "legendFormat": "",
               "instant": true,
               "range": false,
@@ -1638,14 +1640,18 @@ data:
                   "Time": true
                 },
                 "indexByName": {
-                  "mac": 0,
-                  "ifname": 1,
-                  "Value #A": 2,
-                  "Value #B": 3,
-                  "Value #C": 4,
-                  "Value #D": 5
+                  "client": 0,
+                  "ip": 1,
+                  "mac": 2,
+                  "ifname": 3,
+                  "Value #A": 4,
+                  "Value #B": 5,
+                  "Value #C": 6,
+                  "Value #D": 7
                 },
                 "renameByName": {
+                  "client": "Client",
+                  "ip": "IP",
                   "mac": "MAC",
                   "ifname": "Radio",
                   "Value #A": "Signal",

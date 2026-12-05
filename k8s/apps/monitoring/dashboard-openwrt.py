@@ -19,7 +19,9 @@ HEADER = """\
 # climbing with traffic and never coming down is the leak; Available
 # heading for zero is the OOM.
 #
-# WiFi stations are listed by MAC: the exporter has no lease names.
+# WiFi stations are named by joining their MAC to the router's DHCP
+# leases (dhcp_lease_info, a collector the openwrt image adds): the
+# lease hostname, else the lease IP, else the MAC (static-IP clients).
 #
 # The JSON is generated — edit dashboard-openwrt.py next to this file
 # and re-run `python3 dashboard-openwrt.py`; the Grafana UI is for
@@ -264,6 +266,19 @@ y += 8
 panels.append(row("WiFi", y))
 y += 1
 RADIO = f"max by (ifname, channel, frequency) ({m('wifi_network_noise_dbm')})"
+
+
+def named(expr):
+    """Add hostname/ip from the DHCP lease of each station's MAC, and a
+    `client` label: hostname, else ip, else mac. Stations without a lease
+    (static IP) pass through unjoined instead of vanishing."""
+    lease = f"topk by (mac) (1, {m('dhcp_lease_info')})"
+    x = f"({expr} * on (mac) group_left (hostname, ip) {lease}) or on (mac, ifname) {expr}"
+    for src in ("mac", "ip", "hostname"):  # later wins, when non-empty
+        x = f'label_replace({x}, "client", "$1", "{src}", "(.+)")'
+    return x
+
+
 panels += [
     ts("Clients per radio", [
         target(f"sum by (ifname, channel) ({m('wifi_stations')} * on (ifname) group_left (channel) "
@@ -273,7 +288,7 @@ panels += [
         target(m("wifi_network_noise_dbm"), "ch {{channel}} ({{ifname}})"),
     ], "dBm", 8, y, w=8, fill=0, legend_calcs=("mean", "max")),
     ts("Client signal", [
-        target(m("wifi_station_signal_dbm"), "{{mac}} ({{ifname}})"),
+        target(named(m("wifi_station_signal_dbm")), "{{client}} ({{ifname}})"),
     ], "dBm", 16, y, w=8, fill=0, legend_calcs=("lastNotNull",)),
 ]
 y += 8
@@ -291,14 +306,15 @@ panels.append({
                    "link rates, not throughput.",
     "datasource": DS,
     "gridPos": {"x": 0, "y": y, "w": 24, "h": 8},
-    "targets": [target(f"max by (mac, ifname) ({m(name)})", ref=chr(65 + i), instant=True, fmt="table")
+    "targets": [target(f"max by (client, ip, mac, ifname) ({named(m(name))})", ref=chr(65 + i), instant=True, fmt="table")
                 for i, (name, _) in enumerate(STATION_COLS)],
     "transformations": [
         {"id": "merge", "options": {}},
         {"id": "organize", "options": {
             "excludeByName": {"Time": True},
-            "indexByName": {"mac": 0, "ifname": 1, "Value #A": 2, "Value #B": 3, "Value #C": 4, "Value #D": 5},
-            "renameByName": {"mac": "MAC", "ifname": "Radio",
+            "indexByName": {"client": 0, "ip": 1, "mac": 2, "ifname": 3,
+                            "Value #A": 4, "Value #B": 5, "Value #C": 6, "Value #D": 7},
+            "renameByName": {"client": "Client", "ip": "IP", "mac": "MAC", "ifname": "Radio",
                              **{f"Value #{chr(65 + i)}": label for i, (_, label) in enumerate(STATION_COLS)}},
         }},
     ],
