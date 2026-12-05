@@ -16,11 +16,21 @@
 # ~20 MB a year measured (55 KiB/day of monitoring files), so 2Gi is
 # years; grow it by raising the request (up only).
 #
-# No Ingress, on purpose. The binary has no route that returns a stored
-# file, and nothing here is exposed to a device: v0 only receives. The
-# Service is plain cluster-internal HTTP, reachable by any pod — which
-# is why it is write-only (a pod can add a FIT file, it cannot read or
-# remove one). The read side is task psv6.
+# No Ingress, on purpose: nothing here is exposed to a device. The
+# Service below is plain cluster-internal HTTP, reachable by any pod —
+# which is why it is write-only (a pod can add a FIT file, it cannot
+# read or remove one; the binary's `serve` mode has no route that
+# returns a stored file).
+#
+# Reading is the second container, `read` (task psv6, read.yaml): the
+# same image in another mode, the same volume mounted read-only, its
+# own port and Service. A sidecar rather than its own Deployment
+# because the volume is RWO — a second pod would pin it to a node and
+# stand in the way of the archive moving. The cost: the pod is Ready
+# only when both containers are, so a read side that will not start
+# takes the write Service's endpoint with it. The courier's Job retries
+# and the hourly run after it catches up; nothing is lost, uploads
+# wait.
 #
 #   kubectl -n health exec deploy/health -- … is not available: the
 #   image is scratch. To look: `curl http://health.health.svc:8080/v1/stats`
@@ -66,9 +76,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: health
-          # health/build.sh prints this line; bump it here AND in
-          # ingest.yaml after a rebuild.
-          image: ghcr.io/marnyg/health:59c03b1@sha256:87366c6278e4a825bdcfb0ad8e0d6558270a156f28370ad091c47abf04da73b4
+          # health/build.sh prints this line; bump it here (both
+          # containers) AND in ingest.yaml after a rebuild.
+          image: ghcr.io/marnyg/health:f4eb8b6@sha256:0a778655a700a7ac9d6ea00df367bf060c3911fe768d4cbb476ea618203d6755
           args: ["serve", "-data", "/var/lib/health", "-listen", ":8080"]
           ports:
             - name: http
@@ -94,10 +104,54 @@ spec:
               # One upload is held in memory while it is hashed (32 MiB
               # cap, health/archive.go).
               memory: 256Mi
+        - name: read
+          image: ghcr.io/marnyg/health:f4eb8b6@sha256:0a778655a700a7ac9d6ea00df367bf060c3911fe768d4cbb476ea618203d6755
+          args:
+            - read
+            - -data=/var/lib/health
+            - -listen=:8081
+            - -token-file=/run/secrets/health-read/token
+            # The zone a day and a night are counted in.
+            - -tz=Europe/Oslo
+          ports:
+            - name: read
+              containerPort: 8081
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/health
+              readOnly: true
+            - name: read-token
+              mountPath: /run/secrets/health-read
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              # Every decoded sample is held in memory, and a second
+              # copy while a new view is assembled: ~80 MiB resident
+              # at 4.5 months of data (2026-12-05), so this is a
+              # couple of years of room. Raise it with the archive.
+              memory: 512Mi
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: health
+        - name: read-token
+          secret:
+            secretName: health-read-token
+            # uid 65534 reads it through the fsGroup.
+            defaultMode: 0440
 ---
 apiVersion: v1
 kind: Service

@@ -1,0 +1,3264 @@
+# Grafana "Health / Garmin": what the owner's watch recorded, read from
+# the health archive's read side (read.yaml, health/read.go) through the
+# Infinity datasource `health`. Latest figures on top, then the day
+# (heart rate, stress and Body Battery, breathing, steps), the night
+# (sleep stages, time per stage, Garmin's sleep score, HRV), the long
+# run per day, and the recorded activities.
+#
+# Every panel is one or more GETs against /v1/... with the dashboard's
+# time range as ?from=&to= — the read side does the bucketing, so a
+# year is as cheap to draw as a day. Days and nights are counted in the
+# read side's time zone (-tz), not the browser's.
+#
+# The JSON is generated — edit dashboard.py next to this file and
+# re-run `python3 dashboard.py`; the Grafana UI is for trying things,
+# not for saving. Sidecar convention: k8s/apps/monitoring/
+# dashboard-topology.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-health
+  namespace: health
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: Health
+data:
+  health-garmin.json: |
+    {
+      "uid": "health-garmin",
+      "title": "Health / Garmin",
+      "tags": [
+        "health",
+        "garmin"
+      ],
+      "timezone": "browser",
+      "editable": true,
+      "graphTooltip": 1,
+      "refresh": "",
+      "schemaVersion": 39,
+      "time": {
+        "from": "now-7d",
+        "to": "now"
+      },
+      "timepicker": {
+        "quick_ranges": []
+      },
+      "templating": {
+        "list": []
+      },
+      "panels": [
+        {
+          "type": "row",
+          "title": "Latest in range",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "id": 1
+        },
+        {
+          "type": "stat",
+          "title": "Resting HR",
+          "description": "The watch's resting heart rate for the last day in range, the figure Garmin shows per day.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "resting_hr",
+                  "text": "Resting HR",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bpm",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#e24d42"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Resting HR$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 0,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 2
+        },
+        {
+          "type": "stat",
+          "title": "Sleep score",
+          "description": "Garmin's overall score for the last night in range (computed on the watch).",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/sleep",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "score",
+                  "text": "Score",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "thresholds",
+                "fixedColor": "#5794f2"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#e24d42",
+                    "value": null
+                  },
+                  {
+                    "color": "#ff9830",
+                    "value": 60
+                  },
+                  {
+                    "color": "#73bf69",
+                    "value": 80
+                  },
+                  {
+                    "color": "#5794f2",
+                    "value": 90
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Score$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 3,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 3
+        },
+        {
+          "type": "stat",
+          "title": "Slept",
+          "description": "Time asleep the last night in range: light + deep + REM, awake time not counted.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/sleep",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "asleep_s",
+                  "text": "Asleep",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dthms",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#4f9bea"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Asleep$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 6,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 4
+        },
+        {
+          "type": "stat",
+          "title": "HRV last night",
+          "description": "Average heart rate variability over the last night in range.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/hrv",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "last_night_avg",
+                  "text": "HRV",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ms",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#73bf69"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^HRV$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 9,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 5
+        },
+        {
+          "type": "stat",
+          "title": "Body Battery",
+          "description": "Latest Body Battery reading in range.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/body_battery",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "Body Battery",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "thresholds",
+                "fixedColor": "#5794f2"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#e24d42",
+                    "value": null
+                  },
+                  {
+                    "color": "#ff9830",
+                    "value": 25
+                  },
+                  {
+                    "color": "#73bf69",
+                    "value": 50
+                  },
+                  {
+                    "color": "#5794f2",
+                    "value": 75
+                  }
+                ]
+              },
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Body Battery$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "area",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 12,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 6
+        },
+        {
+          "type": "stat",
+          "title": "Steps",
+          "description": "Steps on the last day in range.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "steps",
+                  "text": "Steps",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#73bf69"
+              },
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Steps$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 15,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 7
+        },
+        {
+          "type": "stat",
+          "title": "Stress (day)",
+          "description": "Mean of the stress readings on the last day in range.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "stress_avg",
+                  "text": "Stress",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "thresholds",
+                "fixedColor": "#5794f2"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#5794f2",
+                    "value": null
+                  },
+                  {
+                    "color": "#ff9830",
+                    "value": 26
+                  },
+                  {
+                    "color": "#f2702f",
+                    "value": 51
+                  },
+                  {
+                    "color": "#e24d42",
+                    "value": 76
+                  }
+                ]
+              },
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Stress$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 18,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 8
+        },
+        {
+          "type": "stat",
+          "title": "Newest sample",
+          "description": "When the newest sample in the archive was recorded, whatever the time range. The watch → Gadgetbridge → Syncthing → hourly ingest path is behind when this grows past a few hours.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/stats",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "newest",
+                  "text": "Newest",
+                  "type": "timestamp_epoch"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dateTimeFromNow",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#8e8e8e"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "/^Newest$/",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 4,
+            "w": 3,
+            "x": 21,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 9
+        },
+        {
+          "type": "row",
+          "title": "Through the day",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 5
+          },
+          "id": 10
+        },
+        {
+          "type": "timeseries",
+          "title": "Heart rate",
+          "description": "Mean per interval, with the lowest and highest reading as a band.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/heart_rate",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "Heart rate",
+                  "type": "number"
+                },
+                {
+                  "selector": "min",
+                  "text": "Heart rate min",
+                  "type": "number"
+                },
+                {
+                  "selector": "max",
+                  "text": "Heart rate max",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bpm",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Heart rate"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e24d42"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Heart rate max"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.fillBelowTo",
+                    "value": "Heart rate min"
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 18
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e24d42"
+                    }
+                  },
+                  {
+                    "id": "custom.hideFrom",
+                    "value": {
+                      "legend": true,
+                      "tooltip": false,
+                      "viz": false
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Heart rate min"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e24d42"
+                    }
+                  },
+                  {
+                    "id": "custom.hideFrom",
+                    "value": {
+                      "legend": true,
+                      "tooltip": false,
+                      "viz": false
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 6
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 11
+        },
+        {
+          "type": "timeseries",
+          "title": "Stress and Body Battery",
+          "description": "Stress 0–100 (the watch has no reading while you move) and Body Battery 0–100.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/stress",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "Stress",
+                  "type": "number"
+                }
+              ]
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/body_battery",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "Body Battery",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "min": 0,
+              "max": 100
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Body Battery"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#5794f2"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "Body Battery"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Stress"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#ff9830"
+                    }
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 25
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "Stress"
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 6
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 12
+        },
+        {
+          "type": "timeseries",
+          "title": "Steps",
+          "description": "Steps per interval (at least 15 minutes), walking and running together.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/steps",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "Steps",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {
+                "drawStyle": "bars",
+                "lineWidth": 1,
+                "fillOpacity": 80,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Steps"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#73bf69"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "interval": "15m",
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 14
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 13
+        },
+        {
+          "type": "timeseries",
+          "title": "Breathing and blood oxygen",
+          "description": "Breaths per minute, and pulse-ox readings (taken while asleep).",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/respiration",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "Respiration",
+                  "type": "number"
+                }
+              ]
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/spo2",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "SpO2",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Respiration"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#56a64b"
+                    }
+                  },
+                  {
+                    "id": "unit",
+                    "value": "none"
+                  },
+                  {
+                    "id": "custom.axisLabel",
+                    "value": "breaths / min"
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "Respiration"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "SpO2"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#37872d"
+                    }
+                  },
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  },
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  },
+                  {
+                    "id": "min",
+                    "value": 80
+                  },
+                  {
+                    "id": "max",
+                    "value": 100
+                  },
+                  {
+                    "id": "custom.drawStyle",
+                    "value": "points"
+                  },
+                  {
+                    "id": "custom.pointSize",
+                    "value": 3
+                  },
+                  {
+                    "id": "displayName",
+                    "value": "SpO2"
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 14
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 14
+        },
+        {
+          "type": "row",
+          "title": "Sleep",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 22
+          },
+          "id": 15
+        },
+        {
+          "type": "state-timeline",
+          "title": "Sleep stages",
+          "description": "Each night's stages as the watch scored them. Zoom into a night to read it.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/sleep/stages",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "stage",
+                  "text": "Stage",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "fillOpacity": 90,
+                "lineWidth": 0
+              },
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "transparent"
+              },
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "–",
+                      "color": "transparent",
+                      "index": 0
+                    },
+                    "1": {
+                      "text": "Deep",
+                      "color": "#1f4e9e",
+                      "index": 1
+                    },
+                    "2": {
+                      "text": "Light",
+                      "color": "#4f9bea",
+                      "index": 2
+                    },
+                    "3": {
+                      "text": "REM",
+                      "color": "#b455c9",
+                      "index": 3
+                    },
+                    "4": {
+                      "text": "Awake",
+                      "color": "#e88ac0",
+                      "index": 4
+                    }
+                  }
+                }
+              ]
+            },
+            "overrides": []
+          },
+          "options": {
+            "showValue": "never",
+            "mergeValues": true,
+            "rowHeight": 0.85,
+            "alignValue": "center",
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "single"
+            }
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 24,
+            "x": 0,
+            "y": 23
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 16
+        },
+        {
+          "type": "timeseries",
+          "title": "Time per stage, by night",
+          "description": "One bar per night, placed at the time you got up.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/sleep",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "deep_s",
+                  "text": "Deep",
+                  "type": "number"
+                },
+                {
+                  "selector": "light_s",
+                  "text": "Light",
+                  "type": "number"
+                },
+                {
+                  "selector": "rem_s",
+                  "text": "REM",
+                  "type": "number"
+                },
+                {
+                  "selector": "awake_s",
+                  "text": "Awake",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dtdurations",
+              "custom": {
+                "drawStyle": "bars",
+                "lineWidth": 1,
+                "fillOpacity": 80,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Deep"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#1f4e9e"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Light"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#4f9bea"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "REM"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#b455c9"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Awake"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e88ac0"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 28
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Time": 0,
+                  "Deep": 1,
+                  "Light": 2,
+                  "REM": 3,
+                  "Awake": 4
+                }
+              }
+            }
+          ],
+          "id": 17
+        },
+        {
+          "type": "timeseries",
+          "title": "Sleep score",
+          "description": "Garmin's scores per night, as computed on the watch.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/sleep",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "score",
+                  "text": "Score",
+                  "type": "number"
+                },
+                {
+                  "selector": "quality_score",
+                  "text": "Quality",
+                  "type": "number"
+                },
+                {
+                  "selector": "recovery_score",
+                  "text": "Recovery",
+                  "type": "number"
+                },
+                {
+                  "selector": "duration_score",
+                  "text": "Duration",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "min": 0,
+              "max": 100
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Score"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 3
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#5794f2"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Quality"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#8f3bb8"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Recovery"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#37872d"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Duration"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#8e8e8e"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 28
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 18
+        },
+        {
+          "type": "timeseries",
+          "title": "HRV status",
+          "description": "Nightly HRV against the watch's own balanced range (grey band). The range appears once the watch has about three weeks of nights.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/hrv",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "last_night_avg",
+                  "text": "Last night",
+                  "type": "number"
+                },
+                {
+                  "selector": "weekly_avg",
+                  "text": "7-day average",
+                  "type": "number"
+                },
+                {
+                  "selector": "baseline_balanced_lower",
+                  "text": "Baseline low",
+                  "type": "number"
+                },
+                {
+                  "selector": "baseline_balanced_upper",
+                  "text": "Baseline high",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ms",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Last night"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#73bf69"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 1
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "7-day average"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#5794f2"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 3
+                  },
+                  {
+                    "id": "custom.showPoints",
+                    "value": "never"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Baseline high"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.showPoints",
+                    "value": "never"
+                  },
+                  {
+                    "id": "custom.fillBelowTo",
+                    "value": "Baseline low"
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 15
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#8e8e8e"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Baseline low"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.showPoints",
+                    "value": "never"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#8e8e8e"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 36
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 19
+        },
+        {
+          "type": "timeseries",
+          "title": "HRV through the night",
+          "description": "The watch's 5-minute HRV values while asleep.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/series/hrv",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  },
+                  {
+                    "key": "step",
+                    "value": "${__interval_ms}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "v",
+                  "text": "HRV",
+                  "type": "number"
+                },
+                {
+                  "selector": "min",
+                  "text": "HRV min",
+                  "type": "number"
+                },
+                {
+                  "selector": "max",
+                  "text": "HRV max",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ms",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "HRV"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#73bf69"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "HRV max"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.fillBelowTo",
+                    "value": "HRV min"
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 18
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#73bf69"
+                    }
+                  },
+                  {
+                    "id": "custom.hideFrom",
+                    "value": {
+                      "legend": true,
+                      "tooltip": false,
+                      "viz": false
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "HRV min"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#73bf69"
+                    }
+                  },
+                  {
+                    "id": "custom.hideFrom",
+                    "value": {
+                      "legend": true,
+                      "tooltip": false,
+                      "viz": false
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 36
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 20
+        },
+        {
+          "type": "row",
+          "title": "Day by day",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 44
+          },
+          "id": 21
+        },
+        {
+          "type": "timeseries",
+          "title": "Steps per day",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "steps",
+                  "text": "Steps",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {
+                "drawStyle": "bars",
+                "lineWidth": 1,
+                "fillOpacity": 80,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Steps"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#73bf69"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 45
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 22
+        },
+        {
+          "type": "timeseries",
+          "title": "Resting heart rate",
+          "description": "\"Resting HR\" is the figure Garmin shows for a day; \"that day alone\" is the watch's estimate from that day's readings only.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "resting_hr",
+                  "text": "Resting HR",
+                  "type": "number"
+                },
+                {
+                  "selector": "resting_hr_day",
+                  "text": "That day alone",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bpm",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Resting HR"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e24d42"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "That day alone"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#8e8e8e"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 1
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 45
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 23
+        },
+        {
+          "type": "timeseries",
+          "title": "Heart rate range per day",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "hr_avg",
+                  "text": "Heart rate",
+                  "type": "number"
+                },
+                {
+                  "selector": "hr_min",
+                  "text": "Heart rate min",
+                  "type": "number"
+                },
+                {
+                  "selector": "hr_max",
+                  "text": "Heart rate max",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bpm",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Heart rate"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e24d42"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Heart rate max"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.fillBelowTo",
+                    "value": "Heart rate min"
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 18
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e24d42"
+                    }
+                  },
+                  {
+                    "id": "custom.hideFrom",
+                    "value": {
+                      "legend": true,
+                      "tooltip": false,
+                      "viz": false
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Heart rate min"
+                },
+                "properties": [
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#e24d42"
+                    }
+                  },
+                  {
+                    "id": "custom.hideFrom",
+                    "value": {
+                      "legend": true,
+                      "tooltip": false,
+                      "viz": false
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 0,
+            "y": 53
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 24
+        },
+        {
+          "type": "timeseries",
+          "title": "Body Battery range per day",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "body_battery_max",
+                  "text": "Charged to",
+                  "type": "number"
+                },
+                {
+                  "selector": "body_battery_min",
+                  "text": "Drained to",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "min": 0,
+              "max": 100
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Charged to"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#5794f2"
+                    }
+                  },
+                  {
+                    "id": "custom.fillBelowTo",
+                    "value": "Drained to"
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 18
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Drained to"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#ff9830"
+                    }
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 8,
+            "y": 53
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 25
+        },
+        {
+          "type": "timeseries",
+          "title": "Stress per day",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/daily",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "mid",
+                  "text": "Time",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "stress_avg",
+                  "text": "Average stress",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "custom": {
+                "drawStyle": "bars",
+                "lineWidth": 1,
+                "fillOpacity": 80,
+                "showPoints": "never",
+                "pointSize": 4,
+                "spanNulls": false,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "insertNulls": false,
+                "gradientMode": "scheme"
+              },
+              "color": {
+                "mode": "thresholds"
+              },
+              "min": 0,
+              "max": 100,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#5794f2",
+                    "value": null
+                  },
+                  {
+                    "color": "#ff9830",
+                    "value": 26
+                  },
+                  {
+                    "color": "#f2702f",
+                    "value": 51
+                  },
+                  {
+                    "color": "#e24d42",
+                    "value": 76
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": false,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 53
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 26
+        },
+        {
+          "type": "row",
+          "title": "Activities",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 61
+          },
+          "id": 27
+        },
+        {
+          "type": "table",
+          "title": "Recorded activities",
+          "description": "Activities started on the watch. Where they went is not served by the read side.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "health"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/activities",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "t",
+                  "text": "Started",
+                  "type": "timestamp_epoch"
+                },
+                {
+                  "selector": "name",
+                  "text": "Activity",
+                  "type": "string"
+                },
+                {
+                  "selector": "moving_s",
+                  "text": "Time",
+                  "type": "number"
+                },
+                {
+                  "selector": "distance_m",
+                  "text": "Distance",
+                  "type": "number"
+                },
+                {
+                  "selector": "avg_hr",
+                  "text": "Avg HR",
+                  "type": "number"
+                },
+                {
+                  "selector": "max_hr",
+                  "text": "Max HR",
+                  "type": "number"
+                },
+                {
+                  "selector": "kcal",
+                  "text": "Energy",
+                  "type": "number"
+                },
+                {
+                  "selector": "ascent_m",
+                  "text": "Ascent",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto"
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Time"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "dthms"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Distance"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "lengthm"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Avg HR"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bpm"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Max HR"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bpm"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Energy"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "kcal"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Ascent"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "lengthm"
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "sortBy": [
+              {
+                "displayName": "Started",
+                "desc": true
+              }
+            ],
+            "cellHeight": "sm"
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Started": 0,
+                  "Activity": 1,
+                  "Time": 2,
+                  "Distance": 3,
+                  "Avg HR": 4,
+                  "Max HR": 5,
+                  "Energy": 6,
+                  "Ascent": 7
+                }
+              }
+            }
+          ],
+          "gridPos": {
+            "h": 7,
+            "w": 24,
+            "x": 0,
+            "y": 62
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "health"
+          },
+          "id": 28
+        }
+      ]
+    }

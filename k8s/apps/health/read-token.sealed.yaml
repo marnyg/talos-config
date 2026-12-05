@@ -1,0 +1,46 @@
+# The read side's bearer token (health/read.go, read.yaml), sealed
+# twice because a Secret is namespaced and two pods need the same
+# value: the read container in `health` checks it, Grafana in
+# `monitoring` sends it (HEALTH_READ_TOKEN in
+# k8s/apps/monitoring/kube-prometheus-stack.yaml → the `health`
+# datasource in read.yaml).
+#
+# What it is for: any pod can open a connection to health-read:8081
+# (no NetworkPolicy on this CNI), and this keeps that from being
+# enough. What it is not: a gate on Grafana — see read.yaml.
+#
+# Rotate (both halves, one value; a pod reads the token at start):
+#   tok=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+#   for ns in health monitoring; do
+#     kubectl create secret generic health-read-token -n $ns \
+#       --from-literal=token="$tok" --dry-run=client -o yaml \
+#       | kubeseal --cert talos/clusters/homelab/sealed-secrets.crt -o yaml
+#   done
+# paste both below, push, then restart deploy/health (ns health) and
+# deploy/grafana (ns monitoring).
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: health-read-token
+  namespace: health
+spec:
+  encryptedData:
+    token: AgBRbgYxUgHcLMHqvBscsi4CVPTdlxualZSXc5Nxm9XhFQ+SnyNJSpcjm+3Wkcy9H7eww9yE3wt44Ui0Fxf2SNITh5TaGmPPV07xUM2+BLD8sz7S7PgDebYG2h/PQOTNAyGXAH86SvpP7jQ/JAR+NevWSISxGDKH6tqSD/o1DL7U3tC2Sa62qeHmEagOmERZamLBjTToiGlzmp6Udd/KN0WCoPn0u2GtBVux9l4R6V8vOodvToNFemXUkgwDvJLWxIJ8lZUESpuRM5zPGjtXaLPEL3yDS4+eXRR+TlzqZyqDHfjYJuTZGUw7rja5iPusdDgrs2Y+y7QEo2i4A7zuQZD+ws9vQFSJLhB0psnJCi/av+dkLe0gjHLd5CmBKo0BlFs1LQ8XK5GuhvfjM4Ym7wvMAXny9lsL/fNZ7ugoFXBkTjw0Z8RHwc4zreX7wNrKDknULdltic91DdF/inIsqNwdHy5vvgXQltMtRNJrrhGONC3fhnX6D1CxN8a7R94bARxK/9yKEThaPDHODX/sNsbniedPcERvAiEde0CNW15EfHd5M98kNRHgtYoOGsvB7vNGJDtKL+HgP+tcL3ctxG5ffyWtLgAO7Uz5zy0C8d20gRnoh46S+jmYe9nPUSPPfNWdWMWI79c0zbsACVHyF6gwPV2gvrPBC2o603ADnnqymH4Lw0fQnoiO6BxSH1G2MGT3Q9ZoNPZe4DNfbwrV1OjaKBnhmcQFyHv0UNiklBQSfWMWAWeKC9Z/0yDUH/SWE+FXKJCz/Ftr8+BgJN/BETq1
+  template:
+    metadata:
+      name: health-read-token
+      namespace: health
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: health-read-token
+  namespace: monitoring
+spec:
+  encryptedData:
+    token: AgBLYfjzw85jl+IlwFDuQcg4x5red0dCYHLV5nydCnciOCZcEaRu39GXfR1xf22HXvRl0WahOJZzSIAm8XEJh+zLFBMeIbd9EaeRos5/PPwtub/1kML5bwtc1ET6ZaYeEVWPBfwQHoTR2CQToiqIIr3zwqH4htZ8iMxOaxQ61q5EnktNyXsp9JDaj1r2+ri3vCuLk+gismgaf2MyBEAJHq7IKA4i3a8LICvgz2p0M207qJ7jTBZ25Oj9nWCQ+WveOnTMk9RTT5g7VjtfVYIqAlIp5zgbsX+CeAn4pbqeIO24ANtHnl87/XzpHD+aH3lIq1vFm301iYqgML/tWPCMb6ehWeT1aw8MCKvjzx8swtjYu4F90lUrRUibsT1pjNy6UjVJJcmxyD+NYebVotBkxkL1EU3L9M+0kP4WbB0T+1pYwgzweUTg/QLHFkwjtfrTzsM0TBwzK1PsmclLmXerTBFW0LmWzUDp/NBVVsTspxyuwhMSJ/1/l+5hhmR85mJbBsb36AZah1CogF+D4iL4Z+ktMoNyUBusyqV67sFOG989dPqH8AdZJy4jyBdP9qv/Q9Qly8C4sksU4OzkAkbXZ+gRZ6WNbY80Jex0+fMISOzQkX8XZDGsucyQwwtv3OLH7kLkW0Yw66oGXVwKXDDcAJBc9WaucBqsKVnKRgqSbB9lQFcZubxg0TB31zvp1kQEnDr87I8IdL2IH8J57An1RUXD8YGv2k/TtYjswxrd7YUAXKkaHAxoSwPH4ZGSX0TPdPZpVoHwaKaTXxIVO56q0VQM
+  template:
+    metadata:
+      name: health-read-token
+      namespace: monitoring

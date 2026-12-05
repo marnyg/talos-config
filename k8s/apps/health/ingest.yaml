@@ -60,7 +60,7 @@ spec:
           containers:
             - name: ingest
               # Same image as deployment.yaml; bump both.
-              image: ghcr.io/marnyg/health:59c03b1@sha256:87366c6278e4a825bdcfb0ad8e0d6558270a156f28370ad091c47abf04da73b4
+              image: ghcr.io/marnyg/health:f4eb8b6@sha256:0a778655a700a7ac9d6ea00df367bf060c3911fe768d4cbb476ea618203d6755
               args:
                 - ingest
                 - -src=/sync
