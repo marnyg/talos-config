@@ -1,0 +1,113 @@
+# Health: the append-only archive of the FIT files the owner's Garmin
+# watch records (health/, spike ujfj, task 5kpj). One static Go binary,
+# one small volume. Data-plane state under invariant 2's exception:
+# payload, backed up with the volume, nothing the control plane depends
+# on.
+#
+# How a file gets here: watch → Gadgetbridge on the phone → its export
+# zip in a Syncthing folder → the cluster's Syncthing peer → the
+# `health-ingest` CronJob (ingest.yaml) → PUT to the Service below.
+#
+# The volume is `longhorn-encrypted`, so it is in the nightly Tigris
+# backup — unlike the Syncthing volume the zip arrives on (ADR-0046:
+# one of N copies, no backup). That is the point of copying the files
+# out: the zip is a snapshot the phone overwrites, this is the record.
+# Prune=false,Delete=false for the same reason as Syncthing's claims.
+# ~20 MB a year measured (55 KiB/day of monitoring files), so 2Gi is
+# years; grow it by raising the request (up only).
+#
+# No Ingress, on purpose. The binary has no route that returns a stored
+# file, and nothing here is exposed to a device: v0 only receives. The
+# Service is plain cluster-internal HTTP, reachable by any pod — which
+# is why it is write-only (a pod can add a FIT file, it cannot read or
+# remove one). The read side is task psv6.
+#
+#   kubectl -n health exec deploy/health -- … is not available: the
+#   image is scratch. To look: `curl http://health.health.svc:8080/v1/stats`
+#   from any pod, or the pod's log (one line per stored file).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: health
+  namespace: health
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: health
+  namespace: health
+spec:
+  replicas: 1
+  # RWO volume, one writer of index.jsonl: no rolling update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: health
+  template:
+    metadata:
+      labels:
+        app: health
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: health
+          # health/build.sh prints this line; bump it here AND in
+          # ingest.yaml after a rebuild.
+          image: ghcr.io/marnyg/health:59c03b1@sha256:87366c6278e4a825bdcfb0ad8e0d6558270a156f28370ad091c47abf04da73b4
+          args: ["serve", "-data", "/var/lib/health", "-listen", ":8080"]
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/health
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              # One upload is held in memory while it is hashed (32 MiB
+              # cap, health/archive.go).
+              memory: 256Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: health
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: health
+  namespace: health
+spec:
+  selector:
+    app: health
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

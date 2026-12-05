@@ -52,4 +52,12 @@ In monorepos, services/apps/packages may have their own `docs/` mirroring this l
   Deployed from `k8s/apps/tasks/` at tasks.gw.mesh.internal; the
   architectural decision is its ADR-0001 (`tasks/docs/technical/adrs/`).
 
+- [**health**](../health/docs/) — the owner's health-data archive
+  (spike `talos-config-ujfj`): the FIT files a Garmin watch records,
+  kept byte-for-byte and append-only on a backed-up volume. They arrive
+  from Gadgetbridge on the phone through a Syncthing folder; a courier
+  CronJob copies them into a write-only receiver. Only
+  [`desired-state/domain-model.md`](../health/docs/desired-state/domain-model.md)
+  so far. Deployed from `k8s/apps/health/`; no Ingress.
+
 <!-- e.g. - [config-server](../config-server/docs/) -->

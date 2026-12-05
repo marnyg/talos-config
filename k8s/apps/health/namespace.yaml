@@ -1,0 +1,8 @@
+# `health`: the owner's health-data archive (spike talos-config-ujfj,
+# health/). Inherits the cluster-wide PSS restricted default. The
+# courier that fills it runs in `syncthing`, beside the volume it reads
+# (ingest.yaml).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: health

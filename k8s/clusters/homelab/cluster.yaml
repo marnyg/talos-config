@@ -136,6 +136,9 @@ spec:
           - {name: files}
           # The cluster's Syncthing peer (ADR-0046).
           - {name: syncthing}
+          # Health-data archive (spike ujfj): the receiver in `health`,
+          # its courier CronJob beside the Syncthing volume.
+          - {name: health}
           - {name: sillytavern}
           - {name: nvidia-device-plugin}
           - {name: comfyui}

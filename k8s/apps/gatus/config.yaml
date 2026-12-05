@@ -163,6 +163,12 @@ data:
         interval: 60s
         conditions: ["[STATUS] == 200"]
         alerts: [{type: ntfy}]
+      - name: health
+        group: apps
+        url: http://health.health.svc:8080/healthz
+        interval: 60s
+        conditions: ["[STATUS] == 200"]
+        alerts: [{type: ntfy}]
       - name: sillytavern
         group: apps
         url: http://sillytavern.ai.svc:8000/

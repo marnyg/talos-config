@@ -1,0 +1,88 @@
+# health-ingest: the courier (health/ingest.go). Hourly, it opens the
+# Gadgetbridge export zip in the Syncthing folder `gadgetbridge` and
+# PUTs every FIT file the archive does not have yet to
+# health.health.svc. Idempotent: the archive is content-addressed, so a
+# re-run uploads nothing.
+#
+# Why it lives in `syncthing` and not in `health`: a pod can only
+# mount claims of its own namespace, and the zip is on syncthing-data.
+# So the courier sits beside the volume and reaches the archive over
+# HTTP. It is declared in this directory because it is the health
+# scope's workload, not Syncthing's (vmpower's Role in `vms` is the
+# precedent for a child that reaches into another namespace).
+#
+# The mount is read-only and narrowed by subPath to the one folder, so
+# this pod never sees the rest of the owner's sync set. The folder must
+# exist before the first run — a subPath kubelet has to create comes
+# out root-owned and Syncthing (uid 1000) could not write into it. It
+# was created as uid 1000 on 2026-12-05 (task 6uy7: `mkdir` in the
+# syncthing container); on a rebuilt volume, do that again before this
+# CronJob's first run.
+#
+# Pinned to nas1 like Syncthing: the RWO volume is attached there, and
+# a second pod can use it only on the same node. uid/gid 1000 because
+# those own Syncthing's files.
+#
+# An empty folder is not an error (the phone has not exported yet). A
+# zip that cannot be opened is — it is also what a half-synced one
+# looks like, so the Job retries with backoff before it counts as
+# failed.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: health-ingest
+  namespace: syncthing
+spec:
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 900
+      backoffLimit: 3
+      template:
+        metadata:
+          labels:
+            # Not `app: syncthing`: that is the Service's selector.
+            app: health-ingest
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/hostname: nas1
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: ingest
+              # Same image as deployment.yaml; bump both.
+              image: ghcr.io/marnyg/health:59c03b1@sha256:87366c6278e4a825bdcfb0ad8e0d6558270a156f28370ad091c47abf04da73b4
+              args:
+                - ingest
+                - -src=/sync
+                - -to=http://health.health.svc.cluster.local:8080
+                - -source=gadgetbridge
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: sync
+                  mountPath: /sync
+                  subPath: gadgetbridge
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 256Mi
+          volumes:
+            - name: sync
+              persistentVolumeClaim:
+                claimName: syncthing-data
