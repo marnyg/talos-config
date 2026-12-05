@@ -36,3 +36,15 @@ cd health && go run . ingest -src ~/garmin-export -to http://127.0.0.1:18080 -so
 Re-running is safe: a file the archive has is not sent again. The run
 prints how many FIT files it saw, stored and skipped, and exits
 non-zero if any part could not be read.
+
+Then keep the zip itself beside the archive — its JSON half (Garmin's
+computed sleep scores, daily summaries, health status) is not FIT and
+is not in the archive. The volume is RWO, so the helper pod runs on the
+archive pod's node (`kubectl -n health get pod -l app=health -o wide`):
+a busybox pod as uid 65534 mounting claim `health`, then
+
+```
+kubectl -n health exec -i <pod> -- sh -c 'cat > /var/lib/health/exports/.x.part && mv /var/lib/health/exports/.x.part /var/lib/health/exports/garmin-export-<date>.zip && chmod 440 /var/lib/health/exports/garmin-export-<date>.zip' < export.zip
+```
+
+and compare `sha256sum` on both ends before deleting the pod.

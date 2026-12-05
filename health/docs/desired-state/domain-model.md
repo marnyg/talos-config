@@ -46,6 +46,12 @@ watch ──BLE──> Gadgetbridge ──export zip──> Syncthing folder ─
   size, source, the sender's path for it, and when it was received. The
   path is the sender's name (the entry name inside the zip) and is
   metadata only.
+- **Export copy** — a source's export kept whole, beside the archive
+  at `exports/<name>.zip` on the same volume. Garmin's account export
+  also carries Garmin's own computed data (sleep scores, daily
+  summaries, health status, hydration) as JSON, which the archive does
+  not take; the copy keeps it. Placed by hand, read-only (0440), never
+  touched by the binary. First one: `garmin-export-2026-12-05.zip`.
 - **Courier** — `health ingest`: reads a directory of export zips and
   loose FIT files and offers each FIT file to the archive. It holds no
   state; what is new is whatever the archive does not have.
