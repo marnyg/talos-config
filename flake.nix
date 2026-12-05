@@ -59,6 +59,9 @@
           # The VM power switch (f0jl): pure Go, stdlib only, no go.sum.
           # See vmpower/nix/default.nix.
           vmpower = import ./vmpower/nix { inherit pkgs lib; self = self'; };
+          # The health-data archive (spike ujfj, task 5kpj): pure Go,
+          # stdlib only, no go.sum. See health/nix/default.nix.
+          health = import ./health/nix { inherit pkgs lib; self = self'; };
         in
         lib.mkMerge [
           {
@@ -80,6 +83,8 @@
             packages.tasks-bin = tasks.bin;
             # nix build .#vmpower-bin    — bin/vmpower + the module's go test
             packages.vmpower-bin = vmpower.bin;
+            # nix build .#health-bin     — bin/health + the module's go test
+            packages.health-bin = health.bin;
 
             # sap's native pieces, re-exported for hand-run go builds and
             # scripts/test-iroh.sh:
@@ -426,6 +431,15 @@
               self = inputs.self;
               nix2container = inputs'.nix2container.packages.nix2container;
               vmpower = vmpower.static;
+            };
+            packages.health-static = health.static;
+            # nix build .#health-image — the archive's and the courier's
+            # pod image (health/image.nix; driver: health/build.sh).
+            packages.health-image = import ./health/image.nix {
+              inherit pkgs lib;
+              self = inputs.self;
+              nix2container = inputs'.nix2container.packages.nix2container;
+              health = health.static;
             };
             # The actors, network, agent-child and agent-parent images are
             # sap's (github.com/marnyg/sap: actors/build.sh,
