@@ -1,8 +1,7 @@
-"""A model's images on disk, for the playground (playground.py has one
-Gallery per model, models.py says where): listing, file lookup, delete, tags.
+"""The playground's images on disk: listing, file lookup, delete, tags.
 
 An image is `<name>.png` with its settings in a sidecar `<name>.png.json`.
-`out` is where the model's images are written; `read` are further folders shown,
+`out` is where the playground writes; `read` are further folders shown,
 searched recursively (a tomb that is only readable while unsealed; a sealed
 one is skipped). A gallery entry's `file` token is the plain name for `out`
 and `@<n>/<path>` for the n-th `read` folder; `path()` turns a token back

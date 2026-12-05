@@ -12,11 +12,6 @@ the job asks for (`Model.serves`; Krea 2 widens that). Per model:
     qwen21   the Turbo-merged checkpoint for the default selection, the
              plain one with the LoRA side path for any other
     h3       one process per image size
-
-Folders (each model keeps its own; the page shows them together):
-<MODEL>_WEB_OUT, default ~/disks/1TB-2024/ai/output/<model>-max, outside
-the repo, and <MODEL>_WEB_READ, ":"-separated further folders the gallery
-shows, searched recursively.
 """
 from __future__ import annotations
 
@@ -54,15 +49,7 @@ class Model:
     has_loras = True
 
     def __init__(self) -> None:
-        env = self.id.upper() + "_WEB_"
-        self.out = Path(os.environ.get(env + "OUT", AI / f"output/{self.id}-max"))
-        self.out.mkdir(parents=True, exist_ok=True)
-        read = os.environ.get(env + "READ", self.read_default())
-        self.gallery = gallery.Gallery(self.out, [Path(p) for p in read.split(":") if p])
         self._headers: dict[tuple, object] = {}
-
-    def read_default(self) -> str:
-        return ""
 
     def describe(self) -> dict:
         """For the page's form."""
@@ -132,9 +119,6 @@ class Krea2(Model):
             + RANK_HINT.format(LORA_RANK) + " One LoKr at a time: it runs on a LoKr-capable model (first time ever "
             "a ~25 min compile, then a model load), which then also runs the jobs without one, at 1.6x the time "
             "a step, until the GPU is released.")
-
-    def read_default(self) -> str:
-        return str(self.out / "vault/mnt")  # the tomb: readable while unsealed, skipped while sealed
 
     def kinds(self) -> dict[str, str]:
         """{name: adapter kind}. Skipped: the turbo LoRA (turns the *raw*

@@ -63,23 +63,31 @@ empty prompt cache (Krea 2, Qwen-Image 2.1: the text encoder loads again,
 seed, count, tags, and for Krea 2 and Qwen-Image 2.1 any number of LoRAs
 (↻ re-reads the folder); each model keeps its settings while the page is
 open. The queue shows every job with its model, per-step progress and
-cancel, and which model holds the GPU. The gallery shows the three
-models' folders together, newest first; the bar above it filters by model
+cancel, and which model holds the GPU. The gallery shows every model's
+images together, newest first; the bar above it filters by model
 and by tags (all selected tags must match; "untagged" too). Click an image
 to step through the gallery (wheel, arrow keys, filmstrip; new images join
 it as they finish). "reuse" puts an image's model and settings back into
 the form. "delete" (or the Delete key in the zoomed view) moves an image
-and its JSON to `trash/` in its folder. Tags: the form's field goes onto
+and its JSON to `trash/` in the output folder. Tags: the form's field goes onto
 new images, every image (and the zoomed view, `t`) has a tag row. Tags live
 in each image's JSON (an image without one gets one holding only its tags).
 
-**Folders and knobs.** Each model writes where its own playground did, so
-the old images are all there:
+**One folder.** Every model's images go to
+`~/disks/1TB-2024/ai/output/playground` as `<unix ms>_<seed>.png` with a
+`.png.json` beside it: the settings, tags, stage times, and `model`
+(`krea2`, `qwen21`, `h3`) and `checkpoint`, which is all that says where
+an image came from. The three playgrounds' own folders (`krea2-max`,
+`qwen21-max`, `h3-max`) were moved in on 2026-12-05 with `model` written
+into their JSON. JSON that predates that and was not in those folders,
+which is what the tomb holds, is read as it was meant: no `model` is
+Krea 2, H3's old description of its checkpoint is H3. An image without
+settings in its JSON shows as "model unknown".
 
 | | |
 |---|---|
-| `KREA2_WEB_OUT`, `QWEN21_WEB_OUT`, `H3_WEB_OUT` | images and JSON; default `~/disks/1TB-2024/ai/output/{krea2,qwen21,h3}-max` |
-| `KREA2_WEB_READ`, `QWEN21_WEB_READ`, `H3_WEB_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Krea 2's default is `vault/mnt` in its output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page |
+| `PLAYGROUND_OUT` | images and JSON; default `~/disks/1TB-2024/ai/output/playground` |
+| `PLAYGROUND_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Default `vault/mnt` in the output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page |
 | `PLAYGROUND_IDLE` | seconds a model stays on the card after the last job (300) |
 | `KREA2_WEB_ATTN` | `int8` (default) or `bf16` attention for Krea 2's plain model |
 | `QWEN21_DIT`, `QWEN21_WEB_MERGED`, `QWEN21_WEB_VAE_TILE` | `fp8` for the FP8 DiT; `0` to never use the merged checkpoint; latent pixels above which the VAE tiles (48²) |

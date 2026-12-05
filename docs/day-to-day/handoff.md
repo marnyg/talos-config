@@ -12,7 +12,9 @@
   `max-h3/h3_worker.py`) that stays resident, is replaced when a job needs
   another one and released after `PLAYGROUND_IDLE` (300 s) or "release
   now". The queue runs what the resident process can take first. One
-  gallery over the three output folders, model filter, per-model form.
+  gallery with a model filter, per-model form. One output folder,
+  `~/disks/1TB-2024/ai/output/playground` (the three old ones and the
+  tomb moved in); the model is in each image's JSON.
   `max-*/webapp.py` and their pages are gone. `max-common/README.md` has
   the design, the knobs and the measured times.
 - Per-job times are unchanged (krea2 6.8 s, qwen21 2.4 s, H3 1.3 s

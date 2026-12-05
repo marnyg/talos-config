@@ -106,7 +106,7 @@ function card(m,top){
   top?$('grid').prepend(d):$('grid').append(d);
 }
 
-async function reuse(m){if(m.model!==cur)await setModel(m.model);
+async function reuse(m){if(m.model in models&&m.model!==cur)await setModel(m.model);
   $('tags').value=(m.tags||[]).join(', ');if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
   if(models[cur].loras){$('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}}
 
@@ -225,7 +225,7 @@ $('big').addEventListener('touchend',e=>{if(touchX===null)return;const dx=e.chan
 
 // ---- models: what the form offers follows the selected one (/models); each keeps its settings while the page lives
 let models={},cur=null;
-const label=id=>models[id]?.label||id||'?';
+const label=id=>models[id]?.label||'model unknown';
 const kept={};  // model -> {size, cw, ch, steps, loras}
 async function setModel(id){
   if(cur&&cur!==id)kept[cur]={size:$('size').value,cw:$('cw').value,ch:$('ch').value,steps:$('steps').value,loras:loras()};

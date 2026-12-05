@@ -521,7 +521,7 @@ page, queue and gallery for this model, Krea 2 and Qwen-Image 2.1 (since
 2026-12-05; this model's own `webapp.py` was where its design came from).
 Here: size (multiples of 32, up to 2048²), steps (2 by default; 3-4 are the
 LoRA card's alternatives). Images and JSON go to
-`~/disks/1TB-2024/ai/output/h3-max` (`H3_WEB_OUT`). The server never touches
+`~/disks/1TB-2024/ai/output/playground`. The server never touches
 the GPU; jobs go to one GPU process (`h3_worker.py`) that stays resident
 for one image size: the DiT, the VAE
 decoder and, from the first prompt that is not cached, the text tower

@@ -45,7 +45,7 @@ encodings are cached. The DiT is the Turbo-merged checkpoint without a
 LoRA side path for jobs that select the Turbo LoRA alone at strength 1,
 else the plain one with a rank-128 LoRA budget (the Turbo LoRA and as much
 again, exact); see "Turbo LoRA merged" below. Each is its own process.
-Images and settings go to `~/disks/1TB-2024/ai/output/qwen21-max`.
+Images and settings go to `~/disks/1TB-2024/ai/output/playground`.
 Measured on the RTX 5070 Ti beside the desktop, NVFP4, 4 steps:
 
 | | sampling | VAE | new prompt |

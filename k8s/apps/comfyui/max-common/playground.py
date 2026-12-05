@@ -16,9 +16,13 @@ seconds), queued jobs the resident process can run go first, then the
 oldest. A process that fails takes its job with it and the next job starts
 a fresh one.
 
-One thread drains the queue; the page polls /queue. Images and their JSON
-go to each model's own folder (models.py). Local and unauthenticated: binds
-127.0.0.1 only.
+One thread drains the queue; the page polls /queue. Every model's images
+go to one folder, PLAYGROUND_OUT (default ~/disks/1TB-2024/ai/output/
+playground, outside the repo), each with a JSON beside it that holds its
+settings and which model made it. PLAYGROUND_READ are further folders the
+gallery shows, ":"-separated and searched recursively: by default the tomb
+in OUT/vault, which is only readable while unsealed (`vault/vault unseal`);
+a sealed one is skipped. Local and unauthenticated: binds 127.0.0.1 only.
 """
 import itertools
 import json
@@ -35,6 +39,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import gallery
 import models
 
 PORT = int(os.environ.get("PORT", 8190))
@@ -42,6 +47,14 @@ HERE = Path(__file__).resolve().parent
 HISTORY = 50  # finished jobs kept in /queue
 IDLE = float(os.environ.get("PLAYGROUND_IDLE", 300))  # seconds a model stays on the card after the last job
 MODELS = models.all_models()
+OUT = Path(os.environ.get("PLAYGROUND_OUT", models.AI / "output/playground"))
+OUT.mkdir(parents=True, exist_ok=True)
+G = gallery.Gallery(OUT, [Path(p) for p in os.environ.get("PLAYGROUND_READ", str(OUT / "vault/mnt")).split(":") if p])
+# What "model" in an image's JSON may still say: the three separate
+# playgrounds' JSON, which images in the tomb keep. Krea 2's and
+# Qwen-Image 2.1's had no such field (the folder said it, and the tomb was
+# Krea 2's); H3's described its checkpoint.
+LEGACY = {None: "krea2", "minimax-h3-image pdmd2 nvfp4": "h3"}
 FINISHED = ("done", "error", "cancelled")
 
 
@@ -177,7 +190,7 @@ def generate(job: dict) -> dict:
             resident = Process(model, model.spec(p))
         gpu = resident
     try:
-        result = gpu.run(job, model.out / name)
+        result = gpu.run(job, OUT / name)
     except (Cancelled, JobFailed):
         if not gpu.alive():
             release()
@@ -188,21 +201,15 @@ def generate(job: dict) -> dict:
     meta = dict(file=name, model=model.id, checkpoint=model.checkpoint(gpu.spec),
                 **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height", "loras", "tags")},
                 lora_notes=[]) | result
-    (model.out / (name + ".json")).write_text(json.dumps(meta))
-    return listed(model, meta)
+    (OUT / (name + ".json")).write_text(json.dumps(meta))
+    return meta
 
 
-def listed(model: models.Model, meta: dict) -> dict:
-    """An image as the page gets it: its file token names the model's folder too."""
-    return dict(meta, model=model.id, file=f"{model.id}/{meta['file']}")
-
-
-def image(token: str) -> tuple[models.Model, str]:
-    """A page's file token -> the model and its gallery's token."""
-    mid, _, rest = token.partition("/")
-    if mid not in MODELS or not rest:
-        raise ValueError(f"no such image: {token!r}")
-    return MODELS[mid], rest
+def listed(meta: dict) -> dict:
+    """A gallery entry as the page gets it: `model` is one of MODELS, or
+    None for an image whose JSON does not say (it has none, or only tags)."""
+    model = None if meta.get("nometa") else LEGACY.get(meta.get("model"), meta.get("model"))
+    return dict(meta, model=model if model in MODELS else None)
 
 
 # ---- queue -------------------------------------------------------------------
@@ -333,8 +340,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/models":
                 return self._send(200, [m.describe() for m in MODELS.values()])
             if path == "/list":
-                found = [listed(m, meta) for m in MODELS.values() for meta in m.gallery.list()]
-                return self._send(200, sorted(found, key=lambda m: m["created"], reverse=True))
+                return self._send(200, [listed(meta) for meta in G.list()])
             if path == "/loras":
                 return self._send(200, self._model(query.get("model")).loras())
             if path == "/queue":
@@ -342,8 +348,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, dict(jobs=[public(j) for j in jobs.values()], gpu=gpu_status()))
             if path.startswith("/out/"):
                 try:
-                    model, token = image(urllib.parse.unquote(path[5:]))
-                    f = model.gallery.path(token)
+                    f = G.path(urllib.parse.unquote(path[5:]))
                     if f is not None:
                         return self._send(200, f.read_bytes(), "image/png")
                 except OSError:  # sealed meanwhile
@@ -362,11 +367,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/cancel":
                 return self._send(200, {"cancelled": cancel(req.get("id"))})
             if self.path == "/delete":
-                model, token = image(str(req.get("file", "")))
-                return self._send(200, {"deleted": f"{model.id}/{model.gallery.delete(token)}"})
+                return self._send(200, {"deleted": G.delete(str(req.get("file", "")))})
             if self.path == "/tags":
-                model, token = image(str(req.get("file", "")))
-                return self._send(200, {"tags": model.gallery.set_tags(token, req.get("tags", []))})
+                return self._send(200, {"tags": G.set_tags(str(req.get("file", "")), req.get("tags", []))})
             if self.path == "/clear":  # drop finished jobs from the list
                 with cv:
                     for i in [i for i, j in jobs.items() if j["status"] in FINISHED]:
@@ -397,7 +400,7 @@ def interrupt(*_):
 signal.signal(signal.SIGTERM, interrupt)
 server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-print(f"ready on http://127.0.0.1:{PORT}, images in " + ", ".join(str(m.out) for m in MODELS.values()), flush=True)
+print(f"ready on http://127.0.0.1:{PORT}, images in {OUT}, also shown: {':'.join(map(str, G.read))}", flush=True)
 try:
     worker()
 except KeyboardInterrupt:

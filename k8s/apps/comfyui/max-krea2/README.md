@@ -29,7 +29,7 @@ gallery. Krea 2 runs there in `krea2_worker.py`, a GPU process that keeps
 the DiT (with the LoRA side path) and the VAE resident; the text encoder is
 loaded per new prompt (~6 s) and encodings are cached, so re-rolls take
 ~7 s at 1024². Sizes up to 1536², any number of LoRAs, one LoKr (below).
-Images and their settings go to `~/disks/1TB-2024/ai/output/krea2-max`.
+Images and their settings go to `~/disks/1TB-2024/ai/output/playground`.
 
 ```sh
 ./run.sh generate.py --prompt "a red fox in fresh snow at dawn" --seed 1 --out /tmp/fox.png
