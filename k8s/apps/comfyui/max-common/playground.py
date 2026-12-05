@@ -308,7 +308,9 @@ def cancel(jid: int | None) -> int:
 # ---- HTTP --------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", store=False):
+        """`store`: the browser may keep it. Not by default: a prompt, a tag
+        or an image out of the tomb must not land in a cache on disk."""
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
         if isinstance(body, str):
@@ -317,6 +319,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if not store:
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
@@ -348,9 +352,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, dict(jobs=[public(j) for j in jobs.values()], gpu=gpu_status()))
             if path.startswith("/out/"):
                 try:
-                    f = G.path(urllib.parse.unquote(path[5:]))
-                    if f is not None:
-                        return self._send(200, f.read_bytes(), "image/png")
+                    token = urllib.parse.unquote(path[5:])
+                    f = G.path(token)
+                    if f is not None:  # OUT's own images may be cached; a read folder's ("@...") not
+                        return self._send(200, f.read_bytes(), "image/png", store=not token.startswith("@"))
                 except OSError:  # sealed meanwhile
                     pass
             self._send(404, {"error": "not found"})

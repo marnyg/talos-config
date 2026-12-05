@@ -782,6 +782,11 @@
   (`max-common/playground.py`); a process started with `&` from a script
   ignores SIGINT, so stop it with `kill` (SIGTERM is handled: the GPU
   process is stopped and its temp files removed).
+- 2026-12-05 — **Desktop swap is to be encrypted** (random key per boot;
+  nixos repo `1f3bdfe`, `nixos-mqe`): takes effect with the owner's next
+  rebuild + reboot. Until then `vault unseal` in
+  `~/disks/1TB-2024/ai/output/playground/vault` stops on the plain swap
+  (`-f` forces); after it, it just opens.
 - 2026-12-01 — ComfyUI **in-process scripts** (`max-h3/comfy_*.py`) need
   `TRITON_LIBCUDA_PATH=/run/opengl-driver/lib` (NixOS has no ldconfig); the
   32B text encoder needs `--lowvram --reserve-vram 4` and leaks VRAM across

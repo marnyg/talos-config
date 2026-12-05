@@ -87,7 +87,7 @@ settings in its JSON shows as "model unknown".
 | | |
 |---|---|
 | `PLAYGROUND_OUT` | images and JSON; default `~/disks/1TB-2024/ai/output/playground` |
-| `PLAYGROUND_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Default `vault/mnt` in the output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page |
+| `PLAYGROUND_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Default `vault/mnt` in the output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page. Their images, and every listing (prompts, tags), are sent `Cache-Control: no-store`, so a browser keeps no copy on disk |
 | `PLAYGROUND_IDLE` | seconds a model stays on the card after the last job (300) |
 | `KREA2_WEB_ATTN` | `int8` (default) or `bf16` attention for Krea 2's plain model |
 | `QWEN21_DIT`, `QWEN21_WEB_MERGED`, `QWEN21_WEB_VAE_TILE` | `fp8` for the FP8 DiT; `0` to never use the merged checkpoint; latent pixels above which the VAE tiles (48²) |
