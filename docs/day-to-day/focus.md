@@ -89,6 +89,12 @@ protocol.
 2026-11-30/12-01 on the same detour: H3 Image on MAX/Mojo at ComfyUI
 speed (`e6rx.10`: NVFP4, 2-step pDMD, INT8 attention; `max-h3/README.md`).
 
+**Detour 2026-12-05, done:** the health archive (spike `ujfj`) — the
+Garmin watch's FIT files via Gadgetbridge + Syncthing into an
+append-only archive (`health/`), and its read side with a Grafana
+dashboard (`psv6`). Own pages for sleep and maps remain. Like the
+image detour, a personal workload riding the cluster, not a goal.
+
 **Opened 2026-11-28:** the protocol network as its own public surface
 (spike `k7sd`, ADR-0051 Proposed) — `iroh-relay` + `cmd/lighthouse`
 in their own fly app, off the hub and off the cluster, so an agent can

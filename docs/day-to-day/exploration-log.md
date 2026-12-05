@@ -398,3 +398,26 @@ enabled by `JSON_SECRET_KEY`) does the rest; no login form ever.
   ex2.approx, int->float magic, SIMD register arrays, s8 vs u8 P made no
   difference; ldmatrix.x4 + last-tile-only masking did (3.67 -> 3.41 ms);
   Hadamard on Q/K took accuracy 4.1% -> 1.8%.
+
+## Read side for the health archive (2026-12-05, `psv6`)
+
+- 2026-12-05 — Considered Prometheus as the store. Ruled out: 15 d
+  retention, and a scrape cannot carry the watch's timestamps (most of
+  the archive is backfill).
+- 2026-12-05 — Considered VictoriaMetrics in `health` (PromQL, no
+  plugin). Ruled out: per-night and per-activity rows fit a metrics
+  store badly, and it would serve Grafana only — the owner wants own
+  pages too.
+- 2026-12-05 — Considered a derived SQLite database beside the archive.
+  Paused: decoding all 1334 files and assembling the view takes well
+  under a second and ~80 MiB, so the view lives in memory and nothing
+  derived is written to the volume. Revisit when a restart is no longer
+  cheap or a page needs ad-hoc queries.
+- 2026-12-05 — Considered a hand-written FIT decoder to keep the module
+  stdlib-only. Ruled out: `muktihari/fit` decodes every stored file with
+  CRC checks on; the property was worth less than that.
+- 2026-12-05 — Considered the read side as its own Deployment. Ruled
+  out: the volume is RWO, a second pod pins it to a node and blocks the
+  archive from moving. Sidecar, at the cost of shared pod readiness.
+- 2026-12-05 — Landed on: sidecar `health read` → JSON → Grafana
+  Infinity datasource, bearer token between them.

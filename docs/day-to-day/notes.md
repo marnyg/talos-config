@@ -791,3 +791,13 @@
   (the 60 s socket timeout never fired); it now drops an attempt that moves
   under 1 MiB in 2 minutes and resumes from the `.part` file.
 - 2026-12-01 — `comfy_decode.py` removed (superseded). ComfyUI reference decodes: `max-h3/ref_vae.py` (in-process, works at 2048²); MAX decodes: `max-h3/vae.py`. The earlier entry that names comfy_decode.py predates it.
+- 2026-12-05 — Grafana installs the Infinity plugin from grafana.com at
+  start (`GF_PLUGINS_PREINSTALL_SYNC`) when it is not already on its
+  volume; a wiped Grafana volume plus no egress means the health
+  dashboard has no datasource until egress is back.
+- 2026-12-05 — Trying a Grafana dashboard without a push: nixpkgs'
+  `grafana` run from a scratch dir (anonymous Admin, the plugin
+  preinstalled, a file dashboard provider) against `health read -open`
+  on a copy of the archive; `dashboard.py <path>` writes bare JSON for
+  it. Headless screenshots need chromium with `--virtual-time-budget`;
+  `firefox --screenshot` fires before Grafana has rendered.
