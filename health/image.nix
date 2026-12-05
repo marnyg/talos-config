@@ -1,5 +1,5 @@
-# The health pod image (k8s/apps/health): both the archive Deployment
-# and the ingest CronJob run it. One static binary on a scratch rootfs,
+# The health pod image (k8s/apps/health): the archive and the read side
+# (two containers of one Deployment) and the ingest CronJob all run it. One static binary on a scratch rootfs,
 # like vmpower/image.nix. x86_64-linux only; from a laptop:
 #
 #   health/build.sh      # HUB_BUILDER=mar@nixos: build, push ghcr.io/marnyg/health:<rev>
@@ -9,7 +9,8 @@
 #   /var/lib/health         the archive's mount point
 #
 # No CA bundle on purpose: the only peer is the in-cluster Service over
-# plain HTTP — there is no web PKI in this binary's path.
+# plain HTTP — there is no web PKI in this binary's path. No zoneinfo
+# either: the read side embeds it (time/tzdata).
 #
 # User 65534 (PSS restricted). The ingest CronJob overrides the uid to
 # Syncthing's, whose files it reads.

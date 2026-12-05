@@ -36,6 +36,7 @@ if [ "${SKIP_VENDOR_HASH:-0}" != "1" ]; then
       config-server/*) echo "config-server-bin" ;;
       workouts/*)      echo "workouts-bin" ;;
       tasks/*)         echo "tasks-bin" ;;
+      health/*)        echo "health-bin" ;;
     esac
   }
   while read -r local_ref local_sha _remote_ref remote_sha; do
@@ -48,8 +49,9 @@ if [ "${SKIP_VENDOR_HASH:-0}" != "1" ]; then
     fi
     # shellcheck disable=SC2086
     files=$(git -C "$repo" diff --name-only $range -- \
-      'config-server/go.*' 'workouts/go.*' 'tasks/go.*' \
-      'config-server/nix/default.nix' 'workouts/nix/default.nix' 'tasks/nix/default.nix' 2>/dev/null || true)
+      'config-server/go.*' 'workouts/go.*' 'tasks/go.*' 'health/go.*' \
+      'config-server/nix/default.nix' 'workouts/nix/default.nix' 'tasks/nix/default.nix' \
+      'health/nix/default.nix' 2>/dev/null || true)
     [ -n "$files" ] && touched="$touched$files
 " && pushed="$pushed$local_ref $local_sha
 "

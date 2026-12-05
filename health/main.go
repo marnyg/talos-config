@@ -12,8 +12,7 @@
 //	    the archive. Accepts a FIT file under its sha256, stores it
 //	    once, never replaces or deletes. It has no endpoint that
 //	    returns a file: the Service is reachable by every pod in the
-//	    cluster, so the receiver is write-only and the read side is a
-//	    later decision (psv6).
+//	    cluster, so the receiver is write-only.
 //
 //	health ingest -src DIR -to URL -source NAME
 //	    the courier. Runs beside the Syncthing volume (which no other
@@ -22,7 +21,14 @@
 //	    reads Garmin's account export as it is downloaded: the FIT
 //	    files there sit in zips inside the zip (-source garmin-export).
 //
-// Standard library only: no go.sum, nothing to vendor (vmpower's shape).
+//	health read -data DIR -listen :8081 -token-file FILE
+//	    the read side (task psv6). Beside the archive in the same pod,
+//	    the volume mounted read-only: decodes every stored file into
+//	    series held in memory and serves them as JSON for Grafana. It
+//	    returns derived values, never a stored file or a position.
+//
+// serve and ingest import the standard library only; read brings the
+// one dependency, a FIT decoder (fit.go).
 package main
 
 import (
@@ -40,6 +46,8 @@ func main() {
 		err = serveCmd(os.Args[2:])
 	case "ingest":
 		err = ingestCmd(os.Args[2:])
+	case "read":
+		err = readCmd(os.Args[2:])
 	default:
 		usage()
 	}
@@ -52,5 +60,6 @@ func main() {
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: health serve -data DIR [-listen :8080]")
 	fmt.Fprintln(os.Stderr, "       health ingest -src DIR -to URL [-source gadgetbridge]")
+	fmt.Fprintln(os.Stderr, "       health read   -data DIR -token-file FILE [-listen :8081] [-tz Europe/Oslo]")
 	os.Exit(2)
 }

@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        attr: [config-server-bin, workouts-bin, tasks-bin]
+        attr: [config-server-bin, workouts-bin, tasks-bin, health-bin]
     steps:
       - uses: actions/checkout@v5
       - uses: DeterminateSystems/nix-installer-action@v22

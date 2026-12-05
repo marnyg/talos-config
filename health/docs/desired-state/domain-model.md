@@ -6,9 +6,10 @@
      Longhorn volume, not control-plane state. -->
 
 A single-owner archive of **what the watch recorded**: the FIT files a
-Garmin vívoactive 5 writes, kept byte-for-byte. Nothing here interprets
-them yet — the archive exists so that every later reading (charts,
-imports into `workouts/`, a different parser) starts from the originals.
+Garmin vívoactive 5 writes, kept byte-for-byte. The archive itself
+interprets nothing; every reading (the charts today, own pages or an
+import into `workouts/` later, a different parser) starts from the
+originals. The **read side** is the first such reading.
 
 ```
 watch ──BLE──> Gadgetbridge ──export zip──> Syncthing folder ──> cluster peer
@@ -19,6 +20,12 @@ watch ──BLE──> Gadgetbridge ──export zip──> Syncthing folder ─
                                                                       ▼
                                                     Archive ─< Stored file ─ Index entry
                                                     (volume `health`, backed up)
+                                                                      │ read-only mount
+                                                                      ▼
+                                              Read side ── View ─< Series, Day, Night, Activity
+                                              (same pod, in memory)        │ JSON, bearer token
+                                                                           ▼
+                                                                  Grafana (`Health / Garmin`)
 ```
 
 ## Glossary
@@ -56,6 +63,35 @@ watch ──BLE──> Gadgetbridge ──export zip──> Syncthing folder ─
   loose FIT files and offers each FIT file to the archive. It holds no
   state; what is new is whatever the archive does not have.
 
+- **Read side** — `health read`: a second container in the archive's
+  pod with the volume mounted read-only. It follows the index, decodes
+  each stored file once (a stored file never changes) and serves what
+  they say as JSON on its own port. It writes nothing, anywhere.
+- **View** — everything the read side knows, merged from all stored
+  files and held in memory. **Derived**: built from the archive at
+  start, rebuilt when a file arrives, gone with the process. Files may
+  overlap or arrive in any order; a view depends only on the set.
+- **Series** — one quantity over time, a sample per timestamp: heart
+  rate, stress, Body Battery, respiration, SpO2, HRV (5-minute values
+  while asleep), the two resting heart rates. Two files covering the
+  same minute contribute one sample.
+- **Day counter** — how the watch reports steps, distance and active
+  calories: a running total since local midnight, per activity type.
+  The read side turns it into **increments**. The watch closes a day
+  with a reading stamped exactly at the midnight that ends it, so a
+  **day** is `(midnight, next midnight]` in the read side's zone.
+- **Day** — one local calendar day's summary of the series (sums of
+  increments; min/max/mean of the rest; the day's resting heart rate).
+  "Local" is the read side's `-tz`, not the viewer's.
+- **Night** — one sleep file: a window (the watch's sleep start/stop
+  event), stretches of a **level** (awake, light, deep, REM), and
+  Garmin's scores when the watch had computed them. A level's
+  timestamp is when its stretch **ends**. The watch rewrites a night as
+  it refines it; of overlapping nights the scored one is kept.
+- **Activity** — one session the owner started on the watch: sport,
+  time, distance, heart rate, energy. Its track (positions) is in the
+  stored file and is not part of the view.
+
 ## Invariants (this scope)
 
 1. A stored file is never modified, replaced or removed by this
@@ -68,8 +104,27 @@ watch ──BLE──> Gadgetbridge ──export zip──> Syncthing folder ─
    treat them as the record, and the archive never reads them itself —
    only the courier does.
 4. The archive's network surface has no route that returns a stored
-   file. Any pod can reach the Service, so reading is a separate,
-   deliberate surface (task `psv6`), not a default.
+   file, and neither has the read side's: stored files leave the
+   volume only by the owner's hand. Reading is a separate, deliberate
+   surface — its own container, port and Service — and it serves
+   derived values only: no file, no position.
+   _(Amended 2026-12-05, task `psv6`; was "reading is … task psv6, not
+   a default".)_ **Who can read, stated so it is not mistaken for
+   more:** the read side wants a bearer token only Grafana holds, but
+   Grafana takes any pod's word for who it is (ADR-0041: no
+   NetworkPolicy on this CNI), so the derived series are readable by
+   anything running in the cluster. The owner accepted that for derived
+   series on 2026-12-05; it is why files and positions are not served,
+   and it closes with the CNI, not here.
 5. No Garmin credential exists anywhere in the cluster. Files arrive
    through the owner's own devices; the cluster never fetches from
    Garmin.
+6. The view is derived and disposable. Nothing may be stored only in
+   it; losing the read side loses nothing. The read side mounts the
+   volume read-only and never writes to it.
+7. What the read side reports is what the watch recorded, not an
+   estimate of it: a value the files do not carry is absent, not
+   filled in. Checked 2026-12-05 against Garmin's own account export
+   over 138 days and 126 nights — daily steps, distance, resting and
+   min/max heart rate, and every night's seconds per level and score
+   agree (README, "How it was checked").
