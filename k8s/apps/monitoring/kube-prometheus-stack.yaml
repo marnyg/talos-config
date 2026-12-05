@@ -338,6 +338,22 @@ spec:
             passwordKey: admin-password
           deploymentStrategy:
             type: Recreate
+          # Infinity: a JSON-over-HTTP datasource, for the health
+          # archive's read side (k8s/apps/health/read.yaml) — Grafana
+          # has none built in. Grafana fetches it from grafana.com on
+          # start when it is not already on the volume, so the version
+          # is pinned and a bump is a deliberate act like the chart's.
+          plugins:
+            - yesoreyeram-infinity-datasource@4.1.8
+          # The bearer token that datasource sends; Grafana expands it
+          # into the provisioned datasource (read.yaml). Optional so a
+          # cluster without the health app still starts Grafana.
+          envValueFrom:
+            HEALTH_READ_TOKEN:
+              secretKeyRef:
+                name: health-read-token
+                key: token
+                optional: true
           persistence:
             enabled: true
             type: pvc
