@@ -361,11 +361,12 @@ def lora_weight_key(key: str, lora: bool) -> str:
 
 # ---- host side -------------------------------------------------------------
 
-def prepare_weight(name: str, value: WeightData, w4a16: bool = False) -> WeightData:
+def prepare_weight(name: str, value: WeightData, w4a16: bool = False, swapped: bool = False) -> WeightData:
     """One checkpoint tensor -> what its layer binds: NVFP4 codes low nibble
     first, block scales as the native matmul's rank-5 tensor (W4A4) or
-    row-major (the W4A16 dequant kernel). ../max-common/nvfp4.py."""
-    return nvfp4.prepare(name, value, scales="row-major" if w4a16 else "rank5")
+    row-major (the W4A16 dequant kernel). ../max-common/nvfp4.py.
+    `swapped`: the file is an nvfp4.swapped_checkpoint."""
+    return nvfp4.prepare(name, value, scales="row-major" if w4a16 else "rank5", swapped=swapped)
 
 
 def bf16_round(x) -> np.ndarray:

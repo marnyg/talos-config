@@ -3,10 +3,16 @@
 
     ./run.sh webapp.py            # http://127.0.0.1:8191 (PORT=... to change)
 
-max-krea2's playground for this model. DiT (with the LoRA side path), VAE
-and, while it fits, the text encoder stay resident; the encoder is evicted
-when a run needs its room and reloaded for the next new prompt; encodings
-are cached. One worker thread drains the queue; the page polls /queue.
+max-krea2's playground for this model. DiT, VAE and, while it fits, the
+text encoder stay resident; the encoder is evicted when a run needs its
+room and reloaded for the next new prompt; encodings are cached. The DiT is
+one of two: the checkpoint with the Turbo LoRA merged in and no LoRA side
+path (0.32 s a step at 1024², where the side path makes it 0.40), which
+serves the page's default selection, the Turbo LoRA alone at strength 1;
+or the plain checkpoint with the side path, loaded when a job selects
+anything else and kept until no queued job needs it (a switch is a DiT
+load). QWEN21_WEB_MERGED=0, the FP8 checkpoint or a missing merged file
+leave only the second. One worker thread drains the queue; the page polls /queue.
 Images and their JSON metadata go to QWEN21_WEB_OUT (default
 ~/disks/1TB-2024/ai/output/qwen21-max), outside the repo. QWEN21_DIT picks
 the checkpoint: nvfp4 (default) or fp8. Local and unauthenticated: binds
@@ -54,6 +60,7 @@ LORA_RANK = 128          # rank budget of the compiled side path: the Turbo LoRA
 MAX_PIXELS = 1536 * 1536
 TE_RESIDENT_TOKENS = 64 * 64  # image tokens up to which the text encoder (3.7 GiB) stays beside the DiT
 HISTORY = 50             # finished jobs kept in /queue
+NIBBLES = AI / "cache/max-nvfp4"  # the DiT checkpoint in MAX's nibble order (written once; ../max-common/nvfp4.py)
 
 dev = Accelerator()
 gib = lambda: f"{dev.stats['free_memory'] / 2**30:.2f} GiB free"  # noqa: E731
@@ -61,13 +68,37 @@ print("GPU", gib(), flush=True)
 
 # ---- models ------------------------------------------------------------------
 
-model = {}
-model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, dev, lora_rank=LORA_RANK)
-vae = pipeline.VAEDecoder(M / "vae/qwen_image_2.1_vae_bf16.safetensors", dev)
-vae.tile_above = 48 * 48  # tiles from 768² up: the untiled 1024² arena leaves no room for the encoder
 te = None
-cond_cache: dict[str, np.ndarray] = {}
 lora_state = {"key": None, "inputs": None, "notes": []}
+
+# The Turbo LoRA merged into the NVFP4 checkpoint (README, "Turbo LoRA
+# merged"): what a job with exactly this selection runs on, without the
+# side path.
+MERGED_PATH = M / "diffusion_models/qwen-image-2.1-step90000-NVFP4-comfy-turbo4-gridsr.safetensors"
+MERGED_SELECTION = ((TURBO, 1.0),)
+MERGED_OK = (os.environ.get("QWEN21_WEB_MERGED", "1") != "0" and os.environ.get("QWEN21_DIT", "nvfp4") == "nvfp4"
+             and MERGED_PATH.exists())
+model = {"dit": None, "packer": None, "merged": MERGED_OK}
+
+
+def load_model(merged: bool) -> None:
+    model.update(dit=None, packer=None)
+    lora_state.update(key=None, inputs=None)
+    evict_te()  # the DiT's first executions want the room
+    gc.collect()
+    dev.synchronize()
+    if merged:
+        model["dit"] = pipeline.load_dit(MERGED_PATH, dev, nibble_cache=NIBBLES)
+    else:
+        model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, dev, lora_rank=LORA_RANK, nibble_cache=NIBBLES)
+    model["merged"] = merged
+    # First execution, before the text encoder takes its room.
+    x = np.zeros((1, 64, 64, 64), dtype=np.float32)
+    pipeline.DiTVelocity(model["dit"], dev, np.zeros((1, 16, 4096), dtype=np.float32), 64, 64, lora_inputs(()))(x, 1.0)
+    dev.synchronize()
+
+
+cond_cache: dict[str, np.ndarray] = {}
 _fits: dict[tuple, bool] = {}
 
 
@@ -90,7 +121,10 @@ def lora_file(name: str) -> Path:
 
 def lora_inputs(spec: tuple) -> tuple:
     """((name, strength), ...) -> packed device inputs; repacked when the
-    selection or a selected file (mtime) changes."""
+    selection or a selected file (mtime) changes. None for the merged
+    checkpoint, which has no side path."""
+    if model["merged"]:
+        return ()
     key = (id(model["dit"]),) + tuple((n, s, lora_file(n).stat().st_mtime_ns) for n, s in spec)
     if key != lora_state["key"]:
         lora_state.update(inputs=None)
@@ -141,6 +175,12 @@ def generate(job: dict, save: bool = True) -> dict:
             raise Cancelled()
         job["phase"], job["step"] = name, step
 
+    # The merged checkpoint for the selection it is; back to it from the
+    # side-path one only once no queued job needs that.
+    merged = MERGED_OK and p["loras"] == MERGED_SELECTION and (model["merged"] or not side_path_queued())
+    if model["dit"] is None or model["merged"] != merged:  # also: a failed run dropped it
+        phase("loading the model" if model["dit"] is None else "switching the model")
+        load_model(merged)
     phase("text encoder" if p["prompt"] not in cond_cache else "prompt")
     t0 = time.monotonic()
     cond = encode(p["prompt"])
@@ -148,10 +188,6 @@ def generate(job: dict, save: bool = True) -> dict:
     lh, lw = p["height"] // 16, p["width"] // 16
     if lh * lw > TE_RESIDENT_TOKENS:
         evict_te()  # the DiT's activations at this size do not fit beside it
-    if model["dit"] is None:  # a failed run dropped it
-        phase("reloading the model")
-        evict_te()
-        model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, dev, lora_rank=LORA_RANK)
     phase("LoRAs")
     t0 = time.monotonic()
     extra = lora_inputs(p["loras"])
@@ -181,7 +217,7 @@ def generate(job: dict, save: bool = True) -> dict:
             if not (is_oom(e) and evict_te()):
                 # a failed first execution leaves the compiled model unusable
                 # ("Model setup failed"): drop it, the next job reloads it
-                model["dit"] = model["packer"] = None
+                model.update(dit=None, packer=None)
                 lora_state.update(key=None, inputs=None)
                 gc.collect()
                 raise
@@ -190,24 +226,33 @@ def generate(job: dict, save: bool = True) -> dict:
     name = f"{int(time.time() * 1000)}_{p['seed']}.png"
     Image.fromarray(img).save(OUT / name, compress_level=3)  # a third of level 6's time, 6% more bytes
     meta = dict(file=name, **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height")},
-                loras=[list(x) for x in p["loras"]], tags=list(p.get("tags", [])), lora_notes=lora_state["notes"] if p["loras"] else [],
+                loras=[list(x) for x in p["loras"]], tags=list(p.get("tags", [])),
+                lora_notes=(["merged into the checkpoint (grid-sr)"] if model["merged"]
+                            else lora_state["notes"] if p["loras"] else []),
                 times={k: round(v, 2) for k, v in t.items()})
     (OUT / (name + ".json")).write_text(json.dumps(meta))
     return meta
 
 
+def side_path_queued() -> bool:
+    with cv:
+        return any(j["status"] == "queued" and j["params"]["loras"] != MERGED_SELECTION for j in jobs.values())
+
+
 # First executions set up persistent state: run them before the text
-# encoder takes its room, at the size most jobs will have.
+# encoder takes its room, at the size most jobs will have. Then the text
+# encoder, and for the side-path model the page's default LoRA selection
+# packed and on the card: the first job used to wait for both (12-32 s and
+# 4-14 s in the first jobs of 2026-12-01).
+load_model(MERGED_OK)
+vae = pipeline.VAEDecoder(M / "vae/qwen_image_2.1_vae_bf16.safetensors", dev)
+vae.tile_above = int(os.environ.get("QWEN21_WEB_VAE_TILE", 48 * 48))  # tiles from 768² up: the untiled 1024² arena leaves no room for the encoder
+START = MERGED_SELECTION if MERGED_OK or lora_file(TURBO).exists() else ()
 cond_cache["warm-up"] = np.zeros((1, 16, 4096), dtype=np.float32)
-generate({"params": dict(prompt="warm-up", seed=0, steps=1, width=1024, height=1024, loras=())}, save=False)
+generate({"params": dict(prompt="warm-up", seed=0, steps=1, width=1024, height=1024, loras=START)}, save=False)
 cond_cache.clear()
-# Then what the first job would otherwise wait for (12-32 s and 4-14 s in the
-# first jobs of 2026-12-01): the text encoder, and the page's default LoRA
-# selection packed and on the card.
 encode("warm-up")
 cond_cache.clear()
-if lora_file(TURBO).exists():
-    lora_inputs(((TURBO, 1.0),))
 
 # ---- queue -------------------------------------------------------------------
 

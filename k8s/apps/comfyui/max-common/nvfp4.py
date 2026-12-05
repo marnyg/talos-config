@@ -14,8 +14,21 @@ scalar). MAX wants the low nibble first. The scales go one of two ways:
   (row, column) - max-krea2's W4A16 dequantization kernels.
 
 Nothing is dequantized or widened.
+
+`swapped_checkpoint` stores a checkpoint once with the nibbles already in
+MAX's order. The swap otherwise makes a host copy of every code tensor
+(9 GiB for H3 Image), and MAX keeps what it was given for as long as the
+model lives; from the stored copy the weights are views of the file's
+mmap, which the kernel can drop and read back.
 """
 from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import struct
+from pathlib import Path
 
 import numpy as np
 from max.driver import Buffer
@@ -47,11 +60,78 @@ def scales_row_major(name: str, value: WeightData) -> WeightData:
     return WeightData(Buffer.from_numpy(plain).view(value.dtype, (rows, cols)), value.name, value.dtype, value.shape)
 
 
-def prepare(name: str, value: WeightData, scales: str) -> WeightData:
+def prepare(name: str, value: WeightData, scales: str, swapped: bool = False) -> WeightData:
     """One checkpoint tensor; `scales` is "rank5" or "row-major". Tensors
-    that are not NVFP4 codes or block scales pass through unchanged."""
+    that are not NVFP4 codes or block scales pass through unchanged.
+    `swapped`: the checkpoint is a `swapped_checkpoint`, its codes already
+    low nibble first."""
     if name.endswith(".weight") and value.dtype == DType.uint8:
-        return swap_nibbles(value)
+        return value if swapped else swap_nibbles(value)
     if name.endswith(".weight_scale") and value.dtype == DType.float8_e4m3fn:
         return {"rank5": scales_rank5, "row-major": scales_row_major}[scales](name, value)
     return value
+
+
+def swapped_checkpoint(ckpt: Path, cache_dir: Path, log=print, chunk: int = 64 << 20) -> Path:
+    """The path of a copy of safetensors file `ckpt` in `cache_dir` whose
+    NVFP4 code tensors (uint8 `*.weight`, the ones `prepare` swaps) are
+    stored low nibble first; written on first use and whenever `ckpt`
+    changes (path, size or mtime). Same header and layout, so everything
+    else reads as from the original. Raises OSError when `cache_dir` has
+    no room for it, ValueError when the file has no such tensors."""
+    ckpt = Path(ckpt).resolve()
+    stat = ckpt.stat()
+    tag = hashlib.sha256(f"{ckpt}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:12]
+    out = Path(cache_dir) / f"{ckpt.stem}.swapped-{tag}.safetensors"
+    if out.exists() and out.stat().st_size == stat.st_size:
+        return out
+    with open(ckpt, "rb") as f:
+        (header_size,) = struct.unpack("<Q", f.read(8))
+        header = json.loads(f.read(header_size))
+    base = 8 + header_size
+    spans = sorted((base + v["data_offsets"][0], base + v["data_offsets"][1]) for k, v in header.items()
+                   if k != "__metadata__" and v["dtype"] == "U8" and k.endswith(".weight"))
+    if not spans:
+        raise ValueError(f"{ckpt.name} has no NVFP4 code tensors")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for stale in out.parent.glob(f"{ckpt.stem}.swapped-*"):
+        stale.unlink()
+    if shutil.disk_usage(out.parent).free < stat.st_size + (8 << 30):
+        raise OSError(f"no room in {out.parent} for a {stat.st_size / 2**30:.1f} GiB nibble-swapped copy of {ckpt.name}")
+    log(f"storing {ckpt.name} nibble-swapped in {out.parent} (once; {stat.st_size / 2**30:.1f} GiB, {len(spans)} tensors)")
+    tmp = out.with_name(out.name + ".tmp")
+    buf = bytearray(chunk)
+    with open(ckpt, "rb", buffering=0) as src, open(tmp, "wb", buffering=0) as dst:
+        os.posix_fadvise(src.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        pos = 0
+
+        def copy(end: int, swap: bool) -> None:
+            nonlocal pos
+            while pos < end:
+                view = memoryview(buf)[:min(chunk, end - pos)]
+                got = src.readinto(view)
+                if not got:
+                    raise OSError(f"{ckpt} is shorter than its header says")
+                part = np.frombuffer(view[:got], dtype=np.uint8)
+                dst.write(((part << np.uint8(4)) | (part >> np.uint8(4))) if swap else part)
+                pos += got
+
+        for start, end in spans:
+            copy(start, False)
+            copy(end, True)
+        copy(stat.st_size, False)
+        os.fsync(dst.fileno())
+        os.posix_fadvise(src.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # the original is not read again
+    os.replace(tmp, out)
+    return out
+
+
+def checkpoint(ckpt: Path, cache_dir: Path | None, log=print) -> tuple[Path, bool]:
+    """(file to load, whether it is a swapped copy): the `swapped_checkpoint`
+    when `cache_dir` is given and it can be had, else `ckpt` as it is."""
+    if cache_dir is not None:
+        try:
+            return swapped_checkpoint(ckpt, cache_dir, log), True
+        except (OSError, ValueError) as e:
+            log(f"loading {Path(ckpt).name} as it is: {e}")
+    return Path(ckpt), False

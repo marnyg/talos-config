@@ -48,6 +48,11 @@ G = gallery.Gallery(OUT, READ)
 LORA_RANK = 64           # rank budget of the compiled side path (see lora.Packer.pack)
 MAX_PIXELS = 1536 * 1536  # beside a desktop: 1792² only sometimes, 2048² never (5.4 GB DiT arena)
 HISTORY = 50             # finished jobs kept in /queue
+NIBBLES = AI / "cache/max-nvfp4"  # the DiT checkpoint in MAX's nibble order (written once; ../max-common/nvfp4.py)
+# The 28 blocks' attention: max-h3's INT8 kernel (7% off a step; README,
+# "INT8 attention") or "bf16", MAX's flash attention. The LoKr model stays
+# on bf16 either way: its graph is a 25 min, 42 GB compile.
+ATTN = os.environ.get("KREA2_WEB_ATTN", "int8")
 
 dev = Accelerator()
 gib = lambda: f"{dev.stats['free_memory'] / 2**30:.2f} GiB free"  # noqa: E731
@@ -62,7 +67,8 @@ DIT_PATH = M / "diffusion_models/krea2_turbo_nvfp4.safetensors"
 # which then also serves plain jobs (zero LoKr inputs, ~25% slower) rather
 # than switching back and forth.
 model = {"lokr": None}
-model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, "nvfp4", dev, lora_rank=LORA_RANK)
+model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, "nvfp4", dev, lora_rank=LORA_RANK, nibble_cache=NIBBLES,
+                                                attn=ATTN)
 vae = pipeline.VAEDecoder(M / "vae/qwen_image_vae.safetensors", dev)
 TE_PATH = M / "text_encoders/qwen3vl_4b_fp8_scaled.safetensors"
 te = None
@@ -176,7 +182,8 @@ def ensure_dit(loras: tuple, phase) -> None:
     gc.collect()
     dev.synchronize()
     print(f"  loading DiT ({f'LoKr layout, {len(shapes)} layers' if shapes else 'plain'}),", gib(), flush=True)
-    model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, "nvfp4", dev, lora_rank=LORA_RANK, lokr=shapes)
+    model["dit"], model["packer"] = pipeline.load_dit(DIT_PATH, "nvfp4", dev, lora_rank=LORA_RANK, lokr=shapes,
+                                                    nibble_cache=NIBBLES, attn="bf16" if shapes else ATTN)
     model["lokr"] = shapes
     warm(model["dit"])
 

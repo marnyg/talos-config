@@ -45,6 +45,7 @@ READ = [Path(p) for p in os.environ.get("H3_WEB_READ", "").split(":") if p]
 G = gallery.Gallery(OUT, READ)
 HISTORY = 50             # finished jobs kept in /queue
 COND = AI / "cache/h3-cond"  # prompt conditionings (.npy, ~0.5 MB each), shared by all jobs
+NIBBLES = AI / "cache/max-nvfp4"  # the DiT checkpoint in MAX's nibble order (12.5 GB, written once)
 SHIFT = 12.0             # MiniMaxH3SigmaShift: the 2-step pDMD recipe (talos-config-e6rx.10)
 MAX_STEPS = 4            # the LoRA card's 2-4 step range
 IDLE = float(os.environ.get("H3_WEB_IDLE", 300))  # seconds the models stay on the card after the last job
@@ -65,7 +66,7 @@ class Resident:
     def __init__(self, width: int, height: int) -> None:
         self.size, self.ready = (width, height), False
         spec = dict(paths={k: str(v) for k, v in PATHS.items()}, width=width, height=height, shift=SHIFT,
-                    attn="int8", cache=str(COND), pool_percent=POOL)
+                    attn="int8", cache=str(COND), pool_percent=POOL, nibble_cache=str(NIBBLES))
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(spec, f)
             self.spec = f.name

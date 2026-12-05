@@ -211,10 +211,11 @@ class NVFP4Linear(Module[[Tensor], Tensor]):
         return (y.cast(FP32) * (self.weight_scale_2 * g[0])).cast(BF16)
 
 
-def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
+def prepare_nvfp4_weight(name: str, value: WeightData, swapped: bool = False) -> WeightData:
     """Comfy's packed NVFP4 weight/scales -> what NVFP4Linear binds: low
-    nibble first, block scales as the rank-5 tensor (../max-common/nvfp4.py)."""
-    return nvfp4.prepare(name, value, scales="rank5")
+    nibble first, block scales as the rank-5 tensor (../max-common/nvfp4.py).
+    `swapped`: the file is an nvfp4.swapped_checkpoint."""
+    return nvfp4.prepare(name, value, scales="rank5", swapped=swapped)
 
 
 def qk_norm_rope(qkv: Tensor, q_weight: Tensor, k_weight: Tensor, cos: Tensor, sin: Tensor) -> tuple[Tensor, Tensor]:

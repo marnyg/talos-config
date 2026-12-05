@@ -58,6 +58,7 @@ import nvfp4  # noqa: E402  shared with max-h3
 
 BF16 = DType.bfloat16
 KERNELS = Path(__file__).parent / "kernels"
+ATTN_KERNELS = Path(__file__).resolve().parent.parent / "max-h3" / "kernels"  # h3_attn.mojo, for attn="int8"
 HEAD_DIM = 128
 SEQUENTIAL = {  # checkpoint (nn.Sequential index) -> attribute name here
     "tmlp.0.": "tmlp_in.", "tmlp.2.": "tmlp_out.", "tproj.1.": "tproj.",
@@ -422,11 +423,40 @@ def apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     )[0]
 
 
-class Attention(Module[..., Tensor]):
-    """GQA + per-head QK-norm + RoPE + sigmoid-gated output."""
+def int8_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
+    """max-h3's INT8 attention (its kernels/h3_attn.mojo, SageAttention
+    style: q/k Hadamard-rotated and quantized per token, v per channel,
+    s8 tensor-core MMAs, FP32 online softmax) on [1, S, H, 128] BF16 q/k/v,
+    softmax scale 1/sqrt(128), no mask -> [S, H * 128] BF16. The call is
+    max-h3/h3.py's `int8_attention`."""
+    seq, heads = q.shape[1], q.shape[2]
+    padded = (seq + 63) // 64 * 64
+    dev = q.device
+    q8, qs, k8, ks, vt, vs, _, _ = F.custom(
+        "h3_attn_prep", device=dev, values=[q, k, v],
+        out_types=[
+            TensorType(DType.int8, [heads, seq, HEAD_DIM], dev),
+            TensorType(DType.float32, [heads, seq], dev),
+            TensorType(DType.int8, [heads, padded, HEAD_DIM], dev),
+            TensorType(DType.float32, [heads, padded], dev),
+            TensorType(DType.int8, [heads, HEAD_DIM, padded], dev),
+            TensorType(DType.float32, [heads, HEAD_DIM], dev),
+            TensorType(DType.float32, [heads, HEAD_DIM], dev),  # scratch: K mean
+            TensorType(DType.float32, [heads, (seq + 127) // 128, 2, HEAD_DIM], dev),  # scratch
+        ],
+    )
+    return F.custom(
+        "h3_int8_attention", device=dev, values=[q8, qs, k8, ks, vt, vs],
+        out_types=[TensorType(BF16, [seq, heads * HEAD_DIM], dev)],
+    )[0]
 
-    def __init__(self, dim: int, heads: int, kvheads: int, quant: str) -> None:
-        self.dim, self.heads, self.kvheads = dim, heads, kvheads
+
+class Attention(Module[..., Tensor]):
+    """GQA + per-head QK-norm + RoPE + sigmoid-gated output. `attn`:
+    "bf16" is MAX's flash attention, "int8" `int8_attention` (batch 1)."""
+
+    def __init__(self, dim: int, heads: int, kvheads: int, quant: str, attn: str = "bf16") -> None:
+        self.dim, self.heads, self.kvheads, self.int8 = dim, heads, kvheads, attn == "int8"
         # bf16 and fp8_scaled stay pure MAX graph: the baseline to beat.
         self.kernel_rope = quant not in ("bf16", "fp8_scaled")
         self.wq = make_linear(dim, HEAD_DIM * heads, quant)
@@ -450,9 +480,11 @@ class Attention(Module[..., Tensor]):
             rep = self.heads // self.kvheads
             k = F.repeat_interleave(k, rep, axis=2)
             v = F.repeat_interleave(v, rep, axis=2)
-        out = flash_attention_gpu(q, k, v, mask_variant=MHAMaskVariant.NULL_MASK,
-                                  scale=math.sqrt(1.0 / HEAD_DIM))
-        out = F.reshape(out, [b, l, dim])
+        if self.int8:
+            out = F.reshape(int8_attention(q, k, v), [1, l, dim])  # the kernel is batch 1
+        else:
+            out = F.reshape(flash_attention_gpu(q, k, v, mask_variant=MHAMaskVariant.NULL_MASK,
+                                                scale=math.sqrt(1.0 / HEAD_DIM)), [b, l, dim])
         return self.wo(out * F.sigmoid(gate))
 
 
@@ -501,11 +533,11 @@ class Modulation6(Module[[Tensor], list[Tensor]]):
 
 
 class SingleStreamBlock(Module[..., Tensor]):
-    def __init__(self, dim: int, heads: int, kvheads: int, multiplier: int, quant: str) -> None:
+    def __init__(self, dim: int, heads: int, kvheads: int, multiplier: int, quant: str, attn: str = "bf16") -> None:
         self.mod = Modulation6(dim)
         self.prenorm = RMSNorm1p(dim)
         self.postnorm = RMSNorm1p(dim)
-        self.attn = Attention(dim, heads, kvheads, quant)
+        self.attn = Attention(dim, heads, kvheads, quant, attn)
         self.mlp = SwiGLU(dim, multiplier, quant)
 
     def forward(self, x: Tensor, vec: Tensor, rope: tuple[Tensor, Tensor]) -> Tensor:
@@ -539,13 +571,14 @@ class LastLayer(Module[..., Tensor]):
 class Krea2DiT(Module[..., Tensor]):
     def __init__(self, features: int = 6144, tdim: int = 256, txtdim: int = 2560, heads: int = 48,
                  kvheads: int = 12, multiplier: int = 4, layers: int = 28, patch: int = 2, channels: int = 16,
-                 txtlayers: int = 12, txtheads: int = 20, txtkvheads: int = 20, quant: str = "fp8_scaled") -> None:
+                 txtlayers: int = 12, txtheads: int = 20, txtkvheads: int = 20, quant: str = "fp8_scaled",
+                 attn: str = "bf16") -> None:
         self.features, self.tdim, self.txtdim, self.txtlayers = features, tdim, txtdim, txtlayers
         self.lora_sizes = None  # (A, B) flat input sizes once install_lora() ran
         self.in_dim = channels * patch * patch
         self.first = Linear(self.in_dim, features, bias=True)
         self.blocks = ModuleList(
-            [SingleStreamBlock(features, heads, kvheads, multiplier, quant) for _ in range(layers)])
+            [SingleStreamBlock(features, heads, kvheads, multiplier, quant, attn) for _ in range(layers)])
         self.tmlp_in = Linear(tdim, features)
         self.tmlp_out = Linear(features, features)
         self.txtfusion = TextFusionTransformer(txtlayers, txtdim, txtheads, txtkvheads, multiplier, quant)
@@ -704,11 +737,12 @@ def lora_weight_key(key: str, layout: dict) -> str:
 
 # ---- host side ---------------------------------------------------------
 
-def prepare_nvfp4_weight(name: str, value: WeightData) -> WeightData:
+def prepare_nvfp4_weight(name: str, value: WeightData, swapped: bool = False) -> WeightData:
     """Comfy's packed NVFP4 weight/scales -> low nibble first, row-major
     [N, K/16] block scales (the dequant kernels index them by row and
-    column; NativeNVFP4Linear re-interleaves). ../max-common/nvfp4.py."""
-    return nvfp4.prepare(name, value, scales="row-major")
+    column; NativeNVFP4Linear re-interleaves). ../max-common/nvfp4.py.
+    `swapped`: the file is an nvfp4.swapped_checkpoint."""
+    return nvfp4.prepare(name, value, scales="row-major", swapped=swapped)
 
 
 def timestep_embedding(t: np.ndarray, dim: int = 256, max_period: float = 10000.0,

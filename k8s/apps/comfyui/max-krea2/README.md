@@ -101,6 +101,28 @@ Pieces, each checked against ComfyUI v0.45.5 on the same prompt and noise:
 ./run.sh generate.py --ref /tmp/krea2-e2e.npz --out /tmp/max.png  # prompt + noise from the ref
 ```
 
+### INT8 attention (`--attn int8`, the playground's default)
+
+`talos-config-wt50`, 2026-12-05. The 28 blocks' attention on max-h3's
+INT8 kernel (`../max-h3/kernels/h3_attn.mojo`, SageAttention style: its
+README, "INT8 attention") instead of MAX's BF16 flash attention; the text
+fusion blocks keep the latter. GQA's keys and values are repeated to 48
+heads first, as before.
+
+| 1024², no LoRA | BF16 flash | INT8 |
+|---|---:|---:|
+| a step, host round trip included (30 steps, twice each, alternating) | 808-814 ms | 755 ms |
+| final latent vs ComfyUI (fox, its noise), cosine | 0.99478 | 0.99412 |
+| image vs ComfyUI, PSNR | 27.80 dB | 27.85 dB |
+
+7% off a step, and no further from ComfyUI than the BF16 path is. The two
+paths' own images differ in detail: over 6 prompts x 2 seeds their final
+latents agree at cosine 0.964 on average (0.927 to 0.995; two seeds of one
+prompt: 0.74), images at 21.9 dB; side by side neither is the sharper one
+(looked at, not measured). `KREA2_WEB_ATTN=bf16` puts the playground back.
+Its LoKr model stays on BF16 attention: that graph is a 25 min, 42 GB
+compile.
+
 ### LoRAs
 
 ```sh

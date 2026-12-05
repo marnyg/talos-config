@@ -76,8 +76,10 @@ def main() -> None:
     cache.mkdir(parents=True, exist_ok=True)
     h, w = spec["height"] // 16, spec["width"] // 16
     dev = Accelerator()
-    stream.prefetch(paths["dit"])
-    dit = pipeline.DiT(paths["dit"], dev, latent_hw=(h, w), attn=spec["attn"])
+    checkpoint, swapped = pipeline.checkpoint(
+        paths["dit"], Path(spec["nibble_cache"]) if spec.get("nibble_cache") else None, say)
+    stream.prefetch(checkpoint)
+    dit = pipeline.DiT(checkpoint, dev, latent_hw=(h, w), attn=spec["attn"], swapped=swapped)
     # First executions in the order that fits: the DiT's, then the VAE's;
     # the text tower's come last, with the first new prompt.
     rng = np.random.default_rng(0)
@@ -104,7 +106,7 @@ def main() -> None:
                 if encoder is None:
                     # The DiT checkpoint's page cache is not needed again;
                     # the text tower's 12.8 GiB, read once per prompt, is.
-                    stream.forget(paths["dit"])
+                    stream.forget(checkpoint)
                     encoder = text.TextEncoder(paths["te"], dev)
                 stream.prefetch(paths["te"])
                 layers = len(encoder.weights)

@@ -43,15 +43,25 @@ def flow_sigmas(steps: int, shift: float) -> np.ndarray:
     return np.array([table[-(1 + int(x * ss))] for x in range(steps)] + [0.0], dtype=np.float32)
 
 
+def checkpoint(ckpt: Path, cache_dir: Path | None, log=print) -> tuple[Path, bool]:
+    """(file, swapped) for DiT(file, ..., swapped=swapped): with a
+    `cache_dir`, `ckpt` stored once with its NVFP4 codes in MAX's nibble
+    order, so that the weights are views of that file instead of a 9 GiB
+    host copy MAX keeps (../max-common/nvfp4.py, talos-config-m8xe)."""
+    return h3.nvfp4.checkpoint(ckpt, cache_dir, log)
+
+
 class DiT:
     """A compiled NVFP4 H3 Image DiT for one latent size and any prompt length.
 
     `text_rows`: None compiles the text length as a symbol; an int pins it
     (the pre-e6rx.11 behaviour, kept for the bit-identity test).
+    `swapped`: `ckpt` is a `swapped_checkpoint` (below).
     """
 
     def __init__(self, ckpt: Path, dev, latent_hw: tuple[int, int] = (128, 128), layers: int = 50,
-                 quant: str = "nvfp4", attn: str = "int8", text_rows: int | None = None) -> None:
+                 quant: str = "nvfp4", attn: str = "int8", text_rows: int | None = None,
+                 swapped: bool = False) -> None:
         t0 = time.monotonic()
         self.dev, self.latent_hw = dev, latent_hw
         weights = load_weights([Path(ckpt)])
@@ -63,7 +73,7 @@ class DiT:
             if key.startswith("blocks.") and int(key.split(".")[1]) >= layers:
                 continue
             if key.startswith("blocks.") and any(n in key for n in PROJ):
-                sd[key] = h3.prepare_nvfp4_weight(key, value.data())
+                sd[key] = h3.prepare_nvfp4_weight(key, value.data(), swapped)
             else:
                 sd[key] = value.data()
         with F.lazy():

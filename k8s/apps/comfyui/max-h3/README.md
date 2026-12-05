@@ -573,12 +573,20 @@ other GPU users; the first job at a new size compiles the DiT for it
 (minutes cold; cached afterwards). Cancel stops a job between sampling
 steps or text layers and keeps the process; during a load it kills it.
 
-**Host memory decides how often a load is cold.** The resident process
-holds ~10 GiB of its own (the nibble-swapped NVFP4 weights, which MAX keeps
-on the host after the upload) and the desktop ~24 GiB of 61, so the page
-cache holds the DiT checkpoint (12.5 GiB) or the text tower (12.8 GiB), not
-both: after a new prompt, the next process start reads the DiT from disk
-(63-75 s instead of 20). Not solved here.
+**Host memory decides how often a load is cold**, and the DiT's weights
+were most of it: MAX wants an NVFP4 code byte's nibbles the other way
+round than ComfyUI stores them, the swap made a host copy of all 9 GiB of
+codes, and MAX keeps what it was given for as long as the model lives. The
+process sat at 9.3-11.2 GiB of anonymous memory; with the desktop's
+~24 GiB of 61 the page cache then held the DiT checkpoint or the text
+tower (12.8 GiB), not both, and a process start after a new prompt read
+the DiT from disk (63-138 s instead of 20). Now the checkpoint is stored
+once with the nibbles swapped (`../max-common/nvfp4.py`
+`swapped_checkpoint`; 12.5 GB under `~/disks/1TB-2024/ai/cache/max-nvfp4`,
+42 s to write, rewritten when the original changes) and the weights are
+views of that file's mmap: 1.5 GiB anonymous, same pixels
+(`talos-config-m8xe`). max-krea2's and max-qwen21's playgrounds load
+their DiTs the same way (5.8 and 3.3 GiB of codes).
 
 ## Text encoder, VAE, and the whole pipeline on MAX (talos-config-e6rx.12)
 

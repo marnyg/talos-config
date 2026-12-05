@@ -27,6 +27,10 @@ Every other tensor and the metadata are copied from the base file.
 BF16 weights (the token refiner) get W + delta rounded to BF16 in every
 method, as ComfyUI does.
 
+grid-sr also reads diffusers/PEFT names (`transformer.` prefix) and the
+Qwen-Image 2.1 LoRAs' `img_mlp.gate_layer` / `img_mlp.proj`, the two row
+halves of the fused `img_mlp.gate_up` in the Comfy files (max-qwen21).
+
     merge_lora.py --base <nvfp4.safetensors> --lora <lora.safetensors> --out <merged.safetensors>
 """
 import argparse
@@ -173,21 +177,47 @@ elif a.method == "bf16-rtn":
             if (i + 1) % 20 == 0 or i + 1 == len(targets):
                 print(f"  {i + 1}/{len(targets)} merged", flush=True)
 else:
+    # checkpoint module -> {row slot: LoRA key prefix}; a fused weight has two slots
+    FUSED = {"img_mlp.gate_layer": ("img_mlp.gate_up", 0), "img_mlp.proj": ("img_mlp.gate_up", 1)}
+    groups = {}
+    for key in lora:
+        if ".lora_A." not in key:
+            continue
+        full = key.rsplit(".lora_A.", 1)[0]
+        name = next((full[len(p):] for p in ("diffusion_model.", "transformer.") if full.startswith(p)), full)
+        for suffix, (fused, slot) in FUSED.items():
+            if name.endswith("." + suffix):
+                groups.setdefault(name[:-len(suffix)] + fused, {})[slot] = full
+                break
+        else:
+            groups.setdefault(name, {})[None] = full
+    targets = sorted(groups)[:a.limit] if a.limit else sorted(groups)
+
+    def delta_of(full):
+        A = lora[f"{full}.lora_A.weight"].cuda().float()
+        B = lora[f"{full}.lora_B.weight"].cuda().float()
+        alpha = float(lora[f"{full}.alpha"]) if f"{full}.alpha" in lora else A.shape[0]
+        return (B @ A) * (a.strength * alpha / A.shape[0])
+
     with safe_open(a.base, "pt", device="cuda") as f:
         for i, name in enumerate(targets):
-            A = lora[f"diffusion_model.{name}.lora_A.weight"].cuda().float()
-            B = lora[f"diffusion_model.{name}.lora_B.weight"].cuda().float()
-            alpha_key = f"diffusion_model.{name}.alpha"
-            alpha = float(lora[alpha_key]) if alpha_key in lora else A.shape[0]
-            delta = (B @ A) * (a.strength * alpha / A.shape[0])
             weight = f.get_tensor(f"{name}.weight")
+            slots = groups[name]
+            if None in slots:
+                delta = delta_of(slots[None])
+            else:  # halves of a fused weight, in row order; a missing half stays as it is
+                rows = weight.shape[0] // 2
+                parts = [delta_of(slots[j]) if j in slots else None for j in (0, 1)]
+                cols = next(p.shape[1] for p in parts if p is not None)
+                delta = torch.cat([torch.zeros(rows, cols, device="cuda") if p is None else p for p in parts])
+                del parts
             if weight.dtype == torch.uint8:
                 replace[f"{name}.weight"] = grid_sr(
                     weight, f.get_tensor(f"{name}.weight_scale"), f.get_tensor(f"{name}.weight_scale_2"),
                     delta, zlib.crc32(name.encode())).cpu()
             else:
                 replace[f"{name}.weight"] = (weight.float() + delta).to(weight.dtype).cpu()
-            del A, B, delta, weight
+            del delta, weight
             if (i + 1) % 20 == 0 or i + 1 == len(targets):
                 print(f"  {i + 1}/{len(targets)} merged", flush=True)
 

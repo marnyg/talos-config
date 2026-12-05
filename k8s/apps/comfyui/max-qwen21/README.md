@@ -37,9 +37,11 @@ LoRA at 1, 4 steps, 1024²); `--quant fp8`, `--lora NAME[:S]` (repeatable,
 use NumPy's RNG, so a seed does not reproduce ComfyUI's image; `--ref`
 reuses a ComfyUI dump's noise and prompt.
 
-The playground keeps DiT (with a rank-128 LoRA budget: the Turbo LoRA and
-as much again, exact), VAE and, up to 1024², the text encoder resident;
-encodings are cached. Images and settings go to
+The playground keeps a DiT, VAE and, up to 1024², the text encoder
+resident; encodings are cached. The DiT is the Turbo-merged checkpoint
+without a LoRA side path while jobs select the Turbo LoRA alone at
+strength 1, else the plain one with a rank-128 LoRA budget (the Turbo LoRA
+and as much again, exact); see "Turbo LoRA merged" below. Images and settings go to
 `~/disks/1TB-2024/ai/output/qwen21-max` (`QWEN21_WEB_OUT`). Click an image
 to step through the gallery (wheel, arrow keys, filmstrip; new images join
 it as they finish); "delete" or the Delete key moves an image and its JSON
@@ -50,7 +52,7 @@ the RTX 5070 Ti beside the desktop, NVFP4, 4 steps:
 
 | | sampling | VAE | new prompt |
 |---|---:|---:|---:|
-| 1024² | 1.55 s | 0.96 s (tiled, so the encoder stays) | 0.02 s |
+| 1024² | 1.55 s (1.28 s on the merged checkpoint, below) | 0.96 s (tiled, so the encoder stays) | 0.02 s |
 | 1536² | 4.6 s | 2.2 s | +8 s (encoder evicted, reloaded for the next one) |
 
 Startup loads the text encoder and packs the Turbo LoRA too, so the first
@@ -111,9 +113,44 @@ tensor-core GEMMs; MAX 26.7's own dynamic-FP8 matmul was slower still on
 Krea (max-krea2 README). NVFP4 is the default for that reason.
 
 The LoRA side path costs 25% here (Krea: 5%): 224 targets with 4096-wide
-inputs, BF16 graph matmuls, and the `gate_up` deltas concatenated. Merging
-the Turbo LoRA offline (max-h3's `merge_lora.py --method grid-sr`) would
-remove it for the default configuration.
+inputs, BF16 graph matmuls, and the `gate_up` deltas concatenated. For the
+default configuration the Turbo LoRA is merged instead (next section).
+
+### Turbo LoRA merged (`talos-config-wt50`, 2026-12-05)
+
+```sh
+M=~/disks/1TB-2024/ai/models
+~/disks/1TB-2024/ai/venv/bin/python ../max-h3/merge_lora.py \
+    --base $M/diffusion_models/qwen-image-2.1-step90000-NVFP4-comfy.safetensors \
+    --lora $M/loras/chatrlabs-omni-turbo-4step-fp32.safetensors \
+    --out $M/diffusion_models/qwen-image-2.1-step90000-NVFP4-comfy-turbo4-gridsr.safetensors   # 27 s
+./run.sh generate.py --ckpt $M/diffusion_models/qwen-image-2.1-step90000-NVFP4-comfy-turbo4-gridsr.safetensors \
+    --lora none --prompt "a red fox in fresh snow at dawn" --out /tmp/fox.png
+```
+
+max-h3's grid-sr merge (the checkpoint's calibrated scales kept, a code
+moved to its neighbour with probability delta/step), which reads this
+LoRA's names and writes `gate_layer` and `proj` into the two row halves of
+`gate_up`. The playground runs a job on the merged checkpoint, without the
+side path, when its selection is exactly the Turbo LoRA at strength 1 (the
+page's default), and loads the plain checkpoint with the side path for
+anything else (a switch is a DiT load, 8-45 s; it switches back once no
+queued job needs the side path). `QWEN21_WEB_MERGED=0` turns that off.
+
+| 1024², 4 steps | side path | merged |
+|---|---:|---:|
+| a step | 0.40 s | 0.32 s |
+| sampling | 1.60 s | 1.28 s |
+| playground job (sampling + tiled VAE + PNG) | 3.2 s | 2.4 s |
+| final latent vs ComfyUI's exact LoRA (fox, seed 42), cosine | 0.9906 | 0.9865 |
+| image vs the same, PSNR | 25.7 dB | 24.1 dB |
+
+The merged model is not the side-path model with noise on top; it draws a
+slightly different picture. Over 6 prompts x 2 seeds the two final latents
+agree at cosine 0.949 on average (0.81 to 0.985; two seeds of one prompt:
+0.74), images at 18.3 dB. Side by side the composition is the same and
+neither is the sharper or cleaner one, lettering included (looked at, not
+measured).
 
 ## LoRAs (`lora.py`)
 
@@ -158,7 +195,9 @@ to space shuffle, `dup_up`), as four graphs. 63 dB against ComfyUI on its
 latent, 0.45 s at 1024². The last stages hold 288 channels at full
 resolution, so above 1024² (the playground: above 768²) it decodes in
 overlapping 768 px tiles feathered over 128 px (56 dB against untiled at
-1024²; no visible seams at 1536²).
+1024²; no visible seams at 1536²). Untiled at 1024² is 0.44 s against
+0.98 s, but it asks for a 3.8 GB arena and evicts the text encoder even
+beside the merged DiT (2.3 GB to be had after a synchronize).
 
 ## Reproduce
 

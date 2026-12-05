@@ -34,6 +34,8 @@ ap.add_argument("--clip", default=str(MODELS / "text_encoders/qwen3vl_4b_fp8_sca
 ap.add_argument("--ref", help="ref_pipeline.py dump: reuse its noise and compare every stage")
 ap.add_argument("--quant", default="nvfp4", choices=("nvfp4", "nvfp4_fused", "fp8_rt", "fp8_mojo_tc"))
 ap.add_argument("--ckpt", help="DiT checkpoint (default: the krea2_turbo file matching --quant)")
+ap.add_argument("--attn", default="bf16", choices=("bf16", "int8"),
+                help="the 28 blocks' attention: MAX's BF16 flash attention, or max-h3's INT8 kernel")
 ap.add_argument("--vae", default=str(MODELS / "vae/qwen_image_vae.safetensors"))
 ap.add_argument("--seed", type=int, default=0, help="numpy noise seed when --ref is not given")
 ap.add_argument("--width", type=int, default=1024)
@@ -119,13 +121,13 @@ if a.lora:
         path = Path(name) if Path(name).exists() else MODELS / f"loras/{name.removesuffix('.safetensors')}.safetensors"
         loras.append((path, float(strength or 1.0)))
     lokr = next((lora.lokr_shapes(p) for p, _ in loras if lora.adapter_kind(p) == "LoKr"), None)
-    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, lora_rank=a.lora_rank, lokr=lokr)
+    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, lora_rank=a.lora_rank, lokr=lokr, attn=a.attn)
     bits, warnings = packer.pack(loras)
     for w in warnings:
         print("LoRA:", w)
     extra = tuple(packer.to_device(x, dev) for x in bits)
 else:
-    run = pipeline.load_dit(Path(a.ckpt), a.quant, dev)
+    run = pipeline.load_dit(Path(a.ckpt), a.quant, dev, attn=a.attn)
 vae = pipeline.VAEDecoder(Path(a.vae), dev)
 velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw, extra)
 

@@ -66,28 +66,33 @@ def euler(velocity, x: np.ndarray, sigmas: np.ndarray, callback=None) -> np.ndar
 
 # ---- DiT -------------------------------------------------------------------
 
-def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, lokr: dict | None = None):
+def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, lokr: dict | None = None,
+             nibble_cache: Path | None = None, attn: str = "bf16"):
     """Compile Krea2DiT on `dev`; returns the compiled callable.
 
     lora_rank > 0 adds the LoRA side path (krea2.install_lora); `lokr`
     ({path: (a1, b1, a2, b2)}, lora.lokr_shapes) adds the LoKr path. With
     either, this returns (callable, lora.Packer) and the callable takes the
-    packed inputs (LoRA A, B[, LoKr w1, w2]).
+    packed inputs (LoRA A, B[, LoKr w1, w2]). `nibble_cache`: a directory
+    for the NVFP4 checkpoint stored in MAX's nibble order (once), which
+    saves the host copy of the codes MAX would keep (nvfp4.checkpoint).
+    `attn`: "int8" runs the 28 blocks' attention on max-h3's INT8 kernel.
     """
     from max.experimental import functional as F
 
     t0 = time.monotonic()
     sd = {}
-    for k, w in load_weights([Path(ckpt)]).items():
+    source, swapped = krea2.nvfp4.checkpoint(ckpt, nibble_cache if quant.startswith("nvfp4") else None)
+    for k, w in load_weights([source]).items():
         if k.startswith("blocks.") and int(k.split(".")[1]) >= layers:
             continue
         w = w.data()
         if quant.startswith("nvfp4"):
-            w = krea2.prepare_nvfp4_weight(k, w)
+            w = krea2.prepare_nvfp4_weight(k, w, swapped)
         sd[k] = w
     sd = krea2.remap_keys(sd)
     with F.lazy():
-        model = krea2.Krea2DiT(layers=layers, quant=quant)
+        model = krea2.Krea2DiT(layers=layers, quant=quant, attn=attn)
         layout = krea2.install_lora(model, lora_rank, lokr) if (lora_rank or lokr) else {}
         model.to(dev)
     sd = {krea2.lora_weight_key(k, layout): v for k, v in sd.items()}
@@ -95,8 +100,9 @@ def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, 
     if params - set(sd):
         raise KeyError(f"DiT weights missing from {ckpt}: {sorted(params - set(sd))[:8]}")
     run = model.compile(*model.input_types(dev), weights=sd,
-                        custom_extensions=[krea2.KERNELS] if quant != "fp8_scaled" else ())
-    print(f"DiT ({quant}, {layers} blocks{f', LoRA rank {lora_rank}' if lora_rank else ''}"
+                        custom_extensions=([krea2.KERNELS] if quant != "fp8_scaled" else [])
+                        + ([krea2.ATTN_KERNELS] if attn == "int8" else []))
+    print(f"DiT ({quant}, {attn} attention, {layers} blocks{f', LoRA rank {lora_rank}' if lora_rank else ''}"
           f"{f', LoKr on {len(lokr)} layers' if lokr else ''}) ready in {time.monotonic() - t0:.1f}s")
     if layout:
         import lora

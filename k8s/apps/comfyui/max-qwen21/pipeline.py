@@ -88,25 +88,29 @@ def euler(velocity, x: np.ndarray, sigmas: np.ndarray, callback=None) -> np.ndar
 
 # ---- DiT -------------------------------------------------------------------
 
-def load_dit(ckpt: Path, dev, layers: int = 32, lora_rank: int = 0, w4a16: bool = False):
+def load_dit(ckpt: Path, dev, layers: int = 32, lora_rank: int = 0, w4a16: bool = False,
+             nibble_cache: Path | None = None):
     """Compile Qwen21DiT on `dev`; returns the compiled callable.
 
     lora_rank > 0 adds the LoRA side path (qwen21.install_lora): this then
     returns (callable, lora.Packer) and the callable takes the packed LoRA
-    A and B after its five inputs.
+    A and B after its five inputs. `nibble_cache`: a directory for an NVFP4
+    checkpoint stored in MAX's nibble order (once), which saves the host
+    copy of the codes MAX would keep (nvfp4.checkpoint).
     """
     from max.experimental import functional as F
 
     t0 = time.monotonic()
     kinds = qwen21.layer_kinds(ckpt)
     sd = {}
-    for k, w in load_weights([Path(ckpt)]).items():
+    source, swapped = qwen21.nvfp4.checkpoint(ckpt, nibble_cache)
+    for k, w in load_weights([source]).items():
         if k.endswith(".comfy_quant"):
             continue
         if k.startswith("transformer_blocks.") and int(k.split(".")[1]) >= layers:
             continue
         key = qwen21.lora_weight_key(qwen21.remap_key(k), bool(lora_rank))
-        sd[key] = qwen21.prepare_weight(k, w.data(), w4a16)
+        sd[key] = qwen21.prepare_weight(k, w.data(), w4a16, swapped)
     with F.lazy():
         model = qwen21.Qwen21DiT(kinds, layers=layers, w4a16=w4a16)
         layout = qwen21.install_lora(model, lora_rank) if lora_rank else {}
