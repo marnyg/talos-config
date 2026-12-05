@@ -1,0 +1,35 @@
+# The OpenWrt router (Linksys MX4200, 10.0.0.1; image built from the
+# separate openwrt repo), scraped by static address like etcd next to
+# this file: it is outside Kubernetes, so no Service selector reaches it.
+#
+# The router runs prometheus-node-exporter-lua (+ openwrt, netstat,
+# wifi, wifi_stations, thermal collectors) bound to its LAN address
+# only; the lan firewall zone accepts input, wan does not. The scrape
+# is plain HTTP over the LAN, with no secret on the wire, and reads
+# counters only.
+#
+# jobName is NOT node-exporter on purpose: the chart's node dashboards
+# and Node* alert rules select job="node-exporter", and a 370 MB router
+# with no filesystems worth watching would trip half of them. The
+# router's own dashboard is dashboard-openwrt.yaml. The chart's generic
+# TargetDown rule still covers it (router or exporter down).
+#
+# instance is pinned to "router" so the dashboard and alerts read
+# "router", not "10.0.0.1:9100".
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: openwrt
+  namespace: monitoring
+spec:
+  jobName: openwrt
+  scheme: HTTP
+  metricsPath: /metrics
+  scrapeInterval: 30s
+  scrapeTimeout: 10s
+  staticConfigs:
+    - targets:
+        - 10.0.0.1:9100
+  relabelings:
+    - targetLabel: instance
+      replacement: router
