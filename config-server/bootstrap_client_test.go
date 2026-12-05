@@ -131,11 +131,13 @@ func newFacetFixture(t *testing.T, san string, impl machineapi.MachineServiceSer
 	ln := &pipeListener{accept: accept, done: make(chan struct{})}
 	go srv.Serve(ln) //nolint:errcheck
 	t.Cleanup(srv.Stop)
+	facet := &pipeFacet{accept: accept}
+	t.Cleanup(facet.closeConns) // runs before srv.Stop; see closeConns
 
 	b := newBootstrapper(t.TempDir(), testHubManager(t, nil))
 	m := machines.Machine{Dir: "/fake/cp1"}
 	b.caCache[m.Dir] = &x509.PEMEncodedCertificateAndKey{Crt: ca.CrtPEM, Key: ca.KeyPEM}
-	return &facetFixture{b: b, m: m, facet: &pipeFacet{accept: accept}}
+	return &facetFixture{b: b, m: m, facet: facet}
 }
 
 // TestClientOverFacetNoDNS: the machinery client's single endpoint is a
