@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,9 @@ import (
 // server side accepts the other end. No name map, no iroh, no DNS.
 type pipeFacet struct {
 	accept chan net.Conn
+
+	mu    sync.Mutex
+	conns []net.Conn
 }
 
 func (p *pipeFacet) Peer() cert.ActorID { return cert.ActorID("ed:test") }
@@ -34,10 +38,28 @@ func (p *pipeFacet) Open(ctx context.Context) (io.ReadWriteCloser, error) {
 	c, s := net.Pipe()
 	select {
 	case p.accept <- s:
+		p.mu.Lock()
+		p.conns = append(p.conns, c)
+		p.mu.Unlock()
 		return c, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// closeConns closes every pipe Open handed out, which fails any write
+// blocked on either end. A net.Pipe write waits for the peer to read,
+// so two TLS ends closing at once each sit in their close_notify; the
+// only way out is crypto/tls's 5 s write deadline, which the dialing
+// end never has (facethttp.Dialed ignores deadlines) and the accepting
+// end can lose (see newClusterFixture).
+func (p *pipeFacet) closeConns() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = nil
 }
 
 // pipeListener hands the server the conns pipeFacet opens.

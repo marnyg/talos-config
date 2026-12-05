@@ -49,13 +49,23 @@ func newClusterFixture(t *testing.T, handler http.Handler) (*clusterWatcher, mac
 	accept := make(chan net.Conn)
 	ln := &pipeListener{accept: accept, done: make(chan struct{})}
 	go srv.ServeTLS(ln, "", "") //nolint:errcheck
-	t.Cleanup(func() { _ = srv.Close() })
+	facet := &pipeFacet{accept: accept}
+	// The pipes go first: srv.Close holds the server's mutex while it
+	// writes each conn's close_notify, and a conn goroutine that has
+	// just finished a response clears the write deadline bounding that
+	// write (net/http conn.serve) and then waits on the same mutex. On
+	// a net.Pipe nobody is reading, so that is a deadlock (CI, 10 min
+	// timeout in TestStorageRidesGitopsClient, 2026-12-05).
+	t.Cleanup(func() {
+		facet.closeConns()
+		_ = srv.Close()
+	})
 
 	b := newBootstrapper(t.TempDir(), testHubManager(t, nil))
 	g := newClusterWatcher(b.root, b)
 	m := machines.Machine{Dir: "/fake/cp1"}
 	g.caCache[m.Dir] = &x509.PEMEncodedCertificateAndKey{Crt: ca.CrtPEM, Key: ca.KeyPEM}
-	return g, m, &pipeFacet{accept: accept}
+	return g, m, facet
 }
 
 // TestGitopsFetchOverFacet: the GETs ride the facet, verify the
