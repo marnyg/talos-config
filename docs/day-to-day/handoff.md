@@ -13,10 +13,19 @@
 - Checked against a stand-in worker (job turned down, process dead with a
   half-written PNG, retry that succeeds / fails again) and the page in
   headless Chromium; no real GPU job was run through it.
-- **The running playground (started 2026-12-05 20:16) still has the old
-  server code**: the page is read per request, so ↻ in the queue works
-  already, but failures write no JSON until it is restarted. A restart
-  drops the error rows it holds in memory.
+- Same day: the filter bar has a "failed" chip and follows deletes, the
+  page no longer loses a job that ends while it loads, a failed job's
+  error is kept in full (2000 characters, was 300).
+- The playground was restarted 18:32 with all of it (log appended to
+  `/tmp/max-playground.log`). The 14 failed jobs the old process held in
+  memory were written out as failed entries first; their error text is the
+  old 300-character cut.
+- **Krea 2 with a LoKr at ~1 MP does not fit beside this desktop**: the
+  LoKr process holds 9.1 GB and the first step wants 2.3-2.8 GB more; with
+  12.00 GiB free at process start 6 of 6 failed on the first job, with
+  12.75 it ran 5-9 jobs before the same out-of-memory. The plain model
+  runs the same sizes. Each failure is a dead process and a model load.
+  Not fixed; nothing turns such a job down up front.
 
 ## Session before (2026-12-05, evening): one MAX playground (`e6rx.14`)
 
