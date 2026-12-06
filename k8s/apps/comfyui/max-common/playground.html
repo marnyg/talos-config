@@ -32,7 +32,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #tagbar a{color:#6af;cursor:pointer}
 .tag{display:inline-flex;align-items:center;gap:4px;background:#253228;color:#bdb;border-radius:10px;padding:2px 8px;font-size:12px;cursor:pointer;white-space:nowrap}
 .tag:hover{background:#34483a}.tag.on{background:#2b6;color:#000}.tag.none{font-style:italic}
-.tag .n{color:#8a8}.tag.on .n{color:#030}.tag.model{background:#252c3a;color:#bcd}.tag.model.on{background:#6af;color:#000}.tag .x{color:#9a9}.tag .x:hover{color:#e77}
+.tag .n{color:#8a8}.tag.on .n{color:#030}.tag.model{background:#252c3a;color:#bcd}.tag.model.on{background:#6af;color:#000}.tag.fail{background:#3a2020;color:#e99}.tag.fail .n{color:#b77}.tag.fail.on{background:#e77;color:#000}.tag .x{color:#9a9}.tag .x:hover{color:#e77}
 .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;align-items:center}
 .tags input{width:120px;padding:2px 6px;font-size:12px}
 .card.hidden{display:none}
@@ -119,30 +119,33 @@ async function reuse(m){if(m.model in models&&m.model!==cur)await setModel(m.mod
 // after the models, which filter too (one at a time)
 const filter=new Set();  // lower-cased tags; '' = untagged
 let only=null;  // the model shown, null for all
+let failedOnly=false;  // only the failed jobs
 const lc=s=>s.toLowerCase();
 const allCards=()=>[...document.querySelectorAll('#grid .card')];
-function matches(m){const t=(m.tags||[]).map(lc);return (!only||m.model===only)&&[...filter].every(f=>f===''?!t.length:t.includes(f))}
+function matches(m){const t=(m.tags||[]).map(lc);return (!only||m.model===only)&&(!failedOnly||!!m.error)&&[...filter].every(f=>f===''?!t.length:t.includes(f))}
 function applyFilter(){allCards().forEach(c=>c.classList.toggle('hidden',!matches(c.meta)));renderTagbar()}
 function toggleFilter(key){filter.has(key)?filter.delete(key):filter.add(key);applyFilter();if(viewing!==null)show(viewing)}
 function renderTagbar(){
-  const counts=new Map();let none=0;const cs=allCards();
+  const counts=new Map();let none=0;const cs=allCards(),nf=cs.filter(c=>c.meta.error).length;
+  if(failedOnly&&!nf){failedOnly=false;return applyFilter()}  // the last one is gone: back to everything
   for(const c of cs){if(only&&c.meta.model!==only)continue;const t=c.meta.tags||[];if(!t.length)none++;
     for(const x of t){const e=counts.get(lc(x))||{name:x,n:0};e.n++;counts.set(lc(x),e)}}
   const tags=[...counts.values()].sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name));
   const bar=$('tagbar'),vis=cs.filter(c=>!c.classList.contains('hidden')).length;bar.innerHTML='';
   const label=document.createElement('span');
-  label.textContent=filter.size||only?`showing ${vis} of ${cs.length} ·`:`${cs.length} images ·`;bar.append(label);
+  label.textContent=filter.size||only||failedOnly?`showing ${vis} of ${cs.length} ·`:`${cs.length-nf} images ·`;bar.append(label);
   for(const id in models){const n=cs.filter(c=>c.meta.model===id).length;if(n)chip(models[id].label,n,id,'model')}
+  if(nf)chip('failed',nf,null,'fail');
   const tl=document.createElement('span');tl.textContent='· tags:';bar.append(tl);
-  function chip(name,n,key,cls=''){const m=cls==='model',on=m?only===key:filter.has(key);
+  function chip(name,n,key,cls=''){const m=cls==='model',f=cls==='fail',on=m?only===key:f?failedOnly:filter.has(key);
     const s=document.createElement('span');s.className=`tag ${cls}`+(on?' on':'');
     s.innerHTML='<span class="t"></span><span class="n"></span>';s.querySelector('.t').textContent=name;
-    s.querySelector('.n').textContent=n;s.title=on?'remove from the filter':`show only images ${m?'of this model':'with this tag'}`;
-    s.onclick=()=>{if(m){only=on?null:key;applyFilter();if(viewing!==null)show(viewing)}else toggleFilter(key)};bar.append(s)}
+    s.querySelector('.n').textContent=n;s.title=on?'remove from the filter':f?'show only the failed jobs':`show only images ${m?'of this model':'with this tag'}`;
+    s.onclick=()=>{if(!m&&!f)return toggleFilter(key);if(m)only=on?null:key;else failedOnly=!on;applyFilter();if(viewing!==null)show(viewing)};bar.append(s)}
   tags.forEach(t=>chip(t.name,t.n,lc(t.name)));
   if(!tags.length){const s=document.createElement('span');s.textContent='none yet (add them under an image, or in the form for new ones)';bar.append(s)}
   if(none&&tags.length)chip('untagged',none,'','none');
-  if(filter.size||only){const a=document.createElement('a');a.textContent='clear filter';a.onclick=()=>{filter.clear();only=null;applyFilter();if(viewing!==null)show(viewing)};bar.append(a)}
+  if(filter.size||only||failedOnly){const a=document.createElement('a');a.textContent='clear filter';a.onclick=()=>{filter.clear();only=null;failedOnly=false;applyFilter();if(viewing!==null)show(viewing)};bar.append(a)}
   $('taglist').innerHTML='';tags.forEach(t=>{const o=document.createElement('option');o.value=t.name;$('taglist').append(o)});
 }
 function tagEditor(el,m){  // chips (click: filter, ×: remove) and an input that adds (comma separated)
@@ -203,7 +206,7 @@ function drop(file){  // a card leaves the gallery
   const c=allCards().find(c=>c.meta.file===file);
   if(!c)return false;
   const cs=cards(),i=cs.indexOf(c),next=cs[i+1]||cs[i-1];  // the viewer moves on to the next older image
-  c.remove();
+  c.remove();renderTagbar();
   if(viewing===file){if(next)show(next.meta.file);else closeViewer()}else if(viewing!==null)show(viewing);
   return true;
 }
@@ -327,7 +330,7 @@ async function poll(){
   [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)));
   let added=false;
   for(const j of q){if((j.status==='done'||j.status==='error')&&j.meta&&!shown.has(j.id)){shown.add(j.id);
-    if(!first){if(j.retry)drop(j.retry);card(j.meta,true);added=true}}}
+    if(!first){if(j.retry)drop(j.retry);if(!allCards().some(c=>c.meta.file===j.meta.file)){card(j.meta,true);added=true}}}}
   if(added){renderTagbar();if(viewing!==null)show(viewing)}  // new images join the filmstrip and the count, the view stays put
   first=false;
 }
@@ -350,7 +353,11 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()}
   for(const m of all){models[m.id]=m;const o=document.createElement('option');o.value=m.id;o.textContent=m.label;$('model').append(o)}
   const was=localStorage.getItem('model');
   await setModel(was in models?was:all[0].id);
-  (await (await fetch('/list')).json()).forEach(m=>card(m,false));renderTagbar();
-  await poll();setInterval(poll,1000);
+  // the queue before the list: a job that ends after this poll gets its card from a later one, and the list
+  // leaves out what a poll has added meanwhile (the other order lost a job that ended between the two)
+  await poll();
+  const list=await (await fetch('/list')).json(),have=new Set(allCards().map(c=>c.meta.file));
+  list.forEach(m=>{if(!have.has(m.file))card(m,false)});renderTagbar();
+  setInterval(poll,1000);
 })();
 </script></body></html>
