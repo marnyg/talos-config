@@ -7,8 +7,10 @@ A spec is the JSON a worker is started with: checkpoints and whatever else
 makes one resident model. A process serves a job when its spec is the one
 the job asks for (`Model.serves`; Krea 2 widens that). Per model:
 
-    krea2    the plain model, or one per LoKr layout (which runs plain
-             jobs too); a LoRA selection is an input, not a load
+    krea2    the plain model; the plain model on a checkpoint with the
+             job's LoKr merged in, when there is one for its strength;
+             or one per LoKr layout (which runs plain jobs too). A LoRA
+             selection is an input, not a load
     qwen21   the Turbo-merged checkpoint for the default selection, the
              plain one with the LoRA side path for any other
     h3       one process per image size
@@ -115,10 +117,12 @@ class Krea2(Model):
     max_pixels = 1536 * 1536  # beside a desktop: 1792² only sometimes, 2048² never (5.4 GB DiT arena)
     LORA_RANK = 64  # rank budget of the compiled side path (max-krea2/lora.py Packer.pack)
     SUPPORTED = ("LoRA", "LoKr")
+    DIT = M / "diffusion_models/krea2_turbo_nvfp4.safetensors"
     hint = ("LoRAs want their style named in the prompt (e.g. \"neon drip style, ...\"). Any number; "
-            + RANK_HINT.format(LORA_RANK) + " One LoKr at a time: it runs on a LoKr-capable model (first time ever "
-            "a ~25 min compile, then a model load), which then also runs the jobs without one, at 1.6x the time "
-            "a step, until the GPU is released.")
+            + RANK_HINT.format(LORA_RANK) + " One LoKr at a time. At a strength it has a merged checkpoint for "
+            "(max-krea2/merge_lokr.py) it is a model of its own and costs a load, nothing more; at any other it "
+            "runs on a LoKr-capable model (first time ever a ~25 min compile), at 1.6x the time a step, which "
+            "does not fit the card at ~1 MP beside a busy desktop.")
 
     def kinds(self) -> dict[str, str]:
         """{name: adapter kind}. Skipped: the turbo LoRA (turns the *raw*
@@ -163,9 +167,24 @@ class Krea2(Model):
         kinds = self.kinds()
         return next((self.lora_file(n) for n, _ in params["loras"] if kinds.get(n) == "LoKr"), None)
 
+    def merged(self, params: dict) -> tuple[Path, list] | None:
+        """(checkpoint, [name, strength]) when the job's LoKr is baked into a
+        checkpoint at that strength: max-krea2/merge_lokr.py writes it, under
+        this name. KREA2_WEB_MERGED=0: never."""
+        kinds = self.kinds()
+        for name, strength in params["loras"]:
+            if kinds.get(name) == "LoKr":
+                file = self.DIT.with_name(f"{self.DIT.stem}+{name}@{strength:g}.safetensors")
+                if os.environ.get("KREA2_WEB_MERGED") != "0" and file.is_file():
+                    return file, [name, strength]
+        return None
+
     def spec(self, params: dict) -> dict:
-        lokr = self.lokr(params)
-        return dict(dit=str(M / "diffusion_models/krea2_turbo_nvfp4.safetensors"),
+        merged = self.merged(params)
+        lokr = None if merged else self.lokr(params)
+        return dict(dit=str(merged[0] if merged else self.DIT),
+                    # the LoKr that is in `dit` already: the worker leaves it out of the job's selection
+                    merged=merged[1] if merged else None,
                     vae=str(M / "vae/qwen_image_vae.safetensors"),
                     te=str(M / "text_encoders/qwen3vl_4b_fp8_scaled.safetensors"),
                     loras=str(M / "loras"), lora_rank=self.LORA_RANK, nibble_cache=str(NIBBLES),
@@ -176,13 +195,15 @@ class Krea2(Model):
                     lokr=str(lokr) if lokr else None)
 
     def serves(self, spec: dict, params: dict) -> bool:
-        """The LoKr model also runs plain jobs (zero LoKr inputs; 10.5 s
-        against 6.6 s for 8 steps at 1024²), rather than a model load each
-        way."""
-        want = self.lokr(params)
-        if want is None:
+        """A merged checkpoint runs its LoKr's jobs and no others. The LoKr
+        model also runs plain jobs (zero LoKr inputs; 10.5 s against 6.6 s
+        for 8 steps at 1024²), rather than a model load each way."""
+        want = self.spec(params)
+        if spec["dit"] != want["dit"]:
+            return False
+        if want["lokr"] is None:
             return True
-        return bool(spec["lokr"]) and self.layout(Path(spec["lokr"])) == self.layout(want)
+        return bool(spec["lokr"]) and self.layout(Path(spec["lokr"])) == self.layout(Path(want["lokr"]))
 
 
 class Qwen21(Model):

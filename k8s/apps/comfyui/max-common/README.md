@@ -28,7 +28,7 @@ replaced when a job needs another one:
 
 | Model | A process is | Replaced for |
 |---|---|---|
-| Krea 2 | the plain DiT with the LoRA side path, or a LoKr-capable one | a LoKr of another factor layout (the LoKr one also runs plain jobs, at 1.6x the time a step) |
+| Krea 2 | the plain DiT with the LoRA side path; that DiT on a checkpoint with a LoKr merged in; or a LoKr-capable one | a LoKr at a strength it has a merged checkpoint for, and back (a merged checkpoint runs that LoKr's jobs only); a LoKr of another factor layout (the LoKr-capable one also runs plain jobs, at 1.6x the time a step) |
 | Qwen-Image 2.1 | the Turbo-merged checkpoint, or the plain one with the side path | a LoRA selection other than Turbo alone at 1, and back |
 | H3 Image | the DiT for one image size | another size |
 
@@ -62,6 +62,7 @@ started for the job; "cold" is the checkpoints read from the SATA SSD):
 |---|---:|---:|
 | Krea 2, 1024², 8 steps | 6.8 s (1536²: 16.8 s) | ~40 s / 73 s |
 | Krea 2 with a LoKr, 1024² | 11.3 s | 50 s |
+| Krea 2 with a merged LoKr (2026-12-06), 1216x832 | 6.6 s (1536x1024: 11.5 s) | 80 s cold |
 | Qwen-Image 2.1 merged, 1024², 4 steps | 2.4 s | 30 s / 65 s |
 | Qwen-Image 2.1 side path | 2.7 s | 57 s (DiT cold) |
 | H3 Image, 1024x1536, 4 steps | 1.3 s | ~15 s / 71 s |
@@ -105,6 +106,7 @@ settings in its JSON shows as "model unknown".
 | `PLAYGROUND_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Default `vault/mnt` in the output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page. Their images, and every listing (prompts, tags), are sent `Cache-Control: no-store`, so a browser keeps no copy on disk |
 | `PLAYGROUND_IDLE` | seconds a model stays on the card after the last job (300) |
 | `KREA2_WEB_ATTN` | `int8` (default) or `bf16` attention for Krea 2's plain model |
+| `KREA2_WEB_MERGED` | `0` to never use a checkpoint with a LoKr merged in (`max-krea2/README.md`, "LoKr merged into the checkpoint") |
 | `QWEN21_DIT`, `QWEN21_WEB_MERGED`, `QWEN21_WEB_VAE_TILE` | `fp8` for the FP8 DiT; `0` to never use the merged checkpoint; latent pixels above which the VAE tiles (48²) |
 | `H3_WEB_POOL` | % of the free GPU memory for MAX's pool in the H3 process (95) |
 
@@ -113,6 +115,13 @@ worker that calls `worker.start()`, loads what its spec says and hands
 `worker.serve()` a `run(job, progress)`.
 
 Found while porting, 2026-12-05:
+
+- **Krea 2's LoKr-capable model does not fit at ~1 MP beside a busy
+  desktop** (2026-12-06): 9.1 GB held, 2.3-2.8 GB more for the first step.
+  With 12.75 GiB to MAX at process start it ran 5-9 jobs at 832x1216 before
+  running out, with 12.00 none (6 of 6, each a dead process and a model
+  load). The one LoKr in use is merged into a checkpoint since, and runs as
+  the plain model; any other strength of it still takes this path.
 
 - **A Krea 2 LoKr job at 1024² ran out of memory in the VAE decode** (a
   1.2 GB arena refused beside the LoKr DiT and its 1.9 GB of inputs), in

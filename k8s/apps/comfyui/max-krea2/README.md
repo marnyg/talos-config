@@ -28,7 +28,8 @@ page for this model, Qwen-Image 2.1 and H3 Image, with a queue and a
 gallery. Krea 2 runs there in `krea2_worker.py`, a GPU process that keeps
 the DiT (with the LoRA side path) and the VAE resident; the text encoder is
 loaded per new prompt (~6 s) and encodings are cached, so re-rolls take
-~7 s at 1024². Sizes up to 1536², any number of LoRAs, one LoKr (below).
+~7 s at 1024². Sizes up to 1536², any number of LoRAs, one LoKr (below;
+merged into the checkpoint it costs nothing).
 Images and their settings go to `~/disks/1TB-2024/ai/output/playground`.
 
 ```sh
@@ -171,6 +172,73 @@ only for decomposed factors, else 1.
   which also runs the jobs without a LoKr until the GPU is released
   (10.5 s against 6.6 s for 8 steps at 1024², with the plain model on INT8
   attention).
+
+### LoKr merged into the checkpoint (`talos-config-e6rx.15`, 2026-12-06)
+
+```sh
+~/disks/1TB-2024/ai/venv/bin/python merge_lokr.py --lokr krea2_snofs_krea_v1_6   # --strength 1; 157 s
+# -> models/diffusion_models/krea2_turbo_nvfp4+krea2_snofs_krea_v1_6@1.safetensors
+```
+
+The LoKr-capable model holds 9.1 GB and wants 2.3-2.8 GB more for the first
+step at ~1 MP, which the card does not have beside a desktop that holds
+2.6 GiB: with 12.00 GiB to MAX every such job ran out of memory, and each
+failure is a dead process. A merged checkpoint is the plain model: the
+playground runs a job on it when the job's LoKr has one for its strength
+(`<base>+<lokr>@<strength>.safetensors`, looked up by that name), on INT8
+attention, without the LoKr path and its inputs, with any LoRAs on the side
+path as usual. It runs that LoKr's jobs only, so going between jobs with
+and without the LoKr is a model load (the LoKr-capable model ran both). Any
+other strength still takes the LoKr-capable model. 7.3 GB a checkpoint,
+and as much again for its nibble-swapped copy. `KREA2_WEB_MERGED=0` turns
+it off.
+
+**The merge.** This LoKr's delta is 9.5% of a weight's norm on average
+(0.5% to 38% over the 256 NVFP4 linears, all of which it touches), up to
+several quantization steps a value, so max-h3's grid-sr (codes moved on the
+stored grid, for a delta far below a step) is the wrong tool: on seven
+layers it left the merged weight 0.10-0.16 of the weight's norm from the
+ideal W + delta, where the checkpoint itself is 0.092-0.097 from W, and
+rounding onto the stored block scales clips (up to 0.116). `merge_lokr.py`
+quantizes W + delta once, with the checkpoint's own quantizer, from the
+FP8-scaled checkpoint as W: per-tensor scale max|W|/(6*448), block scale
+E4M3(max|block|/6/scale), codes round-to-nearest-even. That this is the
+checkpoint's quantizer is measured, not assumed: applied to the FP8 weights
+alone it reproduces the stored block scales for 94-100% of the blocks and
+the stored codes for ~95% of the values.
+
+| all 256 weights, relative to the weight's norm | mean (min .. max) |
+|---|---:|
+| NVFP4 checkpoint - FP8 weights | 0.0958 (0.0924 .. 0.0976) |
+| merged checkpoint - (FP8 weights + delta) | 0.0940 (0.0904 .. 0.0991) |
+| share of the delta in (merged - checkpoint) | 0.988 (0.952 .. 1.121) |
+
+**Against the exact LoKr path** (`lokr_parity.py`: 6 prompts x 2 seeds,
+768², 8 steps, same noise, BF16 attention unless noted; 768² is a size the
+LoKr-capable model fits at here):
+
+| final latents, images | cosine, mean (min .. max) | PSNR |
+|---|---:|---:|
+| merged vs the exact LoKr path | 0.904 (0.586 .. 0.992) | 20.4 dB |
+| merged on INT8 attention vs the exact LoKr path | 0.895 (0.592 .. 0.990) | 19.9 dB |
+| no LoKr vs the exact LoKr path | 0.741 (0.248 .. 0.905) | 13.8 dB |
+| the base requantized the same way, no delta, vs the base | 0.949 (0.850 .. 0.993) | 22.1 dB |
+| merged, INT8 vs BF16 attention | 0.950 (0.842 .. 0.995) | 23.2 dB |
+
+The merged model draws the LoKr's picture, not the exact path's pixels: in
+11 of 12 the composition and the LoKr's effect are the same with other
+detail, in one (a portrait, cosine 0.59) the pose and background differ;
+at thumbnail size neither is the better image. It is further from the exact path
+than a re-rounding of the same weights is from itself (the last two rows):
+the exact path adds an unrounded delta to rounded weights, the merge rounds
+their sum, two different 4-bit models of one target. Not compared against
+ComfyUI's own LoKr output.
+
+| | exact LoKr path | merged |
+|---|---:|---:|
+| 8 steps at 768², BF16 attention | 5.78 s | 3.83 s |
+| playground job, 1216x832 (re-roll) | runs out of memory | 6.6 s |
+| playground job, 1536x1024 | | 11.5 s |
 
 The MAX venv needs cuDNN for the VAE's convolutions (`nvidia-cudnn-cu13`,
 pinned; `run.sh` puts it on the library path). Seeds use NumPy's RNG, so a

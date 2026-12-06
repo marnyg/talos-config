@@ -25,7 +25,17 @@
   12.00 GiB free at process start 6 of 6 failed on the first job, with
   12.75 it ran 5-9 jobs before the same out-of-memory. The plain model
   runs the same sizes. Each failure is a dead process and a model load.
-  Not fixed; nothing turns such a job down up front.
+- **So the one LoKr in use is merged into a checkpoint** (`e6rx.15`):
+  `max-krea2/merge_lokr.py` quantizes FP8 weights + delta with the NVFP4
+  checkpoint's own quantizer (as close to the ideal as the checkpoint is to
+  its source), and the playground runs a job with `snofs_krea_v1_6` at
+  strength 1 on that file as the plain model: 1216x832 with three adapters
+  in 6.6 s, 1536x1024 in 11.5 s, where it ran out of memory before. Against
+  the exact LoKr path: latent cosine 0.904 over 12 images (no LoKr: 0.741;
+  a re-rounding of the base against itself: 0.949). `max-krea2/README.md`,
+  "LoKr merged into the checkpoint". Any other strength still takes the
+  LoKr-capable model and still does not fit; nothing turns such a job down
+  up front. Playground restarted 19:03 with it.
 
 ## Session before (2026-12-05, evening): one MAX playground (`e6rx.14`)
 
