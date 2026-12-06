@@ -7,10 +7,10 @@ A spec is the JSON a worker is started with: checkpoints and whatever else
 makes one resident model. A process serves a job when its spec is the one
 the job asks for (`Model.serves`; Krea 2 widens that). Per model:
 
-    krea2    the plain model; the plain model on a checkpoint with the
-             job's LoKr merged in, when there is one for its strength;
-             or one per LoKr layout (which runs plain jobs too). A LoRA
-             selection is an input, not a load
+    krea2    the plain model, or one per LoKr layout (which runs plain
+             jobs too); a LoRA selection is an input, not a load
+    krea2.*  a LoKr merged into the checkpoint (Krea2Merged): the plain
+             model on that file, one process
     qwen21   the Turbo-merged checkpoint for the default selection, the
              plain one with the LoRA side path for any other
     h3       one process per image size
@@ -100,6 +100,10 @@ class Model:
         """What the page says about a process beyond the model's name, if anything."""
         return None
 
+    def relabel(self, meta: dict) -> dict:
+        """An image's JSON (this model's) as the page should see it."""
+        return meta
+
     def lora_file(self, name: str) -> Path:
         return M / f"loras/{name}.safetensors"
 
@@ -123,10 +127,13 @@ class Krea2(Model):
     SUPPORTED = ("LoRA", "LoKr")
     DIT = M / "diffusion_models/krea2_turbo_nvfp4.safetensors"
     hint = ("LoRAs want their style named in the prompt (e.g. \"neon drip style, ...\"). Any number; "
-            + RANK_HINT.format(LORA_RANK) + " One LoKr at a time. At a strength it has a merged checkpoint for "
-            "(max-krea2/merge_lokr.py) it is a model of its own and costs a load, nothing more; at any other it "
-            "runs on a LoKr-capable model (first time ever a ~25 min compile), at 1.6x the time a step, which "
-            "does not fit the card at ~1 MP beside a busy desktop.")
+            + RANK_HINT.format(LORA_RANK) + " One LoKr at a time: it runs on a LoKr-capable model (first time ever "
+            "a ~25 min compile), at 1.6x the time a step, which does not fit the card at ~1 MP beside a busy "
+            "desktop. A LoKr merged into a checkpoint is a model of its own in the model list.")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.merges: list[Krea2Merged] = []  # all_models() fills it
 
     def kinds(self) -> dict[str, str]:
         """{name: adapter kind}. Skipped: the turbo LoRA (turns the *raw*
@@ -141,31 +148,15 @@ class Krea2(Model):
         return out
 
     def loras(self) -> dict:
-        """A LoKr also lists the strengths it has a merged checkpoint for
-        (`merged`), so that the page can say which ones run as the plain model."""
+        """A LoKr also lists the models it is merged into (`merged`:
+        [[strength, model id], ...]), which the page offers instead."""
         out = {}
         for n, k in self.kinds().items():
-            entry = dict(label=n.removeprefix("krea2_") + {"LoRA": "", "LoKr": " (LoKr)"}.get(k, f" ({k}, not supported)"),
-                         ok=k in self.SUPPORTED)
+            out[n] = dict(label=n.removeprefix("krea2_") + {"LoRA": "", "LoKr": " (LoKr)"}.get(k, f" ({k}, not supported)"),
+                          ok=k in self.SUPPORTED)
             if k == "LoKr":
-                entry["merged"] = self.merged_strengths(n)
-                if entry["merged"]:
-                    entry["label"] = f"{n.removeprefix('krea2_')} (LoKr, merged at {', '.join(f'{s:g}' for s in entry['merged'])})"
-            out[n] = entry
+                out[n]["merged"] = [[m.strength, m.id] for m in self.merges if m.lokr_name == n]
         return dict(default=None, loras=out)
-
-    def merged_strengths(self, name: str) -> list[float]:
-        if os.environ.get("KREA2_WEB_MERGED") == "0":
-            return []
-        prefix = f"{self.DIT.stem}+{name}@"
-        out = []
-        for f in self.DIT.parent.glob(f"{self.DIT.stem}+*.safetensors"):
-            if f.stem.startswith(prefix):
-                try:
-                    out.append(float(f.stem[len(prefix):]))
-                except ValueError:
-                    pass
-        return sorted(out)
 
     def parse_loras(self, selection: list) -> list[list]:
         out, have = super().parse_loras(selection), self.kinds()
@@ -192,24 +183,9 @@ class Krea2(Model):
         kinds = self.kinds()
         return next((self.lora_file(n) for n, _ in params["loras"] if kinds.get(n) == "LoKr"), None)
 
-    def merged(self, params: dict) -> tuple[Path, list] | None:
-        """(checkpoint, [name, strength]) when the job's LoKr is baked into a
-        checkpoint at that strength: max-krea2/merge_lokr.py writes it, under
-        this name. KREA2_WEB_MERGED=0: never."""
-        kinds = self.kinds()
-        for name, strength in params["loras"]:
-            if kinds.get(name) == "LoKr":
-                file = self.DIT.with_name(f"{self.DIT.stem}+{name}@{strength:g}.safetensors")
-                if os.environ.get("KREA2_WEB_MERGED") != "0" and file.is_file():
-                    return file, [name, strength]
-        return None
-
     def spec(self, params: dict) -> dict:
-        merged = self.merged(params)
-        lokr = None if merged else self.lokr(params)
-        return dict(dit=str(merged[0] if merged else self.DIT),
-                    # the LoKr that is in `dit` already: the worker leaves it out of the job's selection
-                    merged=merged[1] if merged else None,
+        lokr = self.lokr(params)
+        return dict(dit=str(self.DIT),
                     vae=str(M / "vae/qwen_image_vae.safetensors"),
                     te=str(M / "text_encoders/qwen3vl_4b_fp8_scaled.safetensors"),
                     loras=str(M / "loras"), lora_rank=self.LORA_RANK, nibble_cache=str(NIBBLES),
@@ -220,23 +196,87 @@ class Krea2(Model):
                     lokr=str(lokr) if lokr else None)
 
     def variant(self, spec: dict) -> str | None:
-        if spec.get("merged"):
-            name, strength = spec["merged"]
-            return f"{name.removeprefix('krea2_')} merged at {strength:g}"
-        if spec.get("lokr"):
-            return f"LoKr model ({Path(spec['lokr']).stem.removeprefix('krea2_')} layout)"
+        return "LoKr model" if spec.get("lokr") else None
+
+    def serves(self, spec: dict, params: dict) -> bool:
+        """The LoKr model also runs plain jobs (zero LoKr inputs; 10.5 s
+        against 6.6 s for 8 steps at 1024²), rather than a model load each
+        way."""
+        want = self.lokr(params)
+        if want is None:
+            return True
+        return bool(spec["lokr"]) and self.layout(Path(spec["lokr"])) == self.layout(want)
+
+    def relabel(self, meta: dict) -> dict:
+        """An image's JSON as the page should see it. A job with a merged
+        LoKr in its LoRA list, as the playground recorded it before merged
+        checkpoints were models of their own (2026-12-06), is that model's:
+        one made on the merged checkpoint, and one that failed (the LoKr
+        model ran out of memory), so that "retry" runs it where it fits.
+        An image made on the LoKr model stays a Krea 2 one."""
+        made_merged = "+" in str(meta.get("checkpoint") or "")
+        if not (made_merged or meta.get("error")):
+            return meta
+        for m in self.merges:
+            if [m.lokr_name, m.strength] in [[n, float(s)] for n, s in meta.get("loras") or []]:
+                if made_merged and meta["checkpoint"] != m.checkpoint({"dit": str(m.file)}):
+                    continue
+                return dict(meta, model=m.id, loras=[l for l in meta["loras"] if l[0] != m.lokr_name])
+        return meta
+
+
+class Krea2Merged(Krea2):
+    """Krea 2 with a LoKr baked into the checkpoint (max-krea2/merge_lokr.py
+    writes `<base>+<lokr>@<strength>.safetensors`): the plain model on that
+    file, any LoRAs on the side path, no LoKr."""
+
+    def __init__(self, file: Path) -> None:
+        super().__init__()
+        self.file = file
+        name, _, strength = file.stem[len(self.DIT.stem) + 1:].rpartition("@")
+        self.lokr_name, self.strength = name, float(strength)
+        short = name.removeprefix("krea2_")
+        self.id = f"krea2.{short}" + ("" if self.strength == 1 else f"@{self.strength:g}")
+        self.label = f"Krea 2 + {short}" + ("" if self.strength == 1 else f" at {self.strength:g}")
+        self.hint = (f"Krea 2 with the LoKr {short} baked into the checkpoint at strength {self.strength:g} "
+                     "(max-krea2/merge_lokr.py): the plain model on another file, as fast; switching between it and "
+                     "Krea 2 is a model load. Any number of LoRAs on top; " + RANK_HINT.format(self.LORA_RANK)
+                     + " No LoKr: the model has one.")
+
+    def loras(self) -> dict:
+        kinds = self.kinds()
+        return dict(default=None, loras={n: v for n, v in super().loras()["loras"].items() if kinds[n] != "LoKr"})
+
+    def parse_loras(self, selection: list) -> list[list]:
+        kinds = self.kinds()
+        if any(kinds.get(n) == "LoKr" for n, _ in selection):
+            raise ValueError(f"{self.label} has its LoKr built in; no LoKr on top (LoRAs only)")
+        return super().parse_loras(selection)
+
+    def spec(self, params: dict) -> dict:
+        return dict(super().spec(params), dit=str(self.file))
+
+    def variant(self, spec: dict) -> str | None:
         return None
 
     def serves(self, spec: dict, params: dict) -> bool:
-        """A merged checkpoint runs its LoKr's jobs and no others. The LoKr
-        model also runs plain jobs (zero LoKr inputs; 10.5 s against 6.6 s
-        for 8 steps at 1024²), rather than a model load each way."""
-        want = self.spec(params)
-        if spec["dit"] != want["dit"]:
-            return False
-        if want["lokr"] is None:
-            return True
-        return bool(spec["lokr"]) and self.layout(Path(spec["lokr"])) == self.layout(Path(want["lokr"]))
+        return spec == self.spec(params)
+
+    def relabel(self, meta: dict) -> dict:
+        return meta
+
+    @classmethod
+    def found(cls) -> list[Krea2Merged]:
+        """The merged checkpoints on disk; none with KREA2_WEB_MERGED=0."""
+        if os.environ.get("KREA2_WEB_MERGED") == "0":
+            return []
+        out = []
+        for f in sorted(cls.DIT.parent.glob(f"{cls.DIT.stem}+*@*.safetensors")):
+            try:
+                out.append(cls(f))
+            except ValueError:  # no strength after the @
+                pass
+        return out
 
 
 class Qwen21(Model):
@@ -316,4 +356,8 @@ class H3(Model):
 
 
 def all_models() -> dict[str, Model]:
-    return {m.id: m for m in (Krea2(), Qwen21(), H3())}
+    """Every model, in the page's order; a merged Krea 2 checkpoint is one
+    (read at start: a new one needs a restart)."""
+    krea2 = Krea2()
+    krea2.merges = Krea2Merged.found()
+    return {m.id: m for m in (krea2, *krea2.merges, Qwen21(), H3())}

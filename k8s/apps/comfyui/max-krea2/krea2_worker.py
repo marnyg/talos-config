@@ -7,8 +7,8 @@ path, or, when spec["lokr"] names a LoKr file, the one with a LoKr path for
 that file's factor layout. That one also runs jobs without a LoKr (zero
 LoKr inputs; on bf16 attention, 10.5 s against 6.6 s for 8 steps at 1024²)
 and any LoKr file of the same layout; another layout is another process.
-A LoKr merged into the checkpoint (spec["merged"], merge_lokr.py) is the
-plain model on that file: its entry is left out of a job's selection.
+A LoKr merged into the checkpoint (merge_lokr.py) is the plain model on
+that file: spec["dit"] names it, and its jobs carry no LoKr.
 The VAE stays too. The text encoder is loaded
 per new prompt and evicted when the image is too large for it to stay;
 encodings are cached. A LoRA selection is packed into the side path's
@@ -121,7 +121,7 @@ def is_oom(e: Exception) -> bool:
 
 def run(job: dict, progress) -> dict:
     t = {}
-    selection = tuple((n, s) for n, s in job["loras"] if [n, s] != spec.get("merged"))
+    selection = tuple((n, s) for n, s in job["loras"])
     # Encode first: the encoder (3.5 GB) does not fit beside the LoKr model
     # plus the adapter inputs, so those leave the GPU while it runs.
     progress("text encoder" if job["prompt"] not in cond_cache else "prompt")

@@ -16,8 +16,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 .lrow input[type=range]{width:140px;padding:0;accent-color:#2b6}
 .lrow .val{display:inline-block;width:38px;text-align:right;color:#ddd;font-variant-numeric:tabular-nums}
 .lrow button{background:#433;color:#ddd;padding:5px 8px;font-weight:400}
-.lrow .lk{font-size:11px;max-width:190px;align-self:center;line-height:1.3}.lrow .lk.ok{color:#8c8}.lrow .lk.warn{color:#db7}.lrow .lk a{color:#6af;cursor:pointer}
-.mrg{color:#8c8}
+.lrow .lk{font-size:11px;max-width:210px;align-self:center;line-height:1.3}.lrow .lk.warn{color:#db7}.lrow .lk a{color:#6af;cursor:pointer}
 #status{font-size:13px;color:#8c8;min-height:18px;width:100%}
 #queue{width:340px;max-height:260px;overflow:auto;background:#181818;border-radius:8px;padding:6px 8px;font-size:12px}
 #queue h4{margin:2px 0 6px;font-size:12px;color:#999;font-weight:500;display:flex;justify-content:space-between;align-items:center}
@@ -98,7 +97,7 @@ function card(m,top){
   const t=m.times||{};
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
   // a failed job has its settings and the error, no image: it can be reused, queued again as it was, deleted
-  d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img loading="lazy" src="${src(m.file)}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span>${merged(m)} · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img loading="lazy" src="${src(m.file)}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
     `<a class="reuse">reuse</a>${m.error?'<a class="retry" title="queue it again as it was, same seed; this entry goes once that job has ended">retry</a>':''}`+
@@ -182,7 +181,7 @@ function show(file){
   viewing=file;const m=cs[i].meta;
   $('bigimg').src=src(file);
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${label(m.model)}</span>${merged(m)} · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${label(m.model)}</span> · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a class="reuse">reuse</a>'+
     (m.source?'':'<a class="del" title="move to the trash folder (Delete key)">delete</a>');
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
@@ -240,9 +239,6 @@ $('big').addEventListener('touchend',e=>{if(touchX===null)return;const dx=e.chan
 // ---- models: what the form offers follows the selected one (/models); each keeps its settings while the page lives
 let models={},cur=null;
 const label=id=>models[id]?.label||'model unknown';
-// a LoKr baked into the checkpoint (max-krea2/merge_lokr.py) names it: <base>+<lokr>@<strength>
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
-const merged=m=>{const c=m.checkpoint||'',i=c.indexOf('+');return i<0?'':` · <span class="mrg" title="checkpoint ${esc(c)}">${esc(short(c.slice(i+1).replace(/@[^@]*$/,'')))} merged</span>`};
 const kept={};  // model -> {size, cw, ch, steps, loras}
 async function setModel(id){
   if(cur&&cur!==id)kept[cur]={size:$('size').value,cw:$('cw').value,ch:$('ch').value,steps:$('steps').value,loras:loras()};
@@ -275,22 +271,28 @@ function addRow(name='',strength=1){
     '<span class="lk"></span><button title="remove">✕</button>';
   const s=r.querySelector('select');s.dataset.want=name;fill(s);
   const sl=r.querySelector('input'),val=r.querySelector('.val');
-  const show=()=>{val.textContent=(+sl.value).toFixed(2);lokrNote(r)};
-  s.addEventListener('change',show);
+  const show=()=>val.textContent=(+sl.value).toFixed(2);
+  s.addEventListener('change',()=>lokrNote(r));lokrNote(r);
   // a reused value outside -2..3 widens that slider instead of being clamped
   sl.min=Math.min(-2,strength);sl.max=Math.max(3,strength);sl.value=strength;show();
   sl.oninput=show;sl.ondblclick=()=>{sl.value=1;show()};
   r.querySelector('button').onclick=()=>r.remove();$('loras').append(r);}
-function lokrNote(r){  // a LoKr row says whether it runs on a merged checkpoint at this strength
-  const n=r.querySelector('select').value,s=+r.querySelector('input').value,k=kinds[n],el=r.querySelector('.lk');
+function lokrNote(r){  // a LoKr that is merged into a checkpoint: that model runs it, this one may not fit
+  const n=r.querySelector('select').value,k=kinds[n],el=r.querySelector('.lk');
   el.className='lk';el.textContent='';el.title='';
-  if(!k||!k.merged||!s)return;
-  if(k.merged.some(m=>Math.abs(m-s)<1e-6)){el.classList.add('ok');el.textContent='✓ merged checkpoint';
-    el.title='this LoKr at this strength is baked into a checkpoint: it runs as the plain model (a model load when the GPU holds another)';return}
-  el.classList.add('warn');el.title='at other strengths the LoKr needs the LoKr model, which does not fit the card at ~1 MP beside the desktop';
-  el.textContent='no merged checkpoint at this strength'+(k.merged.length?' · ':'');
-  for(const m of k.merged){const a=document.createElement('a');a.textContent='use '+m;
-    a.onclick=()=>{const sl=r.querySelector('input');sl.value=m;sl.oninput()};el.append(a)}}
+  if(!k||!(k.merged||[]).length)return;
+  el.classList.add('warn');el.textContent='LoKr model: does not fit at ~1 MP · ';
+  el.title='a LoKr here runs on the LoKr-capable model, which does not fit the card at ~1 MP beside the desktop; '+
+    'merged into a checkpoint it is a model of its own, as fast as Krea 2';
+  k.merged.forEach(([s,id],i)=>{const a=document.createElement('a');a.textContent=(i?', ':'')+'use '+label(id);
+    a.title=`switch to ${label(id)} (the LoKr at ${s} built in), keeping the prompt, size, steps and the other LoRAs`;
+    a.onclick=()=>switchTo(id,r);el.append(a)})}
+async function switchTo(id,drop){  // another model, the form as it is (without the row `drop`)
+  const [w,h]=size(),steps=$('steps').value,keep=[...document.querySelectorAll('.lrow')].filter(x=>x!==drop)
+    .map(x=>[x.querySelector('select').value,+x.querySelector('input').value]).filter(([n,s])=>n&&s);
+  await setModel(id);setSize(w,h);$('steps').value=steps;
+  if(models[id].loras){$('loras').innerHTML='';keep.forEach(([n,s])=>addRow(n,s))}
+  $('status').textContent=`switched to ${label(id)}`}
 async function refresh(){  // re-reads the selected model's LoRA folder; returns the LoRA a fresh form starts with
   const id=cur;if(!models[id]?.loras)return '';
   const r=await (await fetch('/loras?model='+id)).json();if(cur!==id)return '';

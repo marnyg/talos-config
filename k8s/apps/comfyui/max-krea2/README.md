@@ -29,7 +29,7 @@ gallery. Krea 2 runs there in `krea2_worker.py`, a GPU process that keeps
 the DiT (with the LoRA side path) and the VAE resident; the text encoder is
 loaded per new prompt (~6 s) and encodings are cached, so re-rolls take
 ~7 s at 1024². Sizes up to 1536², any number of LoRAs, one LoKr (below;
-merged into the checkpoint it costs nothing).
+merged into a checkpoint it is a model of its own, as fast).
 Images and their settings go to `~/disks/1TB-2024/ai/output/playground`.
 
 ```sh
@@ -183,15 +183,14 @@ only for decomposed factors, else 1.
 The LoKr-capable model holds 9.1 GB and wants 2.3-2.8 GB more for the first
 step at ~1 MP, which the card does not have beside a desktop that holds
 2.6 GiB: with 12.00 GiB to MAX every such job ran out of memory, and each
-failure is a dead process. A merged checkpoint is the plain model: the
-playground runs a job on it when the job's LoKr has one for its strength
-(`<base>+<lokr>@<strength>.safetensors`, looked up by that name), on INT8
-attention, without the LoKr path and its inputs, with any LoRAs on the side
-path as usual. It runs that LoKr's jobs only, so going between jobs with
-and without the LoKr is a model load (the LoKr-capable model ran both). Any
-other strength still takes the LoKr-capable model. 7.3 GB a checkpoint,
-and as much again for its nibble-swapped copy. `KREA2_WEB_MERGED=0` turns
-it off.
+failure is a dead process. A merged checkpoint is the plain model on
+another file, and the playground lists it as a model of its own, "Krea 2
++ <LoKr>" (`Krea2Merged` in `../max-common/models.py`, found by the name
+`<base>+<lokr>@<strength>.safetensors`): INT8 attention, any LoRAs on the
+side path, no LoKr. Going between it and Krea 2 is a model load. The
+same LoKr picked on Krea 2 (any strength) still takes the LoKr-capable
+model. 7.3 GB a checkpoint, and as much again for its nibble-swapped
+copy. `KREA2_WEB_MERGED=0` turns it off.
 
 **The merge.** This LoKr's delta is 9.5% of a weight's norm on average
 (0.5% to 38% over the 256 NVFP4 linears, all of which it touches), up to

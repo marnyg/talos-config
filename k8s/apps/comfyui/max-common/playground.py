@@ -242,7 +242,9 @@ def listed(meta: dict) -> dict:
     """A gallery entry as the page gets it: `model` is one of MODELS, or
     None for an image whose JSON does not say (it has none, or only tags)."""
     model = None if meta.get("nometa") else LEGACY.get(meta.get("model"), meta.get("model"))
-    return dict(meta, model=model if model in MODELS else None)
+    if model in MODELS:
+        meta = MODELS[model].relabel(dict(meta, model=model))
+    return dict(meta, model=meta["model"] if meta.get("model") in MODELS else None)
 
 
 # ---- queue -------------------------------------------------------------------

@@ -28,7 +28,8 @@ replaced when a job needs another one:
 
 | Model | A process is | Replaced for |
 |---|---|---|
-| Krea 2 | the plain DiT with the LoRA side path; that DiT on a checkpoint with a LoKr merged in; or a LoKr-capable one | a LoKr at a strength it has a merged checkpoint for, and back (a merged checkpoint runs that LoKr's jobs only); a LoKr of another factor layout (the LoKr-capable one also runs plain jobs, at 1.6x the time a step) |
+| Krea 2 | the plain DiT with the LoRA side path, or a LoKr-capable one | a LoKr of another factor layout (the LoKr one also runs plain jobs, at 1.6x the time a step) |
+| Krea 2 + a LoKr | the plain DiT on a checkpoint with that LoKr merged in, LoRA side path | nothing (another model: Krea 2, or another merge) |
 | Qwen-Image 2.1 | the Turbo-merged checkpoint, or the plain one with the side path | a LoRA selection other than Turbo alone at 1, and back |
 | H3 Image | the DiT for one image size | another size |
 
@@ -77,10 +78,14 @@ empty prompt cache (Krea 2, Qwen-Image 2.1: the text encoder loads again,
 **The page.** Model, prompt, size (the model's presets, or custom), steps,
 seed, count, tags, and for Krea 2 and Qwen-Image 2.1 any number of LoRAs
 (↻ re-reads the folder); each model keeps its settings while the page is
-open. A LoKr with a merged checkpoint says so in the list ("merged at 1"), and
-its row says whether the strength set has one ("✓ merged checkpoint", or
-"no merged checkpoint at this strength" with a link back to one); images
-made on one show "<LoKr> merged", and the queue's GPU line names it. The queue shows every job with its model, per-step progress and
+open. A LoKr merged into a checkpoint (`max-krea2/merge_lokr.py`) is a model of
+its own, "Krea 2 + <LoKr>", listed after Krea 2 (merged checkpoints are
+read at start: restart after a merge). It takes any LoRAs and no LoKr.
+The LoKr picked on Krea 2 instead runs on the LoKr model, and its row
+says so with a link that switches to the merged model, carrying the form
+over. JSON written before 2026-12-06's switch, with the LoKr in its LoRA
+list, is read as the merged model's when it was made on that checkpoint
+or failed (so "retry" runs where it fits). The queue shows every job with its model, per-step progress and
 cancel, and which model holds the GPU. The gallery shows every model's
 images together, newest first; the bar above it filters by model
 and by tags (all selected tags must match; "untagged" too). Click an image
@@ -109,7 +114,7 @@ settings in its JSON shows as "model unknown".
 | `PLAYGROUND_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Default `vault/mnt` in the output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page. Their images, and every listing (prompts, tags), are sent `Cache-Control: no-store`, so a browser keeps no copy on disk |
 | `PLAYGROUND_IDLE` | seconds a model stays on the card after the last job (300) |
 | `KREA2_WEB_ATTN` | `int8` (default) or `bf16` attention for Krea 2's plain model |
-| `KREA2_WEB_MERGED` | `0` to never use a checkpoint with a LoKr merged in (`max-krea2/README.md`, "LoKr merged into the checkpoint") |
+| `KREA2_WEB_MERGED` | `0`: no model for a checkpoint with a LoKr merged in (`max-krea2/README.md`, "LoKr merged into the checkpoint") |
 | `QWEN21_DIT`, `QWEN21_WEB_MERGED`, `QWEN21_WEB_VAE_TILE` | `fp8` for the FP8 DiT; `0` to never use the merged checkpoint; latent pixels above which the VAE tiles (48²) |
 | `H3_WEB_POOL` | % of the free GPU memory for MAX's pool in the H3 process (95) |
 
