@@ -310,7 +310,8 @@ def gpu_status() -> dict | None:
     if resident is None:
         return None
     busy = any(j["status"] == "running" for j in jobs.values())
-    return dict(model=resident.model.id, release=None if busy else max(0, round(IDLE - (time.monotonic() - idle_since))))
+    return dict(model=resident.model.id, variant=resident.model.variant(resident.spec),
+                release=None if busy else max(0, round(IDLE - (time.monotonic() - idle_since))))
 
 
 def enqueue(params: dict, count: int, retry: str | None = None) -> list[int]:

@@ -77,7 +77,10 @@ empty prompt cache (Krea 2, Qwen-Image 2.1: the text encoder loads again,
 **The page.** Model, prompt, size (the model's presets, or custom), steps,
 seed, count, tags, and for Krea 2 and Qwen-Image 2.1 any number of LoRAs
 (↻ re-reads the folder); each model keeps its settings while the page is
-open. The queue shows every job with its model, per-step progress and
+open. A LoKr with a merged checkpoint says so in the list ("merged at 1"), and
+its row says whether the strength set has one ("✓ merged checkpoint", or
+"no merged checkpoint at this strength" with a link back to one); images
+made on one show "<LoKr> merged", and the queue's GPU line names it. The queue shows every job with its model, per-step progress and
 cancel, and which model holds the GPU. The gallery shows every model's
 images together, newest first; the bar above it filters by model
 and by tags (all selected tags must match; "untagged" too). Click an image

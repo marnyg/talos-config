@@ -96,6 +96,10 @@ class Model:
         """For an image's JSON: the DiT file it came from."""
         return Path(spec["dit"]).stem
 
+    def variant(self, spec: dict) -> str | None:
+        """What the page says about a process beyond the model's name, if anything."""
+        return None
+
     def lora_file(self, name: str) -> Path:
         return M / f"loras/{name}.safetensors"
 
@@ -137,10 +141,31 @@ class Krea2(Model):
         return out
 
     def loras(self) -> dict:
-        note = {"LoRA": "", "LoKr": " (LoKr)"}
-        return dict(default=None, loras={
-            n: dict(label=n.removeprefix("krea2_") + note.get(k, f" ({k}, not supported)"), ok=k in self.SUPPORTED)
-            for n, k in self.kinds().items()})
+        """A LoKr also lists the strengths it has a merged checkpoint for
+        (`merged`), so that the page can say which ones run as the plain model."""
+        out = {}
+        for n, k in self.kinds().items():
+            entry = dict(label=n.removeprefix("krea2_") + {"LoRA": "", "LoKr": " (LoKr)"}.get(k, f" ({k}, not supported)"),
+                         ok=k in self.SUPPORTED)
+            if k == "LoKr":
+                entry["merged"] = self.merged_strengths(n)
+                if entry["merged"]:
+                    entry["label"] = f"{n.removeprefix('krea2_')} (LoKr, merged at {', '.join(f'{s:g}' for s in entry['merged'])})"
+            out[n] = entry
+        return dict(default=None, loras=out)
+
+    def merged_strengths(self, name: str) -> list[float]:
+        if os.environ.get("KREA2_WEB_MERGED") == "0":
+            return []
+        prefix = f"{self.DIT.stem}+{name}@"
+        out = []
+        for f in self.DIT.parent.glob(f"{self.DIT.stem}+*.safetensors"):
+            if f.stem.startswith(prefix):
+                try:
+                    out.append(float(f.stem[len(prefix):]))
+                except ValueError:
+                    pass
+        return sorted(out)
 
     def parse_loras(self, selection: list) -> list[list]:
         out, have = super().parse_loras(selection), self.kinds()
@@ -193,6 +218,14 @@ class Krea2(Model):
                     # way: its graph is a 25 min, 42 GB compile.
                     attn=os.environ.get("KREA2_WEB_ATTN", "int8"),
                     lokr=str(lokr) if lokr else None)
+
+    def variant(self, spec: dict) -> str | None:
+        if spec.get("merged"):
+            name, strength = spec["merged"]
+            return f"{name.removeprefix('krea2_')} merged at {strength:g}"
+        if spec.get("lokr"):
+            return f"LoKr model ({Path(spec['lokr']).stem.removeprefix('krea2_')} layout)"
+        return None
 
     def serves(self, spec: dict, params: dict) -> bool:
         """A merged checkpoint runs its LoKr's jobs and no others. The LoKr
