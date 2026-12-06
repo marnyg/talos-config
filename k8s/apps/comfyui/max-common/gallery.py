@@ -7,6 +7,11 @@ one is skipped). A gallery entry's `file` token is the plain name for `out`
 and `@<n>/<path>` for the n-th `read` folder; `path()` turns a token back
 into a file and never leaves its folder.
 
+A job that failed leaves its sidecar alone in `out`: the settings and
+`error`, no image. It is listed like an image (`file` is the name the image
+would have had), so the prompt is kept and the job can be queued again; it
+can be tagged and deleted, and `path()` has no file for it.
+
 Tags live in the sidecar (`"tags": [...]`), so they travel with the image,
 and a tag on a vault image stays inside the tomb. Tagging is the one write
 into a `read` folder; delete is `out`-only.
@@ -54,7 +59,9 @@ class Gallery:
     def list(self) -> list[dict]:
         """Every image's metadata, newest first, with `file`, `created`,
         `source` ("vault" for read folders, else None) and `tags`."""
-        found = [(png, png.name) for png in self.out.glob("*.png")]
+        own = {png.name for png in self.out.glob("*.png")}
+        failed = {side.name[:-len(".json")] for side in self.out.glob("*.png.json")} - own
+        found = [(self.out / name, name) for name in own | failed]
         for i, root in enumerate(self.read, 1):
             try:
                 found += [(png, f"@{i}/{png.relative_to(root).as_posix()}") for png in root.rglob("*.png")]
@@ -65,7 +72,10 @@ class Gallery:
             try:
                 side = _sidecar(png)
                 meta = json.loads(side.read_text()) if side.exists() else {}
-                if "width" not in meta:  # no sidecar, or one holding only tags
+                if token in failed:
+                    if "error" not in meta:  # what an image removed by hand left behind
+                        continue
+                elif "width" not in meta:  # no sidecar, or one holding only tags
                     with Image.open(png) as im:
                         meta = dict(prompt=f"({png.name}, no metadata)", seed=None, steps=None,
                                     width=im.width, height=im.height, loras=[], nometa=True) | meta
@@ -93,13 +103,19 @@ class Gallery:
         except OSError:  # a sealed tomb
             return None
 
+    def failed(self, name: str) -> bool:
+        """Whether `name` is a failed job of `out`: a sidecar without its image."""
+        png = self.out / name
+        return name == Path(name).name and name.endswith(".png") and not png.exists() and _sidecar(png).is_file()
+
     def delete(self, name: str) -> str:
-        """Move one of `out`'s own images and its sidecar to out/trash
-        (recoverable; empty it by hand). Read folders are never touched."""
+        """Move one of `out`'s own images and its sidecar, or a failed job's
+        sidecar, to out/trash (recoverable; empty it by hand). Read folders
+        are never touched."""
         if not name or name != Path(name).name or not name.endswith(".png"):
             raise ValueError(f"not an image of this playground: {name!r}")
         png = self.out / name
-        if not png.is_file():
+        if not png.is_file() and not self.failed(name):
             raise ValueError(f"no such image: {name}")
         trash = self.out / "trash"
         trash.mkdir(exist_ok=True)
@@ -109,10 +125,10 @@ class Gallery:
         return name
 
     def set_tags(self, token: str, tags) -> list[str]:
-        """Replace an image's tags (any gallery token); returns them normalized.
-        The sidecar is rewritten atomically; one is created for an image
-        that has none."""
-        png = self.path(token)
+        """Replace an image's or a failed job's tags (any gallery token);
+        returns them normalized. The sidecar is rewritten atomically; one is
+        created for an image that has none."""
+        png = self.out / token if self.failed(token) else self.path(token)
         if png is None:
             raise ValueError(f"no such image: {token!r}")
         side = _sidecar(png)

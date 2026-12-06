@@ -40,6 +40,8 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px}
 .card{background:#1a1a1a;border-radius:8px;overflow:hidden}
 .card img{width:100%;display:block;cursor:zoom-in}
+.fail{background:#2a1616;color:#d99;font-size:12px;padding:12px 10px;overflow-wrap:anywhere}
+.fail div{color:#e77;font-weight:600;margin-bottom:4px}
 .meta{font-size:12px;padding:6px 8px;color:#aaa}
 .meta b{color:#ddd;font-weight:500}.mdl{color:#9bd}
 .meta a{color:#6af;cursor:pointer;margin-left:6px}
@@ -92,14 +94,17 @@ function card(m,top){
   const d=document.createElement('div');d.className='card';
   const t=m.times||{};
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  d.innerHTML=`<img loading="lazy" src="${src(m.file)}"><div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  // a failed job has its settings and the error, no image: it can be reused, queued again as it was, deleted
+  d.innerHTML=(m.error?'<div class="fail"><div>failed</div><span></span></div>':`<img loading="lazy" src="${src(m.file)}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
-    `<a class="reuse">reuse</a>${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}<div class="tags"></div></div>`;
-  d.querySelector('b').textContent=m.prompt;
+    `<a class="reuse">reuse</a>${m.error?'<a class="retry" title="queue it again as it was, same seed; this entry goes once that job has ended">retry</a>':''}`+
+    `${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}<div class="tags"></div></div>`;
+  d.querySelector('.meta b').textContent=m.prompt;
   d.meta=m;
   tagEditor(d.querySelector('.tags'),m);d.classList.toggle('hidden',!matches(m));
-  d.querySelector('img').onclick=()=>openViewer(m.file);
+  if(m.error){d.querySelector('.fail span').textContent=m.error;d.querySelector('a.retry').onclick=()=>requeue(m,m.file)}
+  else d.querySelector('img').onclick=()=>openViewer(m.file);
   d.querySelector('a.reuse').onclick=()=>reuse(m);
   if(!m.source)d.querySelector('a.del').onclick=()=>del(m.file);
   if((m.lora_notes||[]).length) d.querySelector('.meta').title=m.lora_notes.join('\n');
@@ -164,7 +169,7 @@ async function setTags(m,tags){
 // ---- viewer: the zoomed image, stepped through in gallery order (newest first)
 const STRIP=6;  // neighbours shown on each side in the filmstrip
 let viewing=null;  // file name of the image shown, null when closed
-const cards=()=>allCards().filter(c=>!c.classList.contains('hidden')||c.meta.file===viewing);
+const cards=()=>allCards().filter(c=>!c.meta.error&&(!c.classList.contains('hidden')||c.meta.file===viewing));  // failed jobs have nothing to view
 function show(file){
   const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
   if(i<0)return closeViewer();
@@ -192,12 +197,15 @@ function step(d){
 async function del(file){
   const r=await post('/delete',{file});
   if(r.error){$('status').textContent='delete: '+r.error;return}
-  const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
-  if(i<0)return;
-  const next=cs[i+1]||cs[i-1];  // the viewer moves on to the next older image
-  cs[i].remove();
-  $('status').textContent=`moved ${file} to the trash folder`;
+  if(drop(file))$('status').textContent=`moved ${file} to the trash folder`;
+}
+function drop(file){  // a card leaves the gallery
+  const c=allCards().find(c=>c.meta.file===file);
+  if(!c)return false;
+  const cs=cards(),i=cs.indexOf(c),next=cs[i+1]||cs[i-1];  // the viewer moves on to the next older image
+  c.remove();
   if(viewing===file){if(next)show(next.meta.file);else closeViewer()}else if(viewing!==null)show(viewing);
+  return true;
 }
 function openViewer(file){$('big').style.display='flex';document.body.style.overflow='hidden';show(file)}
 function closeViewer(){viewing=null;$('big').style.display='none';document.body.style.overflow=''}
@@ -293,11 +301,17 @@ function jobRow(j){
   if(j.status==='error')s='error: '+j.error;
   const pct=j.status==='running'&&j.phase==='sampling'?100*(j.step||0)/p.steps:(j.status==='running'&&j.phase==='decoding'?100:0);
   d.innerHTML=`<div class="txt"><div class="p"></div><div class="s"></div>${j.status==='running'?`<div class="bar" style="width:${pct}%"></div>`:''}</div>`+
-    (j.status==='queued'||j.status==='running'?'<button title="cancel">✕</button>':'');
+    (j.status==='queued'||j.status==='running'?'<button title="cancel">✕</button>':j.status==='error'?'<button title="queue it again as it was">↻</button>':'');
   d.querySelector('.p').textContent=`#${j.id} ${p.prompt}`;d.querySelector('.p').title=p.prompt;
   d.querySelector('.s').textContent=`${s} · ${label(p.model)} · ${p.width}x${p.height} · seed ${p.seed}`+(lo?` · ${lo}`:'');
-  const b=d.querySelector('button');if(b)b.onclick=()=>post('/cancel',{id:j.id}).then(poll);
+  const b=d.querySelector('button');if(b)b.onclick=j.status==='error'?()=>requeue(p,j.meta?.file):()=>post('/cancel',{id:j.id}).then(poll);
   return d;
+}
+async function requeue(p,failed){  // a failed job again as it was; `failed` is its gallery entry, which the new job replaces
+  const r=await post('/generate',{model:p.model,prompt:p.prompt,seed:p.seed,steps:p.steps,width:p.width,height:p.height,
+    loras:p.loras||[],tags:p.tags||[],count:1,retry:failed});
+  $('status').textContent=r.error?'error: '+r.error:`queued #${r.jobs[0]} again`;
+  poll();
 }
 async function poll(){
   let r;try{r=await (await fetch('/queue')).json()}catch(e){$('qtitle').textContent='queue (server unreachable)';return}
@@ -312,7 +326,8 @@ async function poll(){
   const box=$('jobs');box.innerHTML='';
   [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)));
   let added=false;
-  for(const j of q){if(j.status==='done'&&!shown.has(j.id)){shown.add(j.id);if(!first){card(j.meta,true);added=true}}}
+  for(const j of q){if((j.status==='done'||j.status==='error')&&j.meta&&!shown.has(j.id)){shown.add(j.id);
+    if(!first){if(j.retry)drop(j.retry);card(j.meta,true);added=true}}}
   if(added){renderTagbar();if(viewing!==null)show(viewing)}  // new images join the filmstrip and the count, the view stays put
   first=false;
 }

@@ -19,7 +19,11 @@ a fresh one.
 One thread drains the queue; the page polls /queue. Every model's images
 go to one folder, PLAYGROUND_OUT (default ~/disks/1TB-2024/ai/output/
 playground, outside the repo), each with a JSON beside it that holds its
-settings and which model made it. PLAYGROUND_READ are further folders the
+settings and which model made it. A job that fails leaves that JSON too,
+with `error` and no image: the gallery shows it as failed and the page can
+queue it again as it was (/generate with `retry`: the failed entry goes to
+the trash once the new job has an image, or a failure of its own).
+PLAYGROUND_READ are further folders the
 gallery shows, ":"-separated and searched recursively: by default the tomb
 in OUT/vault, which is only readable while unsealed (`vault/vault unseal`);
 a sealed one is skipped. Local and unauthenticated: binds 127.0.0.1 only.
@@ -173,13 +177,45 @@ def serves(process: Process | None, params: dict) -> bool:
     return process is not None and process.model is model and process.alive() and model.serves(process.spec, params)
 
 
-def generate(job: dict) -> dict:
+def save(name: str, p: dict, more: dict) -> dict:
+    """The JSON beside the image `name`: the job's settings and `more`."""
+    meta = dict(file=name, model=p["model"],
+                **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height", "loras", "tags")},
+                lora_notes=[]) | more
+    (OUT / (name + ".json")).write_text(json.dumps(meta))
+    return meta
+
+
+def failed(job: dict, name: str, error: str) -> dict:
+    """What a failed job leaves: the JSON its image would have had, with
+    `error`, and no image. The gallery lists it, so the prompt is not lost
+    and the job can be queued again."""
+    try:
+        (OUT / name).unlink(missing_ok=True)  # what a dying process had written of it
+        return dict(error=error, meta=save(name, job["params"], dict(error=error)))
+    except OSError as e:  # the disk: the job is still reported
+        print(f"  no JSON for failed job #{job['id']}: {e}", flush=True)
+        return dict(error=error)
+
+
+def superseded(job: dict) -> None:
+    """A job queued again from a failed one replaces it: the failed entry
+    goes to the trash once this job has left an entry of its own."""
+    old = job.get("retry")
+    try:
+        if old and G.failed(old):
+            G.delete(old)
+    except OSError as e:
+        print(f"  failed entry {old} stays: {e}", flush=True)
+
+
+def generate(job: dict, name: str) -> dict:
     """Runs on the queue thread: the job goes to the resident GPU process,
-    which is started, or replaced, when it is not one that runs this job."""
+    which is started, or replaced, when it is not one that runs this job.
+    The image is OUT/name."""
     global resident
     p = job["params"]
     model = MODELS[p["model"]]
-    name = f"{int(time.time() * 1000)}_{p['seed']}.png"
     if resident is not None and not serves(resident, p):
         job["phase"] = "freeing the GPU"
         release()
@@ -198,11 +234,7 @@ def generate(job: dict) -> dict:
     except Exception:
         release()
         raise
-    meta = dict(file=name, model=model.id, checkpoint=model.checkpoint(gpu.spec),
-                **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height", "loras", "tags")},
-                lora_notes=[]) | result
-    (OUT / (name + ".json")).write_text(json.dumps(meta))
-    return meta
+    return save(name, p, dict(checkpoint=model.checkpoint(gpu.spec)) | result)
 
 
 def listed(meta: dict) -> dict:
@@ -244,18 +276,21 @@ def worker():
             release()
             print("  GPU released", flush=True)
             continue
+        name = f"{int(time.time() * 1000)}_{job['params']['seed']}.png"
         try:
-            meta = generate(job)
+            meta = generate(job, name)
             status, extra = "done", {"meta": meta}
             print(f"[{meta['times']}] #{job['id']} {meta['model']} seed {meta['seed']} "
                   f"{meta['width']}x{meta['height']} {meta['prompt'][:60]!r}", flush=True)
         except Cancelled:
             status, extra = "cancelled", {}
         except JobFailed as e:
-            status, extra = "error", {"error": str(e)[:300]}
+            status, extra = "error", failed(job, name, str(e)[:300])
         except Exception as e:
             traceback.print_exc()
-            status, extra = "error", {"error": f"{type(e).__name__}: {str(e)[:300]}"}
+            status, extra = "error", failed(job, name, f"{type(e).__name__}: {str(e)[:300]}")
+        if extra.get("meta"):
+            superseded(job)
         with cv:
             job.update(status=status, finished=time.time(), phase=None, step=None, **extra)
             finished = [i for i, j in jobs.items() if j["status"] in FINISHED]
@@ -277,13 +312,15 @@ def gpu_status() -> dict | None:
     return dict(model=resident.model.id, release=None if busy else max(0, round(IDLE - (time.monotonic() - idle_since))))
 
 
-def enqueue(params: dict, count: int) -> list[int]:
+def enqueue(params: dict, count: int, retry: str | None = None) -> list[int]:
+    """`retry`: the failed entry (its file name) these jobs replace."""
     new = []
     with cv:
         for i in range(count):
             seed = random.randrange(2**31) if params["seed"] < 0 else params["seed"] + i
             jid = next(ids)
-            jobs[jid] = dict(id=jid, status="queued", created=time.time(), params={**params, "seed": seed})
+            jobs[jid] = dict(id=jid, status="queued", created=time.time(), params={**params, "seed": seed},
+                             **({"retry": retry} if retry else {}))
             new.append(jid)
         cv.notify()
     return new
@@ -368,7 +405,8 @@ class Handler(BaseHTTPRequestHandler):
             req = self._json()
             if self.path == "/generate":
                 params = self._model(req.get("model")).parse(req)
-                return self._send(200, {"jobs": enqueue(params, max(1, min(64, int(req.get("count", 1)))))})
+                retry = req.get("retry") if isinstance(req.get("retry"), str) else None
+                return self._send(200, {"jobs": enqueue(params, max(1, min(64, int(req.get("count", 1)))), retry)})
             if self.path == "/cancel":
                 return self._send(200, {"cancelled": cancel(req.get("id"))})
             if self.path == "/delete":

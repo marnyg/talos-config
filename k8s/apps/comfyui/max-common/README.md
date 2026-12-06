@@ -41,6 +41,17 @@ that fails (out of memory) takes its job with it and the next job starts a
 fresh one; a cancel lands between sampling steps, or kills a process that
 is still loading.
 
+**A failed job keeps its settings** (2026-12-06). It leaves the JSON its
+image would have had, with `error` and no image, and the gallery shows it
+as a failed entry among the images: the error, the settings, "reuse",
+"retry" and "delete", and tags like an image. "retry" (also ↻ on the
+job's row in the queue) queues it again as it was, same seed; when that
+job ends, with an image or with a failure of its own, the old entry goes
+to `trash/`, so a job that fails three times is one entry. A cancelled
+retry leaves it. Before this a failed job was a line in the queue box,
+gone with "clear finished", the 50-job history or a restart, and its
+prompt with it. Cancelled jobs still leave nothing.
+
 Measured 2026-12-05 on the RTX 5070 Ti beside the desktop (GPU process
 started for the job; "cold" is the checkpoints read from the SATA SSD):
 
@@ -77,7 +88,8 @@ in each image's JSON (an image without one gets one holding only its tags).
 `~/disks/1TB-2024/ai/output/playground` as `<unix ms>_<seed>.png` with a
 `.png.json` beside it: the settings, tags, stage times, and `model`
 (`krea2`, `qwen21`, `h3`) and `checkpoint`, which is all that says where
-an image came from. The three playgrounds' own folders (`krea2-max`,
+an image came from. A `.png.json` with `error` and no `.png` is a failed
+job. The three playgrounds' own folders (`krea2-max`,
 `qwen21-max`, `h3-max`) were moved in on 2026-12-05 with `model` written
 into their JSON. JSON that predates that and was not in those folders,
 which is what the tomb holds, is read as it was meant: no `model` is

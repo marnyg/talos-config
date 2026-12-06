@@ -3,7 +3,22 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-05, evening): one MAX playground (`e6rx.14`)
+## Last session (2026-12-06): playground keeps failed jobs (`e6rx.14`)
+
+- A failed job leaves its `.png.json` (settings + `error`, no image) in
+  the output folder; the gallery shows it as a failed entry with "reuse",
+  "retry", "delete" and tags, and the queue's error rows have ↻. A retry
+  replaces the entry it came from once it ends (image or new failure).
+  `max-common/README.md`, "A failed job keeps its settings".
+- Checked against a stand-in worker (job turned down, process dead with a
+  half-written PNG, retry that succeeds / fails again) and the page in
+  headless Chromium; no real GPU job was run through it.
+- **The running playground (started 2026-12-05 20:16) still has the old
+  server code**: the page is read per request, so ↻ in the queue works
+  already, but failures write no JSON until it is restarted. A restart
+  drops the error rows it holds in memory.
+
+## Session before (2026-12-05, evening): one MAX playground (`e6rx.14`)
 
 - **The three webapps are one**: `k8s/apps/comfyui/max-common/playground.py`
   (+ `playground.html`, `models.py`, `worker.py`), `./run.sh playground.py`,
