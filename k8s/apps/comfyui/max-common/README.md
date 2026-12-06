@@ -43,7 +43,9 @@ is still loading.
 
 **A failed job keeps its settings** (2026-12-06). It leaves the JSON its
 image would have had, with `error` and no image, and the gallery shows it
-as a failed entry among the images: the error, the settings, "reuse",
+as a failed entry among the images: the error in full (up to 2000
+characters; the queue's row shows the start, the rest as its tooltip), the
+settings, "reuse",
 "retry" and "delete", and tags like an image; the "failed" chip in the
 filter bar shows only them. "retry" (also ↻ on the
 job's row in the queue) queues it again as it was, same seed; when that

@@ -40,8 +40,9 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px}
 .card{background:#1a1a1a;border-radius:8px;overflow:hidden}
 .card img{width:100%;display:block;cursor:zoom-in}
-.fail{background:#2a1616;color:#d99;font-size:12px;padding:12px 10px;overflow-wrap:anywhere}
-.fail div{color:#e77;font-weight:600;margin-bottom:4px}
+.failbox{background:#2a1616;color:#d99;font-size:12px;padding:12px 10px;overflow-wrap:anywhere}
+.failbox div{color:#e77;font-weight:600;margin-bottom:4px}
+.failbox span{display:block;max-height:8.5em;overflow:auto;white-space:pre-wrap;scrollbar-width:thin;scrollbar-color:#744 transparent}
 .meta{font-size:12px;padding:6px 8px;color:#aaa}
 .meta b{color:#ddd;font-weight:500}.mdl{color:#9bd}
 .meta a{color:#6af;cursor:pointer;margin-left:6px}
@@ -95,7 +96,7 @@ function card(m,top){
   const t=m.times||{};
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
   // a failed job has its settings and the error, no image: it can be reused, queued again as it was, deleted
-  d.innerHTML=(m.error?'<div class="fail"><div>failed</div><span></span></div>':`<img loading="lazy" src="${src(m.file)}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img loading="lazy" src="${src(m.file)}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
     `<a class="reuse">reuse</a>${m.error?'<a class="retry" title="queue it again as it was, same seed; this entry goes once that job has ended">retry</a>':''}`+
@@ -103,7 +104,7 @@ function card(m,top){
   d.querySelector('.meta b').textContent=m.prompt;
   d.meta=m;
   tagEditor(d.querySelector('.tags'),m);d.classList.toggle('hidden',!matches(m));
-  if(m.error){d.querySelector('.fail span').textContent=m.error;d.querySelector('a.retry').onclick=()=>requeue(m,m.file)}
+  if(m.error){d.querySelector('.failbox span').textContent=m.error;d.querySelector('a.retry').onclick=()=>requeue(m,m.file)}
   else d.querySelector('img').onclick=()=>openViewer(m.file);
   d.querySelector('a.reuse').onclick=()=>reuse(m);
   if(!m.source)d.querySelector('a.del').onclick=()=>del(m.file);
@@ -293,7 +294,7 @@ $('size').onchange=()=>{const c=$('size').value==='custom';$('customw').style.di
 
 // ---- queue
 const shown=new Set();  // done job ids already in the gallery
-let first=true;
+let first=true,jobsSig='';
 function jobRow(j){
   const p=j.params,d=document.createElement('div');d.className='job '+j.status;
   const lo=(p.loras||[]).map(([n,s])=>short(n)+':'+s).join(', ');
@@ -301,12 +302,13 @@ function jobRow(j){
   if(j.status==='queued')s=`queued`;
   if(j.status==='running')s=j.phase==='sampling'?`sampling ${j.step||0}/${p.steps}`:(j.phase||'starting')+'…';
   if(j.status==='done')s=`done in ${((j.finished-j.started)).toFixed(1)}s`;
-  if(j.status==='error')s='error: '+j.error;
+  if(j.status==='error')s='error: '+(j.error.length>140?j.error.slice(0,140)+'…':j.error);  // all of it: the tooltip, and the gallery's failed entry
   const pct=j.status==='running'&&j.phase==='sampling'?100*(j.step||0)/p.steps:(j.status==='running'&&j.phase==='decoding'?100:0);
   d.innerHTML=`<div class="txt"><div class="p"></div><div class="s"></div>${j.status==='running'?`<div class="bar" style="width:${pct}%"></div>`:''}</div>`+
     (j.status==='queued'||j.status==='running'?'<button title="cancel">✕</button>':j.status==='error'?'<button title="queue it again as it was">↻</button>':'');
   d.querySelector('.p').textContent=`#${j.id} ${p.prompt}`;d.querySelector('.p').title=p.prompt;
   d.querySelector('.s').textContent=`${s} · ${label(p.model)} · ${p.width}x${p.height} · seed ${p.seed}`+(lo?` · ${lo}`:'');
+  if(j.status==='error')d.querySelector('.s').title=j.error;
   const b=d.querySelector('button');if(b)b.onclick=j.status==='error'?()=>requeue(p,j.meta?.file):()=>post('/cancel',{id:j.id}).then(poll);
   return d;
 }
@@ -326,8 +328,9 @@ async function poll(){
       a.onclick=()=>post('/release').then(poll);$('gpu').append(a)}}
   const active=q.filter(j=>j.status==='queued'||j.status==='running');
   $('qtitle').textContent=active.length?`queue: ${active.length} active`:'queue: idle';
-  const box=$('jobs');box.innerHTML='';
-  [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)));
+  const sig=JSON.stringify(q);  // rebuilt only on change: a tooltip stays up, a button stays under the pointer
+  if(sig!==jobsSig){jobsSig=sig;const box=$('jobs');box.innerHTML='';
+    [...active,...q.filter(j=>!active.includes(j)).reverse()].forEach(j=>box.append(jobRow(j)))}
   let added=false;
   for(const j of q){if((j.status==='done'||j.status==='error')&&j.meta&&!shown.has(j.id)){shown.add(j.id);
     if(!first){if(j.retry)drop(j.retry);if(!allCards().some(c=>c.meta.file===j.meta.file)){card(j.meta,true);added=true}}}}

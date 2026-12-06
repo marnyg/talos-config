@@ -49,6 +49,7 @@ import models
 PORT = int(os.environ.get("PORT", 8190))
 HERE = Path(__file__).resolve().parent
 HISTORY = 50  # finished jobs kept in /queue
+ERROR = 2000  # characters kept of a failed job's error (MAX's out-of-memory message is ~1100; the page shortens)
 IDLE = float(os.environ.get("PLAYGROUND_IDLE", 300))  # seconds a model stays on the card after the last job
 MODELS = models.all_models()
 OUT = Path(os.environ.get("PLAYGROUND_OUT", models.AI / "output/playground"))
@@ -136,7 +137,7 @@ class Process:
         sys.stderr.write(text[-4000:])
         cut = text.rfind("Error")
         oom = "out of GPU memory: " if "cannot satisfy allocation" in text or "OUT_OF_MEMORY" in text else ""
-        raise RuntimeError(oom + (text[cut:] if cut >= 0 else text[-300:]).strip()[:300] or f"exit {self.proc.returncode}")
+        raise RuntimeError(oom + (text[cut:] if cut >= 0 else text[-300:]).strip()[:ERROR] or f"exit {self.proc.returncode}")
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -285,10 +286,10 @@ def worker():
         except Cancelled:
             status, extra = "cancelled", {}
         except JobFailed as e:
-            status, extra = "error", failed(job, name, str(e)[:300])
+            status, extra = "error", failed(job, name, str(e)[:ERROR])
         except Exception as e:
             traceback.print_exc()
-            status, extra = "error", failed(job, name, f"{type(e).__name__}: {str(e)[:300]}")
+            status, extra = "error", failed(job, name, f"{type(e).__name__}: {str(e)[:ERROR]}")
         if extra.get("meta"):
             superseded(job)
         with cv:
