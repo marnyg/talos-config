@@ -352,17 +352,37 @@ class H3(Model):
     has_loras = False
     hint = ("Steps: 2 is the distilled recipe, 3-4 the LoRA card's alternative. Every size is its own model load, "
             "and the first use of a size compiles the model for it (minutes once, then cached). A new prompt "
-            "runs the text tower (cached per prompt on disk).")
+            "runs the text tower (cached per prompt on disk). With an image the prompt edits it; call it "
+            "<Picture 1>, e.g. \"Replace the car in <Picture 1> with a red tram\". The result takes the image's "
+            "shape with the short side at 1024 or more, edits and text-to-image jobs are different model loads, "
+            "and each edit size compiles once too.")
     SHIFT = 12.0  # MiniMaxH3SigmaShift: the 2-step pDMD recipe (talos-config-e6rx.10)
+    edits = True
+    EDIT_SHORT = 1024  # ComfyUI's node gives the DiT a reference with its short edge within 1024 to 2048
+    edit_pixels = 1024 * 1536  # what fits beside the text tower: max-h3/README.md, "Edits"
 
     def parse_loras(self, selection: list) -> list[list]:
         return []
+
+    def edit(self, params: dict, image: str, size: tuple[int, int]) -> dict:
+        """The output, and with it the reference in the DiT's sequence, takes
+        the image's shape at about the pixel count asked for, the short side
+        no less than 1024 (MiniMaxH3ImageConditioning's reference scaling;
+        ComfyUI's template goes on to 4 MP, which does not fit here). An
+        image too long for that at `edit_pixels` gets the pixels instead,
+        its short side under 1024."""
+        area = min(params["width"] * params["height"], self.edit_pixels)
+        ratio = max(size) / min(size)
+        short = min(max(math.sqrt(area / ratio), self.EDIT_SHORT), math.sqrt(self.edit_pixels / ratio))
+        w, h = (max(32, round(side * short / min(size) / 32) * 32) for side in size)
+        return params | dict(image=image, width=w, height=h)
 
     def spec(self, params: dict) -> dict:
         paths = dict(dit=M / "diffusion_models/minimax_h3_image_pdmd2_nvfp4_gridsr.safetensors",
                      te=M / "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
                      vae=M / "vae/minimax_h3_image_vae_fp16.safetensors")
         return dict(paths={k: str(v) for k, v in paths.items()}, width=params["width"], height=params["height"],
+                    ref=bool(params.get("image")),  # an edit: the DiT graph with a reference of the output's size
                     shift=self.SHIFT, attn="int8", nibble_cache=str(NIBBLES),
                     cache=str(AI / "cache/h3-cond"),  # prompt conditionings (.npy, ~0.5 MB each)
                     # % of the free GPU memory for MAX's pool: 13.5 GiB beside the desktop, where MAX's own

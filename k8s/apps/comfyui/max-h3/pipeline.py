@@ -57,13 +57,16 @@ class DiT:
     `text_rows`: None compiles the text length as a symbol; an int pins it
     (the pre-e6rx.11 behaviour, kept for the bit-identity test).
     `swapped`: `ckpt` is a `swapped_checkpoint` (below).
+    `ref_hw`: the latent size of one reference image (an edit,
+    talos-config-e6rx.20): its rows sit between the text and the target at
+    their own AdaLN time level, which makes it another graph.
     """
 
     def __init__(self, ckpt: Path, dev, latent_hw: tuple[int, int] = (128, 128), layers: int = 50,
                  quant: str = "nvfp4", attn: str = "int8", text_rows: int | None = None,
-                 swapped: bool = False) -> None:
+                 swapped: bool = False, ref_hw: tuple[int, int] | None = None) -> None:
         t0 = time.monotonic()
-        self.dev, self.latent_hw = dev, latent_hw
+        self.dev, self.latent_hw, self.ref_hw = dev, latent_hw, ref_hw
         weights = load_weights([Path(ckpt)])
         self.host = {k: np.array(weights[k].data().to_buffer().to_numpy(), copy=True) for k in HOST}
         sd = {}
@@ -83,37 +86,58 @@ class DiT:
         if params ^ set(sd):
             raise RuntimeError(f"missing {sorted(params - set(sd))[:6]} extra {sorted(set(sd) - params)[:6]}")
         rows = latent_hw[0] // 2 * (latent_hw[1] // 2)
+        ref_rows = ref_hw[0] // 2 * (ref_hw[1] // 2) if ref_hw else 0
         self.run = model.compile(
-            *model.input_types(dev, visual_rows=rows, text_rows="text_rows" if text_rows is None else text_rows,
-                               time_levels=1, target_rows=rows),
+            *model.input_types(dev, visual_rows=ref_rows + rows,
+                               text_rows="text_rows" if text_rows is None else text_rows,
+                               time_levels=2 if ref_hw else 1, target_rows=rows),
             weights=sd, custom_extensions=[h3.KERNELS])
         self.times: list[float] = []
         print(f"DiT ({quant}, {attn} attention, {layers} blocks, latent {latent_hw[0]}x{latent_hw[1]}, "
-              f"{'any' if text_rows is None else text_rows} text rows) ready in {time.monotonic() - t0:.0f}s; "
+              + (f"reference {ref_hw[0]}x{ref_hw[1]}, " if ref_hw else "")
+              + f"{'any' if text_rows is None else text_rows} text rows) ready in {time.monotonic() - t0:.0f}s; "
               f"pool free {dev.stats['free_memory'] / 2**30:.2f} GiB", flush=True)
 
     def _gpu(self, array: np.ndarray):
         return Tensor.from_dlpack(np.ascontiguousarray(array)).to(self.dev)
 
-    def prepare(self, x: np.ndarray, context: np.ndarray, sigma: float, sigmas: np.ndarray, tags=None) -> dict:
-        return h3.prepare_inputs(
+    def prepare(self, x: np.ndarray, context: np.ndarray, sigma: float, sigmas: np.ndarray, tags=None,
+                ref: np.ndarray | None = None, ref_rows: np.ndarray | None = None) -> dict:
+        step = h3.prepare_inputs(
             bf16_round(x), context, float(sigma), sigmas, self.host["adaln_t_table"], self.host["rope.inv_freq"],
             self.host["final_layer.video_out.weight"], self.host["final_layer.video_out.bias"],
-            text_token_tags=tags)
+            text_token_tags=tags, refs=None if ref is None else [ref],
+            ref_rows=None if ref_rows is None else [ref_rows])
+        if len(step["unique_t"]) != (2 if self.ref_hw else 1):
+            raise ValueError(f"sigma {float(sigma)}: the reference's time level (t {h3.VISUAL_COND_TIMESTEP}) "
+                             "is the target's, and this graph has two")
+        return step
 
     def sample(self, noise: np.ndarray, context: np.ndarray, sigmas: np.ndarray, tags=None,
-               callback=None) -> np.ndarray:
+               callback=None, ref: np.ndarray | None = None, seed: int = 0, states: list | None = None) -> np.ndarray:
         """k-diffusion sample_euler for a CONST model: [1,24,1,H,W] noise ->
-        final latent. callback(i, model_output) after each forward."""
+        final latent. callback(i, model_output) after each forward; `states`
+        collects (x, denoised) per step. `ref`: the reference latent
+        [..., h, w] of a DiT compiled with `ref_hw`; `seed` draws the 0.1%
+        of noise ComfyUI mixes into its rows (the sampler's seed there)."""
         if tuple(noise.shape[-2:]) != tuple(self.latent_hw):
             raise ValueError(f"compiled for latent {self.latent_hw}, got {noise.shape[-2:]}")
+        if (None if ref is None else tuple(ref.shape[-2:])) != (None if self.ref_hw is None else tuple(self.ref_hw)):
+            raise ValueError(f"compiled for a reference of {self.ref_hw}, got {None if ref is None else ref.shape[-2:]}")
+        ref_rows = None
+        if ref is not None:
+            import vae
+
+            ref = np.asarray(ref, dtype=np.float32).reshape(1, 24, 1, *self.ref_hw)
+            ref_rows = h3.reference_rows(ref, vae.torch_randn(  # torch seeds its generator with the low 32 bits
+                seed & 0xFFFFFFFF, (ref.shape[-2] // 2 * (ref.shape[-1] // 2), h3.PATCH_DIM)))
         h, w = self.latent_hw
         x = noise * sigmas[0]
         inputs = None
         self.times = []
         for i in range(len(sigmas) - 1):
             s, s_next = np.float32(sigmas[i]), np.float32(sigmas[i + 1])
-            step = self.prepare(x, context, s, sigmas, tags)
+            step = self.prepare(x, context, s, sigmas, tags, ref, ref_rows)
             if inputs is None:
                 inputs = [self._gpu(step[n]) for n in INPUTS]
             else:
@@ -128,6 +152,8 @@ class DiT:
             if callback is not None:
                 callback(i, out)
             denoised = x - out * s
+            if states is not None:
+                states.append((x, denoised))
             x = x + ((x - denoised) / s) * (s_next - s)
         return x
 
@@ -145,6 +171,14 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
     decode). A job is {"prompt", "seed"} and optionally "noise" (a
     [1,24,1,h,w] array) or "context" (conditioning to use instead of ours).
 
+    An edit (every job of a call or none, one reference size) also has
+    "vision_image" and "ref_image", the picture as float [H, W, 3] at
+    text.vision_size and text.reference_size: the first goes into the
+    prompt, the second through the VAE encoder (after the text encoder,
+    before the DiT) into the DiT's sequence. "context" with "tags" and "ref"
+    (the reference latent) stand in for either. The jobs get what was
+    computed under those names.
+
     `contexts` maps prompts to conditioning the caller already has; the
     returned dict adds the ones encoded here. `progress(stage, step)` is
     called before each stage and after each sampling step; it may raise to
@@ -160,34 +194,58 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
     h, w = height // 16, width // 16
     contexts = dict(contexts or {})
     t0 = time.monotonic()
-    need = list(dict.fromkeys(j["prompt"] for j in jobs if "context" not in j and j["prompt"] not in contexts))
+    edits = [j for j in jobs if "vision_image" in j or "ref" in j]
+    if edits and len(edits) != len(jobs):
+        raise ValueError("edits and text-to-image jobs need different DiT graphs: one kind a call")
+    pictures = [j for j in edits if "context" not in j]
+    need = list(dict.fromkeys(j["prompt"] for j in jobs if "context" not in j and j["prompt"] not in contexts
+                              and "vision_image" not in j))
     t_text = 0.0
-    if need:
+    if need or pictures:
         progress("text encoder")
         stream.prefetch(paths["te"])
         encoder = text.TextEncoder(paths["te"], dev)
         for prompt in need:
             progress("text encoder")
             contexts[prompt] = encoder.encode(prompt)
+        for job in pictures:
+            progress("text encoder")
+            job["context"], job["tags"] = encoder.encode_edit(job["prompt"], job["vision_image"])
         t_text = time.monotonic() - t0
         del encoder
         gc.collect()
         dev.synchronize()
-        log(f"text: {len(need)} prompt(s) in {t_text:.1f}s; released")
+        log(f"text: {len(need) + len(pictures)} prompt(s) in {t_text:.1f}s; released")
+    if any("ref" not in j for j in edits):
+        from max.dtype import DType
+
+        progress("encoding the image")
+        t1 = time.monotonic()
+        encoder = vae.VAEEncoder(paths["vae"], dev, DType.float32)  # as close to ComfyUI's FP16 as it gets
+        for job in edits:
+            if "ref" not in job:
+                job["ref"] = encoder.encode(job["ref_image"])
+        del encoder
+        gc.collect()
+        dev.synchronize()
+        log(f"reference: VAE encode in {time.monotonic() - t1:.1f}s; released")
+    ref_hw = tuple(edits[0]["ref"].shape[-2:]) if edits else None
 
     progress("loading the model")
     stream.prefetch(paths["dit"])
-    dit = DiT(paths["dit"], dev, latent_hw=(h, w), attn=attn)
-    latents, t_sample = [], []
+    dit = DiT(paths["dit"], dev, latent_hw=(h, w), attn=attn, ref_hw=ref_hw)
+    latents, t_sample, t_steps = [], [], []
     for job in jobs:
         noise = job.get("noise")
         if noise is None:
             noise = np.random.default_rng(job["seed"]).standard_normal((1, 24, 1, h, w), dtype=np.float32)
         context = job["context"] if "context" in job else contexts[job["prompt"]]
         t1 = time.monotonic()
-        latents.append(dit.sample(noise, context, flow_sigmas(steps, shift),
-                                  callback=lambda i, out: progress("sampling", i + 1)))
+        latents.append(dit.sample(noise, context, job.get("sigmas", flow_sigmas(steps, shift)), job.get("tags"),
+                                  callback=lambda i, out: progress("sampling", i + 1),
+                                  ref=job.get("ref"), seed=job["seed"], states=job.get("states")))
         t_sample.append(time.monotonic() - t1)
+        t_steps.append(dit.times)
         log(f"sample seed {job['seed']}: {t_sample[-1]:.2f}s ({steps} steps)")
     del dit
     gc.collect()
@@ -201,6 +259,8 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
         t1 = time.monotonic()
         images.append((decoder.decode(latent) * 255.0).round().clip(0, 255).astype(np.uint8))
         t_decode.append(time.monotonic() - t1)
-    stats = [dict(sample=s, decode=d) for s, d in zip(t_sample, t_decode)]
+    stats = [dict(sample=s, decode=d, steps=list(dit_times)) for s, d, dit_times in zip(t_sample, t_decode, t_steps)]
     stats.append(dict(text=t_text))
+    for job, latent in zip(jobs, latents):
+        job["latent"] = latent
     return images, stats, contexts

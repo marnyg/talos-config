@@ -513,6 +513,13 @@ def rope_tables(position_ids: np.ndarray, inv_freq: np.ndarray) -> tuple[np.ndar
     return np.cos(half).astype(np.float32), np.sin(half).astype(np.float32)
 
 
+def reference_rows(latent: np.ndarray, noise: np.ndarray, aug: float = VISUAL_COND_TIMESTEP) -> np.ndarray:
+    """Comfy's `_cond_video_rows`: a reference latent's rows, not rounded to
+    BF16, with 0.1% of noise mixed in. `noise` [rows, 96] is torch's CPU
+    randn seeded with the sampler's seed (vae.torch_randn)."""
+    return (np.float32(aug) * patchify(latent) + np.float32(1.0 - aug) * noise).astype(np.float32)
+
+
 def adaln_curve(table: np.ndarray, values: list[float]) -> np.ndarray:
     t = np.asarray(values, dtype=np.float32)
     pos = np.clip(t, 0.0, 1.0) * (table.shape[0] - 1)
@@ -549,9 +556,12 @@ def prepare_inputs(
     x: np.ndarray, context: np.ndarray, sigma: float, sample_sigmas: np.ndarray,
     adaln_table: np.ndarray, inv_freq: np.ndarray, pdd_weight: np.ndarray,
     pdd_bias: np.ndarray, refs: list[np.ndarray] | None = None,
-    text_token_tags: np.ndarray | None = None,
+    text_token_tags: np.ndarray | None = None, ref_rows: list[np.ndarray] | None = None,
 ) -> dict[str, np.ndarray]:
-    """Build all dynamic graph inputs for one Comfy-compatible forward."""
+    """Build all dynamic graph inputs for one Comfy-compatible forward.
+
+    `refs`: reference latents [..., h, w]. `ref_rows`: their rows as the DiT
+    is to embed them (`reference_rows`), default the latents' own."""
     refs = refs or []
     if context.ndim == 3:
         if context.shape[0] != 1:
@@ -576,7 +586,7 @@ def prepare_inputs(
         else:
             level = ref_t if kind == "ref_img" else t
             mod_indices[start:stop] = t_row[level] * 3  # visual tag = 0
-    visual = np.concatenate([*(patchify(r) for r in refs), patchify(x)])
+    visual = np.concatenate([*(ref_rows or (patchify(r) for r in refs)), patchify(x)])
     head_w, head_b = pdd_head(pdd_weight, pdd_bias, sigma, sample_sigmas)
     cos, sin = rope_tables(positions, inv_freq)
     return {

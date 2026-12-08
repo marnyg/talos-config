@@ -5,8 +5,17 @@ prompt: the raw prompt tokens (Qwen2 BPE, no chat template, no special
 tokens) through the first 50 layers of Qwen3-VL-32B; the conditioning is
 the last layer's output, unnormalized, [1, tokens, 5120]. Text-only
 positions are equal on the three MRoPE axes, so the interleaved MRoPE is
-plain 1D RoPE (theta 5e6). The vision tower and DeepStack are not ported:
-no reference images.
+plain 1D RoPE (theta 5e6).
+
+With a picture (`encode_edit`, MiniMaxH3ImageConditioning's image_1,
+talos-config-e6rx.20) the rows are `Picture 1: `, <|vision_start|>, the
+vision tower's rows for the picture (../max-common/qwen3vl_vision.py, the
+tower under `visual.` in the same checkpoint, streamed like the layers
+here: vision_stream.py), <|vision_end|>, the prompt.
+The picture's rows count over Qwen3-VL's three MRoPE axes, DeepStack's rows
+are added to them after each of the first three layers, and all rows stay
+in the conditioning; the vision block, with its two marker tokens, is
+tagged 0 for the DiT's AdaLN (the visual modality), the text 1.
 
 The checkpoint is NVFP4 with full-precision matmuls (W4A16): a projection
 is `x @ dequant(W).T`, o_proj and down_proj with their AWQ
@@ -33,6 +42,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -46,6 +56,9 @@ from max.graph.weights import load_weights
 
 import stream
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "max-common"))
+import qwen3vl_vision as vision  # noqa: E402
+
 BF16, FP32, U8, FP8 = DType.bfloat16, DType.float32, DType.uint8, DType.float8_e4m3fn
 HERE = Path(__file__).resolve().parent
 KERNELS = [HERE / "kernels", HERE.parent / "max-krea2" / "kernels"]
@@ -55,6 +68,9 @@ HEADS, KV_HEADS, HEAD_DIM = 64, 8, 128
 EPS = 1e-6
 ROPE_THETA = 5000000.0
 PAD = 151643
+VISION_START, VISION_END = 151652, 151653
+PICTURE = "Picture %d: "  # MiniMaxH3ImageConditioning's label in front of a picture's vision block
+DEEPSTACK = 3  # layers whose output takes DeepStack's rows
 # comfy/text_encoders/minimax.py: ids fixed by the released FL2VA/Ref2VA tokenizer
 EXTRA_TOKENS = ["<d>", "</d>", "<|cutoff|>", "<|lyrics_start|>", "<|lyrics_end|>",
                 "<|caption_start|>", "<|caption_end|>"]
@@ -182,6 +198,18 @@ class MlpOut(Module[..., tuple[Tensor, Tensor]]):
         return x, x.cast(FP32)
 
 
+class AddRows(Module[..., tuple[Tensor, Tensor]]):
+    """x + rows, and the same in FP32: DeepStack's rows after a layer (zeros
+    off the picture)."""
+
+    def input_types(self, device) -> tuple[TensorType, ...]:
+        return (TensorType(BF16, ["seq", HIDDEN], device), TensorType(BF16, ["seq", HIDDEN], device))
+
+    def forward(self, x: Tensor, rows: Tensor) -> tuple[Tensor, Tensor]:
+        x = x + rows
+        return x, x.cast(FP32)
+
+
 def rope_tables(seq: int) -> tuple[np.ndarray, np.ndarray]:
     """llama.precompute_freqs_cis for positions 0..seq-1, in float32 as torch does."""
     inv_freq = np.float32(1.0) / np.power(
@@ -196,7 +224,8 @@ class TextEncoder:
         from transformers import Qwen2Tokenizer
 
         t0 = time.monotonic()
-        self.dev = dev
+        self.dev, self.ckpt = dev, Path(ckpt)
+        self.vision = self.add_rows = None  # compiled with the first picture
         self.tokenizer = Qwen2Tokenizer.from_pretrained(str(tokenizer_dir))
         self.tokenizer.add_special_tokens({"additional_special_tokens": EXTRA_TOKENS})
         self._checkpoint = weights = load_weights([Path(ckpt)])  # keeps the mmap the views point into
@@ -241,12 +270,25 @@ class TextEncoder:
     def encode_ids(self, ids: list[int], tap=None) -> np.ndarray:
         """Token ids -> conditioning [1, tokens, 5120] float32. tap(i, x) gets
         every layer's output as an FP32 device tensor."""
+        return self.encode_rows(self.embed_rows(ids), tap=tap)
+
+    def encode_rows(self, rows: np.ndarray, positions: np.ndarray | None = None,
+                    deepstack: np.ndarray | None = None, tap=None) -> np.ndarray:
+        """The language model's input rows [seq, 5120] -> conditioning
+        [1, seq, 5120]. `positions`: MRoPE's [3, seq] (default: 0..seq-1 on
+        every axis); `deepstack` [3, seq, 5120]: added after the first three
+        layers."""
         t0 = time.monotonic()
-        seq = len(ids)
-        cos, sin = rope_tables(seq)
+        seq = len(rows)
+        cos, sin = rope_tables(seq) if positions is None else vision.mrope_tables(positions, HEAD_DIM, ROPE_THETA)
         mask = np.triu(np.full((seq, seq), np.finfo(np.float32).min / 4, dtype=np.float32), 1)
         fixed = [stream.upload(a, FP32, self.dev) for a in (cos, sin, mask)]
-        x = stream.upload(stream.bf16_bits(self.embed_rows(ids)), BF16, self.dev)
+        x = stream.upload(stream.bf16_bits(rows), BF16, self.dev)
+        if deepstack is not None and self.add_rows is None:
+            with F.lazy():
+                part = AddRows()
+                part.to(self.dev)
+            self.add_rows = part.compile(*part.input_types(self.dev))
         for i in range(len(self.weights)):
             x = self._run(self.attention, i, ATTENTION_WEIGHTS, x, *fixed)
             gate = self._run(self.mlp_in, i, GATE_WEIGHTS, x)
@@ -254,10 +296,69 @@ class TextEncoder:
             x, x32 = self._run(self.mlp_out, i, DOWN_WEIGHTS, x, gate, up)
             del gate, up
             if tap is not None:
-                tap(i, x32)
+                tap(i, x32)  # the layer's own output, as a hook on ComfyUI's layer sees it
+            if deepstack is not None and i < len(deepstack):
+                x, x32 = self.add_rows(x, stream.upload(stream.bf16_bits(deepstack[i]), BF16, self.dev))
+                self.dev.synchronize()
         out = x32.to_numpy()[None]
         self.times["encode"] = time.monotonic() - t0
         return out
 
     def encode(self, prompt: str) -> np.ndarray:
         return self.encode_ids(self.tokenize(prompt))
+
+    def edit_rows(self, prompt: str, image: np.ndarray):
+        """The language model's input for a prompt about a picture: (rows
+        [seq, 5120], MRoPE positions [3, seq], DeepStack rows [3, seq, 5120],
+        the DiT's tags [seq], the picture's first row, its row count)."""
+        t0 = time.monotonic()
+        if self.vision is None:
+            import vision_stream
+
+            self.vision = vision_stream.StreamedVisionTower(self.ckpt, self.dev, "32b", out=HIDDEN, prefix="visual.")
+        merged, deep, (gh, gw) = self.vision.encode(image)
+        head = self.tokenize(PICTURE % 1) + [VISION_START]
+        tail = [VISION_END] + (self.tokenize(prompt) if prompt else [])
+        start, count = len(head), len(merged)
+        rows = np.concatenate([self.embed_rows(head), merged, self.embed_rows(tail)])
+        deepstack = np.zeros((DEEPSTACK, len(rows), HIDDEN), dtype=np.float32)
+        deepstack[:, start:start + count] = deep
+        tags = np.ones(len(rows), dtype=np.int64)
+        tags[start - 1:start + count + 1] = 0  # the vision block with its two marker tokens
+        self.times["vision"] = time.monotonic() - t0
+        return rows, vision.mrope_position_ids(len(rows), start, gh, gw), deepstack, tags, start, count
+
+    def encode_edit(self, prompt: str, image: np.ndarray, tap=None) -> tuple[np.ndarray, np.ndarray]:
+        """prompt and its picture ([H, W, 3] float in [0, 1], as Qwen3-VL is
+        to see it: `vision_size`) -> (conditioning [1, seq, 5120], tags [seq])."""
+        rows, positions, deepstack, tags, _, _ = self.edit_rows(prompt, image)
+        return self.encode_rows(rows, positions, deepstack, tap), tags
+
+
+def short_edge_size(width: int, height: int, low: int, high: int) -> tuple[int, int]:
+    """nodes_minimax_h3 `_size_short_edge`: (width, height) scaled so the
+    short edge is inside [low, high], sides rounded to multiples of 32."""
+    scale = min(max(min(width, height), low), high) / min(width, height)
+    return tuple(max(32, round(side * scale / 32) * 32) for side in (width, height))
+
+
+def vision_size(width: int, height: int) -> tuple[int, int]:
+    """The size Qwen3-VL sees a picture of (width, height) at: short edge 1024."""
+    return short_edge_size(width, height, 1024, 1024)
+
+
+def reference_size(width: int, height: int) -> tuple[int, int]:
+    """The size the VAE takes it at for the DiT, which is also the edit's
+    default output size: short edge within 1024 to 2048."""
+    return short_edge_size(width, height, 1024, 2048)
+
+
+def resized(image, size: tuple[int, int]) -> np.ndarray:
+    """A PIL image at `size` (width, height) as float [H, W, 3] in [0, 1]:
+    ComfyUI's lanczos (through 8 bit), untouched when it already has the size."""
+    from PIL import Image
+
+    image = image.convert("RGB")
+    if image.size != tuple(size):
+        image = image.resize(tuple(size), Image.LANCZOS)
+    return np.asarray(image, dtype=np.float32) / 255.0

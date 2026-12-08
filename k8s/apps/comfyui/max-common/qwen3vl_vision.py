@@ -189,13 +189,75 @@ def layer_norm(x: Tensor, weight: Tensor, bias: Tensor) -> Tensor:
     return x * F.rsqrt(F.mean(x * x, axis=-1) + EPS) * weight + bias
 
 
+def linear(x: Tensor, weight: Tensor, bias: Tensor) -> Tensor:
+    """x @ W.T + b in float32 proper. MAX runs a wide float32 matmul on TF32
+    tensor cores, 10 mantissa bits of each operand (7.7e-4 from a float64
+    product, no way to opt out; max's own minimax_music3 `split_matmul`), so
+    x goes in as the part BF16 holds exactly plus the remainder. The weights
+    are BF16 in the checkpoints: exact as they are."""
+    hi = x.cast(DType.bfloat16).cast(FP32)
+    return (hi @ weight.T) + ((x - hi) @ weight.T) + bias
+
+
+# The functions below take a module's weights in the order of these names,
+# which is also the order a streamed tower (max-h3/vision_stream.py) passes
+# them as graph inputs.
+BLOCK_KEYS = ("norm1.weight", "norm1.bias", "attn.qkv.weight", "attn.qkv.bias", "attn.proj.weight", "attn.proj.bias",
+              "norm2.weight", "norm2.bias", "mlp.linear_fc1.weight", "mlp.linear_fc1.bias",
+              "mlp.linear_fc2.weight", "mlp.linear_fc2.bias")
+MERGER_KEYS = ("norm.weight", "norm.bias", "linear_fc1.weight", "linear_fc1.bias", "linear_fc2.weight", "linear_fc2.bias")
+
+
+def attention(x: Tensor, cos: Tensor, sin: Tensor, dim: int, qkv_w: Tensor, qkv_b: Tensor,
+              proj_w: Tensor, proj_b: Tensor) -> Tensor:
+    """x [n, dim]; cos/sin [n, 1, head_dim / 2]."""
+    n, head_dim = x.shape[0], dim // HEADS
+    qkv = F.reshape(linear(x, qkv_w, qkv_b), [n, 3, HEADS, head_dim])
+
+    def rope(t: Tensor) -> Tensor:  # [n, heads, head_dim], split halves
+        re, im = t[..., :head_dim // 2], t[..., head_dim // 2:]
+        return F.concat([re * cos - im * sin, re * sin + im * cos], axis=-1)
+
+    q, k, v = (F.unsqueeze(t, 0) for t in (rope(qkv[:, 0]), rope(qkv[:, 1]), qkv[:, 2]))
+    out = flash_attention_gpu(q, k, v, mask_variant=MHAMaskVariant.NULL_MASK, scale=math.sqrt(1.0 / head_dim))
+    return linear(F.reshape(out, [n, dim]), proj_w, proj_b)
+
+
+def block(x: Tensor, cos: Tensor, sin: Tensor, dim: int, *w: Tensor) -> Tensor:
+    """A pre-norm block; `w` in BLOCK_KEYS order."""
+    x = x + attention(layer_norm(x, w[0], w[1]), cos, sin, dim, *w[2:6])
+    h = linear(layer_norm(x, w[6], w[7]), w[8], w[9])
+    return x + linear(F.gelu(h, approximate="tanh"), w[10], w[11])
+
+
+def merger(x: Tensor, post: bool, merged: int, *w: Tensor) -> Tensor:
+    """Four tokens of a 2x2 block (consecutive rows, `merged` wide together)
+    to one row of the language model's width; `w` in MERGER_KEYS order.
+    `post`: DeepStack's, which norms the merged row instead of each token."""
+    n, group = x.shape[0] // (MERGE * MERGE), MERGE * MERGE
+    x = F.rebind(x, [n * group, merged // group])  # the token count is a multiple of four
+    x = (layer_norm(F.reshape(x, [n, merged]), w[0], w[1]) if post
+         else F.reshape(layer_norm(x, w[0], w[1]), [n, merged]))
+    return linear(F.gelu(linear(x, w[2], w[3])), w[4], w[5])
+
+
+def _weights(module: Module, keys: tuple[str, ...]) -> list[Tensor]:
+    out = []
+    for key in keys:
+        value = module
+        for part in key.split("."):
+            value = getattr(value, part)
+        out.append(value)
+    return out
+
+
 class Linear(Module[[Tensor], Tensor]):
     def __init__(self, n_in: int, n_out: int) -> None:
         self.weight = Tensor.zeros([n_out, n_in], dtype=FP32)
         self.bias = Tensor.zeros([n_out], dtype=FP32)
 
     def forward(self, x: Tensor) -> Tensor:
-        return x @ self.weight.T + self.bias
+        return linear(x, self.weight, self.bias)
 
 
 class Norm(Module[[Tensor], Tensor]):
@@ -214,16 +276,7 @@ class Attention(Module[..., Tensor]):
         self.proj = Linear(dim, dim)
 
     def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
-        n, head_dim = x.shape[0], self.dim // HEADS
-        qkv = F.reshape(self.qkv(x), [n, 3, HEADS, head_dim])
-
-        def rope(t: Tensor) -> Tensor:  # [n, heads, head_dim], split halves
-            re, im = t[..., :head_dim // 2], t[..., head_dim // 2:]
-            return F.concat([re * cos - im * sin, re * sin + im * cos], axis=-1)
-
-        q, k, v = (F.unsqueeze(t, 0) for t in (rope(qkv[:, 0]), rope(qkv[:, 1]), qkv[:, 2]))
-        out = flash_attention_gpu(q, k, v, mask_variant=MHAMaskVariant.NULL_MASK, scale=math.sqrt(1.0 / head_dim))
-        return self.proj(F.reshape(out, [n, self.dim]))
+        return attention(x, cos, sin, self.dim, *_weights(self, ("qkv.weight", "qkv.bias", "proj.weight", "proj.bias")))
 
 
 class MLP(Module[[Tensor], Tensor]):
@@ -237,18 +290,15 @@ class MLP(Module[[Tensor], Tensor]):
 
 class Block(Module[..., Tensor]):
     def __init__(self, dim: int, hidden: int) -> None:
+        self.dim = dim
         self.norm1, self.norm2 = Norm(dim), Norm(dim)
         self.attn, self.mlp = Attention(dim), MLP(dim, hidden)
 
     def forward(self, x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
-        x = x + self.attn(self.norm1(x), cos, sin)
-        return x + self.mlp(self.norm2(x))
+        return block(x, cos, sin, self.dim, *_weights(self, BLOCK_KEYS))
 
 
 class Merger(Module[[Tensor], Tensor]):
-    """Four tokens of a 2x2 block (consecutive rows) to one row of `out`
-    width. `post`: DeepStack's, which norms the merged row instead of each token."""
-
     def __init__(self, dim: int, out: int, post: bool) -> None:
         self.post, self.merged = post, dim * MERGE * MERGE
         self.norm = Norm(self.merged if post else dim)
@@ -256,10 +306,7 @@ class Merger(Module[[Tensor], Tensor]):
         self.linear_fc2 = Linear(self.merged, out)
 
     def forward(self, x: Tensor) -> Tensor:
-        n, block = x.shape[0] // (MERGE * MERGE), MERGE * MERGE
-        x = F.rebind(x, [n * block, self.merged // block])  # the token count is a multiple of four
-        x = self.norm(F.reshape(x, [n, self.merged])) if self.post else F.reshape(self.norm(x), [n, self.merged])
-        return self.linear_fc2(F.gelu(self.linear_fc1(x)))
+        return merger(x, self.post, self.merged, *_weights(self, MERGER_KEYS))
 
 
 class Tower(Module[..., Tensor]):
@@ -303,6 +350,8 @@ class VisionTower:
             if not key.startswith(prefix) or key.endswith(".comfy_quant"):
                 continue
             name, data = key[len(prefix):], w.data()
+            if data.dtype != DType.bfloat16 and len(data.shape) > 1:
+                raise NotImplementedError(f"{key} is {data.dtype}: Linear's exact product wants BF16 weights")
             if name in ("pos_embed.weight", "patch_embed.proj.weight"):
                 value = np.from_dlpack(data.astype(FP32).data)
                 if name == "pos_embed.weight":
