@@ -11,6 +11,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #lorabox{display:contents}
 #loras{display:flex;gap:8px;flex-wrap:wrap}
 #hint{font-size:12px;color:#888;width:100%}
+#imgbox{display:none;align-items:center;gap:6px}#srcimg{height:46px;border-radius:4px;display:none;cursor:pointer}
 .lrow{display:flex;gap:4px;align-items:flex-end;background:#1b1b1b;border-radius:6px;padding:4px 6px}
 .lrow select{width:150px}
 .lrow input[type=range]{width:140px;padding:0;accent-color:#2b6}
@@ -72,6 +73,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <label>seed (-1 random)<input id="seed" type="number" value="-1"></label>
 <label>count<input id="count" type="number" value="1" min="1" max="64"></label>
 <label title="comma separated, saved with each new image">tags<input id="tags" list="taglist" placeholder="a, b" style="width:150px"></label>
+<span id="imgbox" title="with an image the prompt edits it: the result takes the image's shape at about the selected size's pixel count. Also: paste an image, or &quot;edit&quot; on one in the gallery"><img id="srcimg" alt="" title="the image this job edits (click: open)"><button class="small" id="pick">image…</button><button class="small" id="noimg" style="display:none" title="no image: text to image">×</button><input type="file" id="file" accept="image/*" hidden></span>
 <button id="go">Queue</button>
 <span id="lorabox"><div id="loras"></div>
 <button class="small" id="addlora" title="add a LoRA">+ LoRA</button>
@@ -90,6 +92,15 @@ const $=id=>document.getElementById(id);
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
 const short=n=>n.replace('krea2_','');
 const src=f=>'/out/'+encodeURI(f);  // file tokens of vault images carry a path
+const insrc=n=>'/in/'+n.slice(n.indexOf('/')+1);  // an edit's stored source, "inputs/<hash>.png"
+
+// ---- the image a job edits: an upload (a data: URL), a gallery image's token, or a stored source's name
+let source=null;
+function setSource(v,url){source=v||null;$('srcimg').src=v?url:'';$('srcimg').style.display=v?'block':'none';$('noimg').style.display=v?'':'none'}
+function readImage(f){const r=new FileReader();r.onload=()=>setSource(r.result,r.result);r.readAsDataURL(f)}
+async function editFrom(m){  // a gallery image as the source; a model that edits, if this one does not
+  if(!models[cur]?.edits){const id=Object.keys(models).find(i=>models[i].edits);if(!id)return;await setModel(id)}
+  setSource(m.file,src(m.file));window.scrollTo(0,0);$('prompt').focus()}
 
 // ---- gallery
 function card(m,top){
@@ -100,13 +111,14 @@ function card(m,top){
   d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img loading="lazy" src="${src(m.file)}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
-    `<a class="reuse">reuse</a>${m.error?'<a class="retry" title="queue it again as it was, same seed; this entry goes once that job has ended">retry</a>':''}`+
+    (m.image?` · <a href="${insrc(m.image)}" target="_blank" title="an edit: the image it was made from" style="margin-left:0">source</a>`:'')+
+    `<a class="reuse">reuse</a>${m.error?'<a class="retry" title="queue it again as it was, same seed; this entry goes once that job has ended">retry</a>':'<a class="edit" title="edit this image: it becomes the form\'s image">edit</a>'}`+
     `${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}<div class="tags"></div></div>`;
   d.querySelector('.meta b').textContent=m.prompt;
   d.meta=m;
   tagEditor(d.querySelector('.tags'),m);d.classList.toggle('hidden',!matches(m));
   if(m.error){d.querySelector('.failbox span').textContent=m.error;d.querySelector('a.retry').onclick=()=>requeue(m,m.file)}
-  else d.querySelector('img').onclick=()=>openViewer(m.file);
+  else{d.querySelector('img').onclick=()=>openViewer(m.file);d.querySelector('a.edit').onclick=()=>editFrom(m)}
   d.querySelector('a.reuse').onclick=()=>reuse(m);
   if(!m.source)d.querySelector('a.del').onclick=()=>del(m.file);
   if((m.lora_notes||[]).length) d.querySelector('.meta').title=m.lora_notes.join('\n');
@@ -115,7 +127,8 @@ function card(m,top){
 
 async function reuse(m){if(m.model in models&&m.model!==cur)await setModel(m.model);
   $('tags').value=(m.tags||[]).join(', ');if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
-  if(models[cur].loras){$('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}}
+  if(models[cur].loras){$('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}
+  if(models[cur].edits)m.image?setSource(m.image,insrc(m.image)):setSource(null)}
 
 // ---- tags: in each image's JSON; the bar lists them all and filters (all selected tags must match),
 // after the models, which filter too (one at a time)
@@ -182,10 +195,11 @@ function show(file){
   $('bigimg').src=src(file);
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
   $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${label(m.model)}</span> · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
-    (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a class="reuse">reuse</a>'+
+    (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a class="reuse">reuse</a><a class="edit">edit</a>'+
     (m.source?'':'<a class="del" title="move to the trash folder (Delete key)">delete</a>');
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
   $('bigcap').querySelector('a.reuse').onclick=()=>{reuse(m);closeViewer()};
+  $('bigcap').querySelector('a.edit').onclick=()=>{closeViewer();editFrom(m)};
   if(!m.source)$('bigcap').querySelector('a.del').onclick=()=>del(file);
   tagEditor($('bigtags'),m);
   document.querySelector('#big .prev').disabled=i===0;
@@ -250,6 +264,7 @@ async function setModel(id){
   for(const i of ['cw','ch']){$(i).step=m.side.step;$(i).min=m.side.min;$(i).max=m.side.max;$(i).value=k?k[i]:1024}
   sel.value=k?k.size:m.size;sel.onchange();
   $('steps').max=m.steps.max;$('steps').value=k?k.steps:m.steps.default;
+  $('imgbox').style.display=m.edits?'inline-flex':'none';if(!m.edits)setSource(null);
   $('hint').textContent=m.hint;$('lorabox').style.display=m.loras?'':'none';$('loras').innerHTML='';kinds={};$('status').textContent='';
   if(!m.loras)return;
   const start=await refresh();if(cur!==id)return;  // switched again meanwhile
@@ -332,7 +347,7 @@ function jobRow(j){
 }
 async function requeue(p,failed){  // a failed job again as it was; `failed` is its gallery entry, which the new job replaces
   const r=await post('/generate',{model:p.model,prompt:p.prompt,seed:p.seed,steps:p.steps,width:p.width,height:p.height,
-    loras:p.loras||[],tags:p.tags||[],count:1,retry:failed});
+    loras:p.loras||[],tags:p.tags||[],image:p.image,count:1,retry:failed});
   $('status').textContent=r.error?'error: '+r.error:`queued #${r.jobs[0]} again`;
   poll();
 }
@@ -358,11 +373,15 @@ async function poll(){
 async function go(){
   const [w,h]=size();
   const r=await post('/generate',{model:cur,prompt:$('prompt').value,seed:+$('seed').value,steps:+$('steps').value,
-    width:w,height:h,loras:loras(),tags:$('tags').value,count:+$('count').value||1});
+    width:w,height:h,loras:loras(),tags:$('tags').value,image:models[cur].edits?source:null,count:+$('count').value||1});
   $('status').textContent=r.error?'error: '+r.error:`queued ${r.jobs.length} (#${r.jobs.join(', #')})`;
   poll();
 }
 $('go').onclick=go;
+$('pick').onclick=()=>$('file').click();$('file').onchange=e=>{if(e.target.files[0])readImage(e.target.files[0]);e.target.value=''};
+$('noimg').onclick=()=>setSource(null);$('srcimg').onclick=()=>window.open($('srcimg').src);
+document.addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));
+  if(f&&models[cur]?.edits){e.preventDefault();readImage(f)}});
 $('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))go()});
 $('cancelall').onclick=()=>post('/cancel',{}).then(poll);
 $('clear').onclick=()=>post('/clear').then(poll);

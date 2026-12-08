@@ -17,6 +17,7 @@ the job asks for (`Model.serves`; Krea 2 widens that). Per model:
 """
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
@@ -49,6 +50,8 @@ class Model:
     sizes, size = ONE_MP, "1024x1024"  # the page's presets and its default
     hint = ""
     has_loras = True
+    edits = False                      # takes a reference image: the job edits it
+    edit_pixels = 1024 * 1024          # an edit's size: its sequence holds the image twice
 
     def __init__(self) -> None:
         self._headers: dict[tuple, object] = {}
@@ -56,7 +59,7 @@ class Model:
     def describe(self) -> dict:
         """For the page's form."""
         return dict(id=self.id, label=self.label, steps=dict(default=self.steps, max=self.max_steps), side=self.side,
-                    sizes=self.sizes, size=self.size, hint=self.hint, loras=self.has_loras)
+                    sizes=self.sizes, size=self.size, hint=self.hint, loras=self.has_loras, edits=self.edits)
 
     def parse(self, req: dict) -> dict:
         """A /generate request -> a job's params; ValueError says what is wrong with it."""
@@ -71,6 +74,17 @@ class Model:
         return dict(model=self.id, prompt=prompt, seed=int(req.get("seed", -1)),
                     steps=max(1, min(self.max_steps, int(req.get("steps", self.steps)))), width=w, height=h,
                     tags=gallery.normalize_tags(req.get("tags")), loras=self.parse_loras(req.get("loras") or []))
+
+    def edit(self, params: dict, image: str, size: tuple[int, int]) -> dict:
+        """`params` as an edit of the stored image `image` of `size` (w, h).
+        The output takes the image's shape at about the pixel count asked
+        for, sides multiples of 32: the reference is resized to that, as
+        ComfyUI's TextEncodeQwenImage21 does it."""
+        if not self.edits:
+            raise ValueError(f"{self.label} here takes no image")
+        area, ratio = min(params["width"] * params["height"], self.edit_pixels), size[0] / size[1]
+        w, h = (max(32, round(math.sqrt(side) / 32) * 32) for side in (area * ratio, area / ratio))
+        return params | dict(image=image, width=w, height=h)
 
     def parse_loras(self, selection: list) -> list[list]:
         """[[name, strength], ...] as a job carries it: checked, zero strengths dropped."""
@@ -292,7 +306,10 @@ class Qwen21(Model):
     hint = ("The 4-step Turbo LoRA at strength 1 is what makes this a 4-step, CFG-free model: keep it (without it "
             "the merge wants ~35 steps and CFG 5, which this playground does not do). Alone it is merged into "
             "the checkpoint (fastest); any other selection is a model load. Add any number of LoRAs beside it; "
-            + RANK_HINT.format(LORA_RANK))
+            + RANK_HINT.format(LORA_RANK) + " With an image the prompt edits it: the result takes the image's "
+            "shape at about the selected size's pixel count (1 MP at most), a step takes 2.3x as long, and going "
+            "from text-to-image jobs to edits or back is a model load.")
+    edits = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -318,6 +335,7 @@ class Qwen21(Model):
                     vae=str(M / "vae/qwen_image_2.1_vae_bf16.safetensors"),
                     te=str(M / "text_encoders/qwen3vl_8b_w4a8.safetensors"),
                     loras=str(M / "loras"), nibble_cache=str(NIBBLES),
+                    refs=1 if params.get("image") else 0,  # an edit: the DiT graph with a reference image
                     # tiles from 768² up: the untiled 1024² arena leaves no room for the encoder
                     vae_tile=int(os.environ.get("QWEN21_WEB_VAE_TILE", 48 * 48)))
 

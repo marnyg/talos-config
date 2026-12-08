@@ -181,7 +181,7 @@ without the final norm, system turn cut off. The INT8 embedding table
 (stored Hadamard-rotated, `int8_tensorwise` + ConvRot) stays on the host;
 a prompt's rows are dequantized and rotated back there. 3.7 GiB on the GPU,
 22 ms per prompt warm, ready in ~9 s. Text-only Qwen3-VL MRoPE is plain RoPE
-(theta 5e6). No `(text:1.2)` weight syntax, no image inputs (editing).
+(theta 5e6). No `(text:1.2)` weight syntax. With an image: [Edits](#edits-a-reference-image-e6rx19).
 
 ## VAE (`pipeline.VAEDecoder`)
 
@@ -199,6 +199,50 @@ beside the merged DiT (2.3 GB to be had after a synchronize).
 
 `pipeline.VAEEncoder` is the other direction, for reference images:
 [max-common](../max-common/README.md#vae-encoders-e6rx17).
+
+## Edits: a reference image (`e6rx.19`)
+
+```sh
+./run.sh generate.py --image in.png --prompt "replace the fox with a grey wolf wearing a red scarf" --out /tmp/edit.png
+```
+
+ComfyUI's `TextEncodeQwenImage21` with one image, on MAX end to end. The
+image is resized to about 1024² at its own shape (sides multiples of 32,
+`pipeline.reference_image`) and goes two ways:
+
+- **text encoder** (`text_encoder.encode_edit`): the prompt gets
+  `<image1><|vision_start|><|image_pad|><|vision_end|>` in front, the pad
+  token becomes the vision tower's rows
+  ([max-common](../max-common/README.md#vision-tower-e6rx16)), positions run
+  over Qwen3-VL's three MRoPE axes, DeepStack's rows are added after the
+  first three layers. RoPE cos/sin and DeepStack are graph inputs, so text
+  only prompts use the same graph (plain positions, zeros). The image's rows
+  are cut from the conditioning; where they were is the slot.
+- **DiT** (`Qwen21DiT(refs=1)`, a graph of its own): the image's VAE latent
+  at the slot, rows text | reference | text | image. The reference is prefix
+  like the text (t = 0), sees everything up to its own end, and the text
+  behind it sees it. Flash attention's causal mask has no offset, so those
+  few text rows are a matrix attention with a bias from the host
+  (`masked_attention`, `prefix_bias`); the reference and the image rows are
+  flash attention with fewer queries than keys.
+
+Against ComfyUI v0.45.5 (832x1248 from a 1024x1536 image, NVFP4 DiT, Turbo
+LoRA, 4 steps, `ref_pipeline.py --image`, then `generate.py --ref X --image ref`):
+
+| | |
+|---|---|
+| reference latent | cosine 0.99985 |
+| conditioning, image slot | cosine 0.9983 (text only: 0.9987), slot equal |
+| final latent / image | cosine 0.9983 / PSNR 31.6 dB: the same picture |
+| DiT alone, on ComfyUI's conditioning and latent (`--ref-latent`) | cosine 0.9985 / 32.3 dB |
+| text encoder with the image | 1.7 s (the tower 1.5 s) |
+| a step | 0.90 s (text to image at 1024²: 0.39 s) |
+| 4 steps | 3.7 s; ComfyUI 4.5 s warm with its prefix cache |
+
+The prefix does not depend on the step, and ComfyUI computes its keys and
+values once a run. Here every step runs the whole sequence (one graph, one
+copy of the weights), which is the 2.3x a step. One reference image, not
+ComfyUI's sixteen. First compile of the edit graph: 4.7 min.
 
 ## Reproduce
 
@@ -224,8 +268,8 @@ cosine 0.991, image PSNR 25.7 dB: the same picture.
 
 ## Limits
 
-- Text to image only: no editing / reference images, no CFG (the Turbo
-  LoRA's point is CFG 1; the bare merge wants 35 steps at CFG 5).
+- No CFG (the Turbo LoRA's point is CFG 1; the bare merge wants 35 steps at
+  CFG 5). Edits take one reference image and recompute its rows every step.
 - 1536² is the largest size measured; the 8 GB cluster GPUs are untested.
 - The `int8_convrot` DiT and text encoder are not ported (the encoder file is
   in the manifest; `text_encoder.py` refuses it).

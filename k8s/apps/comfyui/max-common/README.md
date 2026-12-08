@@ -8,6 +8,7 @@
 | `gallery.py` | images on disk: listing, delete, tags |
 | `adapters.py` | what a LoRA / LoKr file is, from its safetensors header (no MAX) |
 | `nvfp4.py` | NVFP4 weights for MAX; checkpoints stored nibble-swapped (`talos-config-m8xe`) |
+| `qwen3vl_vision.py` | Qwen3-VL's vision tower and MRoPE for an image in a text encoder's prompt (below); `test_qwen3vl_vision.py` |
 | `ref_vae_encode.py` | ComfyUI's VAEEncode of an image with any of the three VAEs (ComfyUI venv): what the `test_vae_encoder.py` of each port compares to |
 
 ## Playground (`talos-config-e6rx.14`)
@@ -31,7 +32,7 @@ replaced when a job needs another one:
 |---|---|---|
 | Krea 2 | the plain DiT with the LoRA side path, or a LoKr-capable one | a LoKr of another factor layout (the LoKr one also runs plain jobs, at 1.6x the time a step) |
 | Krea 2 + a LoKr | the plain DiT on a checkpoint with that LoKr merged in, LoRA side path | nothing (another model: Krea 2, or another merge) |
-| Qwen-Image 2.1 | the Turbo-merged checkpoint, or the plain one with the side path | a LoRA selection other than Turbo alone at 1, and back |
+| Qwen-Image 2.1 | the Turbo-merged checkpoint, or the plain one with the side path; either as the graph for text to image or the one for edits | a LoRA selection other than Turbo alone at 1, and back; an edit after text-to-image jobs, and back |
 | H3 Image | the DiT for one image size | another size |
 
 A replacement is a model load, so the queue runs the jobs the resident
@@ -149,10 +150,34 @@ it stands (2026-12-06):
 | Piece | |
 |---|---|
 | VAE encoders (`e6rx.17`) | done, below |
-| Qwen3-VL vision tower in the three text encoders (`e6rx.16`) | open |
-| Qwen-Image 2.1 edit (`e6rx.19`), H3 Image edit (`e6rx.20`), Krea 2 style reference (`e6rx.21`) | open, each needs both of the above |
-| playground upload (`e6rx.18`), plain img2img (`e6rx.22`) | open |
+| Qwen3-VL vision tower (`e6rx.16`) | done for the 8B encoder (Qwen-Image 2.1), below; the 4B and 32B encoders have the tower's config but no caller yet |
+| Qwen-Image 2.1 edit (`e6rx.19`) | done: [max-qwen21](../max-qwen21/README.md#edits-a-reference-image-e6rx19) |
+| playground: an image in the form (`e6rx.18`) | done for Qwen-Image 2.1, below |
+| H3 Image edit (`e6rx.20`), Krea 2 style reference (`e6rx.21`), plain img2img (`e6rx.22`) | open |
 | H3 video on MAX (`e6rx.23`) | spike; a 16 GB DiT on a 16 GB card without offload. If memory blocks it, it waits for MAX to offload |
+
+### In the playground (`e6rx.18`)
+
+A model with `edits` (Qwen-Image 2.1) gets "image…" in the form: a file, a
+pasted image, or "edit" on a gallery image. With an image the prompt edits
+it. The server stores the source by content under `inputs/` in the output
+folder (so a job keeps it when the gallery image goes), sizes the job to
+the image's shape at about the selected size's pixel count (sides multiples
+of 32, 1 MP at most: an edit's sequence holds the image twice), and the
+image's JSON carries `image`, so "reuse" and "retry" bring it back. An edit
+needs the DiT's other graph, so the first edit after text-to-image jobs is
+a model load, and the other way round.
+
+### Vision tower (`e6rx.16`)
+
+`qwen3vl_vision.py`: 24 or 27 blocks over 16 px patches, the merger and
+DeepStack's three, one FP32 graph (1.6 GB for the 8B's); patches, the
+interpolated positions, RoPE tables and the language model's MRoPE ids are
+NumPy. Against ComfyUI at 832x1248 (1014 image rows, 1.0 to 1.5 s): patches
+and MRoPE ids equal; merged rows 2.1% relative error, DeepStack 0.4%, 0.9%
+and 1.5%. The tower amplifies rounding: ComfyUI's own merged rows move 1.2%
+with TF32 off in cuDNN (`ref_pipeline.py --no-tf32`; the patch embedding is
+a Conv3d), and a BF16 tower is 7% off, which is why this one is FP32.
 
 ### VAE encoders (`e6rx.17`)
 

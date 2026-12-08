@@ -28,10 +28,14 @@ gallery shows, ":"-separated and searched recursively: by default the tomb
 in OUT/vault, which is only readable while unsealed (`vault/vault unseal`);
 a sealed one is skipped. Local and unauthenticated: binds 127.0.0.1 only.
 """
+import base64
+import hashlib
+import io
 import itertools
 import json
 import os
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -178,10 +182,45 @@ def serves(process: Process | None, params: dict) -> bool:
     return process is not None and process.model is model and process.alive() and model.serves(process.spec, params)
 
 
+INPUTS = "inputs"  # under OUT: the reference images of edits, named by content
+
+
+def source(image: str) -> tuple[str, tuple[int, int]]:
+    """A job's reference image -> (its name under OUT, its size). `image` is
+    an upload (a data: URL), a gallery image's token, or a name this
+    returned before (a reused job). Stored by content, so a job keeps its
+    source when the gallery image it came from is deleted."""
+    from PIL import Image
+
+    if re.fullmatch(INPUTS + r"/[0-9a-f]{16}\.png", str(image)):
+        path = OUT / image
+        if not path.exists():
+            raise ValueError("the source image is gone")
+    else:
+        if str(image).startswith("data:"):
+            data = base64.b64decode(image.partition(",")[2])
+        else:
+            f = G.path(str(image))
+            if f is None or not f.exists():
+                raise ValueError("no such image to edit")
+            data = f.read_bytes()
+        try:
+            picture = Image.open(io.BytesIO(data)).convert("RGB")
+        except Exception as e:
+            raise ValueError(f"not an image: {e}") from e
+        path = OUT / INPUTS / (hashlib.sha256(data).hexdigest()[:16] + ".png")
+        if not path.exists():
+            path.parent.mkdir(exist_ok=True)
+            picture.save(path)
+    with Image.open(path) as picture:
+        return f"{INPUTS}/{path.name}", picture.size
+
+
 def save(name: str, p: dict, more: dict) -> dict:
     """The JSON beside the image `name`: the job's settings and `more`."""
     meta = dict(file=name, model=p["model"],
                 **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height", "loras", "tags")},
+                **({"image": p["image"]} if p.get("image") else {}),
                 lora_notes=[]) | more
     (OUT / (name + ".json")).write_text(json.dumps(meta))
     return meta
@@ -391,6 +430,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/queue":
                 with cv:
                     return self._send(200, dict(jobs=[public(j) for j in jobs.values()], gpu=gpu_status()))
+            if path.startswith("/in/") and re.fullmatch(r"[0-9a-f]{16}\.png", path[4:]):  # an edit's source
+                try:
+                    return self._send(200, (OUT / INPUTS / path[4:]).read_bytes(), "image/png", store=True)
+                except OSError:
+                    pass
             if path.startswith("/out/"):
                 try:
                     token = urllib.parse.unquote(path[5:])
@@ -408,7 +452,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             req = self._json()
             if self.path == "/generate":
-                params = self._model(req.get("model")).parse(req)
+                model = self._model(req.get("model"))
+                params = model.parse(req)
+                if req.get("image"):
+                    if not model.edits:
+                        raise ValueError(f"{model.label} here takes no image")
+                    params = model.edit(params, *source(req["image"]))
                 retry = req.get("retry") if isinstance(req.get("retry"), str) else None
                 return self._send(200, {"jobs": enqueue(params, max(1, min(64, int(req.get("count", 1)))), retry)})
             if self.path == "/cancel":
