@@ -60,6 +60,23 @@ def latent_in(latent: np.ndarray) -> np.ndarray:
     return (latent - LATENTS_MEAN) / LATENTS_STD
 
 
+def reference_image(image, resolution: int = 1024) -> np.ndarray:
+    """A PIL image -> float [H, W, 3] in [0, 1] as ComfyUI's
+    TextEncodeQwenImage21 sizes a reference: about resolution x resolution
+    pixels at its aspect ratio, sides multiples of 32, lanczos. The text
+    encoder's vision tower and the VAE both take this, and the edit comes out
+    at this size."""
+    from PIL import Image
+
+    image = image.convert("RGB")
+    ratio = image.width / image.height
+    width = max(32, round(math.sqrt(resolution * resolution * ratio) / 32) * 32)
+    height = max(32, round(math.sqrt(resolution * resolution / ratio) / 32) * 32)
+    if (width, height) != image.size:
+        image = image.resize((width, height), Image.LANCZOS)
+    return np.asarray(image, dtype=np.float32) / 255.0
+
+
 # ---- sampler -------------------------------------------------------------
 
 

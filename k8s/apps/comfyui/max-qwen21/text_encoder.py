@@ -9,9 +9,18 @@ prompt:
   conditioning [1, seq, 4096];
 - the system turn (everything before the second <|im_start|>) is cut off.
 
-Text-only positions are equal on Qwen3-VL's three MRoPE axes, so its
-interleaved MRoPE is plain 1D RoPE (theta 5e6); the vision tower and
-DeepStack do not take part. The transformer is MAX's own encoder-only Qwen3
+With a reference image (`encode_edit`, talos-config-e6rx.16) the prompt gets
+"<image1><|vision_start|><|image_pad|><|vision_end|>" in front, the pad
+token becomes the vision tower's rows (../max-common/qwen3vl_vision.py),
+their positions run over Qwen3-VL's three MRoPE axes, and DeepStack's rows
+are added to the hidden states after the first three layers. The image's
+rows are then cut from the conditioning: the DiT puts the reference's VAE
+latent at that slot.
+
+The graph takes the RoPE cos/sin and DeepStack's rows as inputs, so one
+graph serves both: text-only positions are equal on the three axes (plain
+1D RoPE, theta 5e6) and DeepStack is zeros. The transformer is MAX's own
+encoder-only Qwen3
 (`qwen3_modulev3.text_encoder`), as in max-krea2, with its projections
 swapped for the checkpoint's quantized form:
 
@@ -27,7 +36,6 @@ Task talos-config-e6rx.13.
 """
 from __future__ import annotations
 
-import functools
 import json
 import os
 import time
@@ -42,11 +50,14 @@ from max.graph import DeviceRef, TensorType
 from max.graph.weights import load_weights
 
 import qwen21
+import qwen3vl_vision as vision  # ../max-common, on the path once qwen21 is imported
 
 BF16, FP32 = DType.bfloat16, DType.float32
 HIDDEN, LAYERS = 4096, 36
 SYSTEM_PROMPT = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
 TEMPLATE = SYSTEM_PROMPT + "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n"
+IMAGE_TEMPLATE = TEMPLATE.replace("{}", "<image1><|vision_start|><|image_pad|><|vision_end|>{}", 1)
+DEEPSTACK = 3  # layers whose output takes DeepStack's rows
 IM_START = 151644
 TOKENIZER_DIR = Path(os.path.expanduser("~/disks/1TB-2024/ai/ComfyUI/comfy/text_encoders/qwen25_tokenizer"))
 PROJECTIONS = {  # attribute -> (in, out) for Qwen3-VL-8B
@@ -102,7 +113,6 @@ def system_turn_end(tokens: list[int]) -> int:
 
 class Qwen21TextEncoder:
     def __init__(self, ckpt: Path, dev, tokenizer_dir: Path = TOKENIZER_DIR) -> None:
-        from max.experimental.nn.common_layers.rotary_embedding import RotaryEmbedding
         from max.pipelines.architectures.qwen3_modulev3.text_encoder.model import Qwen3TextEncoderModel
         from max.pipelines.architectures.qwen3_modulev3.text_encoder.model_config import (
             Qwen3TextEncoderConfig,
@@ -112,16 +122,8 @@ class Qwen21TextEncoder:
         )
         from transformers import Qwen2Tokenizer
 
-        class DeviceRope(RotaryEmbedding):
-            # MAX 26.7 builds the cos/sin table on the CPU on purpose, and
-            # Module.to() skips it (not a parameter): on a GPU graph the
-            # first multiply then fails on mixed devices. Move it explicitly.
-            @functools.cached_property
-            def freqs_cis(self) -> Tensor:
-                return RotaryEmbedding.freqs_cis.func(self).to(self.device)
-
         t0 = time.monotonic()
-        self.dev = dev
+        self.dev, self.ckpt, self.vision = dev, Path(ckpt), None
         self.tokenizer = Qwen2Tokenizer.from_pretrained(str(tokenizer_dir))
         self._bias = Qwen3TextEncoderModel.attention_bias_from_attention_mask_array
         with open(ckpt, "rb") as f:
@@ -142,12 +144,24 @@ class Qwen21TextEncoder:
 
             def input_types(self):
                 return (TensorType(FP32, ["seq", HIDDEN], device=self.device),
-                        TensorType(FP32, [1, 1, "seq", "seq"], device=self.device))
+                        TensorType(FP32, [1, 1, "seq", "seq"], device=self.device),
+                        TensorType(FP32, ["seq", 64], device=self.device),   # MRoPE cos
+                        TensorType(FP32, ["seq", 64], device=self.device),   # MRoPE sin
+                        TensorType(FP32, [DEEPSTACK, "seq", HIDDEN], device=self.device))
 
-            def forward(self, h: Tensor, attention_bias: Tensor) -> Tensor:
+            def forward(self, h: Tensor, attention_bias: Tensor, cos: Tensor, sin: Tensor,
+                        deepstack: Tensor) -> Tensor:
                 h = h.cast(BF16)
-                for layer in self.layers:
-                    h = layer(h, self.rope, attention_bias)
+                cos, sin = (F.unsqueeze(F.unsqueeze(t.cast(BF16), 0), 2) for t in (cos, sin))
+
+                def rope(x: Tensor) -> Tensor:  # [1, seq, heads, 128]; pair i is (x[i], x[i + 64])
+                    re, im = x[..., :64], x[..., 64:]
+                    return F.concat([re * cos - im * sin, re * sin + im * cos], axis=-1)
+
+                for i, layer in enumerate(self.layers):
+                    h = layer(h, rope, attention_bias)
+                    if i < DEEPSTACK:
+                        h = h + deepstack[i].cast(BF16)
                 return h.cast(FP32)  # HF hidden_states[-1]: no final norm
 
         sd = {}
@@ -165,8 +179,7 @@ class Qwen21TextEncoder:
         with F.lazy():
             model = Encoder(config)
             del model.embed_tokens
-            model.rope = DeviceRope(dim=HIDDEN, n_heads=32, theta=config.rope_theta, max_seq_len=config.max_seq_len,
-                                    device=dev, head_dim=128, interleaved=False)
+            del model.rope  # the positions come in as cos/sin
             for block in model.layers:
                 for path, (n_in, n_out) in PROJECTIONS.items():
                     parent, name = path.split(".")
@@ -188,10 +201,42 @@ class Qwen21TextEncoder:
         rows = self.embed[idx].astype(np.float32) * self.embed_scale[idx].reshape(-1, 1)
         return (rows.reshape(len(idx), -1, CONVROT) @ self._hadamard.T).reshape(len(idx), HIDDEN)
 
+    def _run(self, rows: np.ndarray, positions: np.ndarray, deepstack: np.ndarray | None = None) -> np.ndarray:
+        """Language model input rows [seq, 4096] and their positions ([seq], or
+        MRoPE's [3, seq]) -> the last layer's states [seq, 4096]."""
+        seq = len(rows)
+        if deepstack is None:
+            deepstack = np.zeros((DEEPSTACK, seq, HIDDEN), dtype=np.float32)
+        cos, sin = vision.mrope_tables(positions)
+        inputs = (rows, self._bias(np.ones(seq, dtype=np.bool_)), cos, sin, deepstack)
+        return self.run(*(Tensor.from_dlpack(np.ascontiguousarray(x, dtype=np.float32)).to(self.dev)
+                          for x in inputs)).to_numpy()
+
     def encode(self, prompt: str) -> np.ndarray:
         """prompt -> DiT conditioning [1, seq, 4096] float32."""
         tokens = self.tokenize(prompt)
-        h = Tensor.from_dlpack(np.ascontiguousarray(self.embed_tokens(tokens))).to(self.dev)
-        bias = Tensor.from_dlpack(self._bias(np.ones(len(tokens), dtype=np.bool_))).to(self.dev)
-        out = self.run(h, bias).to_numpy()
+        out = self._run(self.embed_tokens(tokens), np.arange(len(tokens)))
         return out[None, system_turn_end(tokens):]
+
+    def edit_rows(self, prompt: str, image: np.ndarray):
+        """The language model's input for a prompt about `image`: (tokens with
+        the pad token still in, rows, MRoPE positions, DeepStack rows, the
+        first image row, the image's row count)."""
+        if self.vision is None:
+            self.vision = vision.VisionTower(self.ckpt, self.dev, "8b", out=HIDDEN)
+        tokens = self.tokenizer(IMAGE_TEMPLATE.format(prompt), add_special_tokens=False)["input_ids"]
+        start = tokens.index(vision.IMAGE_PAD)
+        merged, deep, (gh, gw) = self.vision.encode(image)
+        rows = np.concatenate([self.embed_tokens(tokens[:start]), merged, self.embed_tokens(tokens[start + 1:])])
+        deepstack = np.zeros((DEEPSTACK, len(rows), HIDDEN), dtype=np.float32)
+        deepstack[:, start:start + len(merged)] = deep
+        return tokens, rows, vision.mrope_position_ids(len(rows), start, gh, gw), deepstack, start, len(merged)
+
+    def encode_edit(self, prompt: str, image: np.ndarray) -> tuple[np.ndarray, int]:
+        """prompt and a reference image ([H, W, 3] float in [0, 1], sides
+        multiples of 32) -> (DiT conditioning [1, seq, 4096] without the
+        image's rows, the slot: the text rows in front of where they were)."""
+        tokens, rows, positions, deepstack, start, count = self.edit_rows(prompt, image)
+        out = self._run(rows, positions, deepstack)
+        cut = system_turn_end(tokens)  # the image sits behind the system turn
+        return np.concatenate([out[cut:start], out[start + count:]])[None], start - cut

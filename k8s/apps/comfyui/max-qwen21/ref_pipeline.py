@@ -55,6 +55,9 @@ ap.add_argument("--lora-mode", choices=("exact", "bypass", "merge"), default="ex
 ap.add_argument("--image", help="reference image: an edit (TextEncodeQwenImage21 with the VAE and one image)")
 ap.add_argument("--resolution", type=int, default=1024, help="the node's: the reference is resized to about this squared")
 ap.add_argument("--cond-only", action="store_true", help="only encode the prompt (no DiT, no VAE)")
+ap.add_argument("--no-tf32", action="store_true",
+                help="cuDNN and matmul without TF32 (torch lets cuDNN use it by default: the vision tower's patch "
+                     "embedding is a Conv3d, and what TF32 rounds there is 2% of the tower's output)")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 if a.lora is None:
@@ -77,6 +80,8 @@ import comfy.sd  # noqa: E402
 import comfy.utils  # noqa: E402
 
 torch.set_grad_enabled(False)
+if a.no_tf32:
+    torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = False
 
 out = {"seed": np.array(a.seed), "prompt": np.array(a.prompt)}
 

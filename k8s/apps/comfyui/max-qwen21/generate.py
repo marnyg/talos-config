@@ -12,6 +12,10 @@ LoRA (the merge alone wants ~35 steps and cfg 5, which this does not do).
     ~/disks/1TB-2024/ai/venv/bin/python ref_pipeline.py --out /tmp/q21-e2e.npz
     ./run.sh generate.py --ref /tmp/q21-e2e.npz --out /tmp/q21-max.png   # prompt + noise from the ref
     ./run.sh generate.py --cond /tmp/q21-e2e.npz --ref /tmp/q21-e2e.npz --out /tmp/q21-max.png
+    # an edit: the image goes to the text encoder and, VAE-encoded, into the DiT
+    ./run.sh generate.py --image in.png --prompt "make it a snowy winter night" --out /tmp/edit.png
+    # against ComfyUI (ref_pipeline.py --image in.png --out /tmp/q21-edit.npz):
+    ./run.sh generate.py --ref /tmp/q21-edit.npz --image ref --out /tmp/edit-max.png
     # VAE alone, on ComfyUI's final latent:
     ./run.sh generate.py --ref /tmp/q21-e2e.npz --vae-only --out /tmp/q21-max-vae.png
 """
@@ -47,6 +51,9 @@ ap.add_argument("--lora", action="append", metavar="NAME[:STRENGTH]",
 ap.add_argument("--lora-rank", type=int, help="rank budget of the LoRA side path "
                 "(default: the LoRAs' ranks summed, rounded up to a multiple of 64)")
 ap.add_argument("--vae-only", action="store_true", help="decode the reference's final latent only")
+ap.add_argument("--image", help="reference image: an edit. The output takes its size, resized to about "
+                "--resolution squared; `ref` is the --ref dump's (already resized) image")
+ap.add_argument("--resolution", type=int, default=1024)
 ap.add_argument("--ref-latent", action="store_true",
                 help="an edit on the --ref dump's conditioning, reference latent and image slot (DiT parity)")
 ap.add_argument("--out", required=True, help="output PNG")
@@ -106,9 +113,25 @@ else:
         raise SystemExit("need --prompt, --cond or --ref")
     te = text_encoder.Qwen21TextEncoder(Path(a.clip), dev)
     t0 = time.monotonic()
-    cond = te.encode(prompt)
-    print(f"text encode {time.monotonic() - t0:.2f}s, {cond.shape[1]} tokens")
-    del te
+    if a.image:
+        image = ref["ref_image"] if a.image == "ref" else pipeline.reference_image(Image.open(a.image), a.resolution)
+        a.height, a.width = image.shape[:2]
+        cond, slot = te.encode_edit(prompt, image)
+        print(f"text encode {time.monotonic() - t0:.2f}s, {cond.shape[1]} tokens around the {a.width}x{a.height} image")
+        del te
+        gc.collect()
+        encoder = pipeline.VAEEncoder(Path(a.vae), dev)
+        t0 = time.monotonic()
+        edit = dict(ref=encoder.encode(image), slot=slot)
+        print(f"VAE encode {time.monotonic() - t0:.2f}s")
+        del encoder
+        if ref is not None and "ref_latent" in ref:
+            print(f"image slot {slot} vs ComfyUI {ref['image_slots'].tolist()}, "
+                  f"reference latent cos {cosine(edit['ref'], ref['ref_latent']):.6f}")
+    else:
+        cond = te.encode(prompt)
+        print(f"text encode {time.monotonic() - t0:.2f}s, {cond.shape[1]} tokens")
+        del te
     gc.collect()  # the encoder is freed before the DiT loads
     if ref is not None and cond.shape == ref["cond"].shape:
         print(f"cond cos vs ComfyUI {cosine(cond, ref['cond']):.6f}")

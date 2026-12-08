@@ -3,6 +3,11 @@
 
     ~/disks/1TB-2024/ai/venv/bin/python ref_pipeline.py --cond-only --out /tmp/q21-cond.npz
     ./run.sh test_text_encoder.py --ref /tmp/q21-cond.npz
+
+With a reference image (the dump of ref_pipeline.py --image): the language
+model's input rows and positions, then the conditioning and the image slot.
+
+    ./run.sh test_text_encoder.py --ref /tmp/q21-edit.npz
 """
 import argparse
 import os
@@ -22,12 +27,24 @@ a = ap.parse_args()
 ref = np.load(a.ref)
 dev = Accelerator()
 te = text_encoder.Qwen21TextEncoder(Path(a.clip), dev)
-tokens = te.tokenize(str(ref["prompt"]))
-print("tokens identical:", tokens == ref["tokens"].tolist(), len(tokens))
-for i in range(3):
-    t0 = time.monotonic()
-    cond = te.encode(str(ref["prompt"]))
-    print(f"encode {i}: {time.monotonic() - t0:.3f}s", dev.stats)
+if "ref_image" in ref:
+    _, rows, positions, _, start, count = te.edit_rows(str(ref["prompt"]), ref["ref_image"])
+    want = ref["embeds"][0]
+    text = np.r_[0:start, start + count:len(rows)]
+    print(f"rows {rows.shape} ref {want.shape}; text rows max abs diff {np.abs(rows[text] - want[text]).max():.1e}; "
+          f"position ids max abs diff {np.abs(positions - ref['position_ids']).max():.0f}")
+    for i in range(3):
+        t0 = time.monotonic()
+        cond, slot = te.encode_edit(str(ref["prompt"]), ref["ref_image"])
+        print(f"encode {i}: {time.monotonic() - t0:.3f}s", dev.stats)
+    print("image slot", slot, "ref", ref["image_slots"].tolist())
+else:
+    tokens = te.tokenize(str(ref["prompt"]))
+    print("tokens identical:", tokens == ref["tokens"].tolist(), len(tokens))
+    for i in range(3):
+        t0 = time.monotonic()
+        cond = te.encode(str(ref["prompt"]))
+        print(f"encode {i}: {time.monotonic() - t0:.3f}s", dev.stats)
 r = ref["cond"]
 print("shape", cond.shape, "ref", r.shape)
 x, y = cond.astype(np.float64).ravel(), r.astype(np.float64).ravel()
