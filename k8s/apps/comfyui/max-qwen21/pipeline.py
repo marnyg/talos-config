@@ -26,6 +26,7 @@ import numpy as np
 from max.graph.weights import load_weights
 
 import qwen21
+import wan_vae  # ../max-common, on the path once qwen21 is imported
 
 # comfy/latent_formats.py QwenImage21
 LATENTS_MEAN = np.array([
@@ -198,40 +199,20 @@ class DiTVelocity:
 
 # ---- VAE -------------------------------------------------------------------
 
-_RESNET = {"residual.0.": "norm1.", "residual.2.": "conv1.", "residual.3.": "norm2.",
-           "residual.6.": "conv2.", "shortcut.": "conv_shortcut."}
 VAE_DIMS = (1152, 1152, 1152, 576, 288, 144)  # 144 * [8, 8, 8, 4, 2, 1]: mid, then each stage's output
 VAE_TIME_UP = (True, True, True, False)       # temporal factor of each upsampling stage's shortcut
 
 
+def _up(idx: int, rest: str) -> str:  # upsamples.<stage>.upsamples.<j>.*: three resnets, then the upsampler
+    _, j, rest = rest.split(".", 2)
+    if int(j) == 3:
+        return f"up_blocks.{idx}.upsamplers.0.{rest}"
+    return wan_vae.resnet_key(f"up_blocks.{idx}.resnets.{j}.", rest)
+
+
 def comfy_vae_decoder_key(key: str) -> str | None:
     """ComfyUI checkpoint name -> name in `Decoder` below (None: unused)."""
-    if key.startswith("conv2."):
-        return "post_quant_conv." + key[len("conv2."):]
-    if not key.startswith("decoder.") or ".time_conv." in key:
-        return None  # encoder; time_conv never runs for a single image
-    k = key[len("decoder."):]
-    for a, b in (("conv1.", "conv_in."), ("head.0.", "norm_out."), ("head.2.", "conv_out.")):
-        if k.startswith(a):
-            return b + k[len(a):]
-
-    def resnet(prefix: str, rest: str) -> str:
-        for a, b in _RESNET.items():
-            if rest.startswith(a):
-                return prefix + b + rest[len(a):]
-        raise KeyError(key)
-
-    part, idx, rest = k.split(".", 2)
-    if part == "middle":
-        if int(idx) == 1:
-            return "mid_block.attentions.0." + rest
-        return resnet(f"mid_block.resnets.{int(idx) // 2}.", rest)
-    if part == "upsamples":  # upsamples.<stage>.upsamples.<j>.*: three resnets, then the upsampler
-        _, j, rest = rest.split(".", 2)
-        if int(j) == 3:
-            return f"up_blocks.{idx}.upsamplers.0.{rest}"
-        return resnet(f"up_blocks.{idx}.resnets.{j}.", rest)
-    raise KeyError(key)
+    return wan_vae.checkpoint_key(key, "decoder", _up)
 
 
 def dup_up(x, out_ch: int, factor_t: int):
@@ -348,41 +329,12 @@ class VAEDecoder:
         return buf.to_numpy()
 
     def _tiled(self, z: np.ndarray) -> np.ndarray:
-        """Overlapping tiles, linearly feathered across the overlap, as
-        max-krea2 decodes: the last stages hold 288 channels at full
+        """Overlapping tiles, feathered, as max-krea2 decodes
+        (wan_vae.decode_tiled): the last stages hold 288 channels at full
         resolution (0.9 GB a tensor at 1280²), so the untiled arena outgrows
-        the card. Not bit-exact: each tile's mid-block attention sees only
-        the tile. (The model card warns of streaks from diffusers' tiling,
+        the card. (The model card warns of streaks from diffusers' tiling,
         which does not feather.)"""
-        _, _, h, w = z.shape
-        t, o, f = self.tile, self.overlap, 16
-
-        def starts(n):
-            if n <= t:
-                return [0]
-            return list(range(0, n - t, t - o)) + [n - t]
-
-        def ramp(n, first, last):  # weights along one axis of a tile, image pixels
-            r = np.ones(n, dtype=np.float32)
-            edge = (np.arange(o * f, dtype=np.float32) + 0.5) / (o * f)
-            if not first:
-                r[:o * f] = edge
-            if not last:
-                r[-o * f:] = edge[::-1]
-            return r
-
-        out = np.zeros((1, 4, h * f, w * f), dtype=np.float32)
-        weight = np.zeros((h * f, w * f), dtype=np.float32)
-        ys, xs = starts(h), starts(w)
-        for y in ys:
-            for x in xs:
-                th, tw = min(t, h), min(t, w)
-                tile = self._decode(z[:, :, y:y + th, x:x + tw])
-                m = np.outer(ramp(th * f, y == ys[0], y == ys[-1]), ramp(tw * f, x == xs[0], x == xs[-1]))
-                out[:, :, y * f:(y + th) * f, x * f:(x + tw) * f] += tile * m
-                weight[y * f:(y + th) * f, x * f:(x + tw) * f] += m
-                self.dev.synchronize()
-        return out / weight
+        return wan_vae.decode_tiled(self._decode, z, self.tile, self.overlap, 16, self.dev.synchronize)
 
     def decode(self, latent: np.ndarray) -> np.ndarray:
         return (self.decode_float(latent) * 255.0).round().clip(0, 255).astype(np.uint8)
@@ -394,34 +346,16 @@ VAE_ENC_DIMS = (96, 96, 192, 384, 768, 768)   # 96 * [1, 1, 2, 4, 8, 8]: conv_in
 VAE_TIME_DOWN = (False, True, True, True)     # temporal factor of each downsampling stage's shortcut
 
 
+def _down(idx: int, rest: str) -> str:  # downsamples.<stage>.downsamples.<j>.*: two resnets, then the downsampler
+    _, j, rest = rest.split(".", 2)
+    if int(j) == 2:
+        return f"down_blocks.{idx}.downsamplers.0.{rest}"
+    return wan_vae.resnet_key(f"down_blocks.{idx}.resnets.{j}.", rest)
+
+
 def comfy_vae_encoder_key(key: str) -> str | None:
     """ComfyUI checkpoint name -> name in `Encoder` below (None: unused)."""
-    if key.startswith("conv1."):
-        return "quant_conv." + key[len("conv1."):]
-    if not key.startswith("encoder.") or ".time_conv." in key:
-        return None  # decoder; time_conv never runs for a single image
-    k = key[len("encoder."):]
-    for a, b in (("conv1.", "conv_in."), ("head.0.", "norm_out."), ("head.2.", "conv_out.")):
-        if k.startswith(a):
-            return b + k[len(a):]
-
-    def resnet(prefix: str, rest: str) -> str:
-        for a, b in _RESNET.items():
-            if rest.startswith(a):
-                return prefix + b + rest[len(a):]
-        raise KeyError(key)
-
-    part, idx, rest = k.split(".", 2)
-    if part == "middle":
-        if int(idx) == 1:
-            return "mid_block.attentions.0." + rest
-        return resnet(f"mid_block.resnets.{int(idx) // 2}.", rest)
-    if part == "downsamples":  # downsamples.<stage>.downsamples.<j>.*: two resnets, then the downsampler
-        _, j, rest = rest.split(".", 2)
-        if int(j) == 2:
-            return f"down_blocks.{idx}.downsamplers.0.{rest}"
-        return resnet(f"down_blocks.{idx}.resnets.{j}.", rest)
-    raise KeyError(key)
+    return wan_vae.checkpoint_key(key, "encoder", _down)
 
 
 def avg_down(x, out_ch: int, factor_t: int):

@@ -9,6 +9,8 @@
 | `adapters.py` | what a LoRA / LoKr file is, from its safetensors header (no MAX) |
 | `nvfp4.py` | NVFP4 weights for MAX; checkpoints stored nibble-swapped (`talos-config-m8xe`) |
 | `qwen3vl_vision.py` | Qwen3-VL's vision tower and MRoPE for an image in a text encoder's prompt (below); `test_qwen3vl_vision.py` |
+| `wan_vae.py` | what max-krea2's and max-qwen21's VAE ports share: ComfyUI's checkpoint names onto MAX's Qwen-Image VAE blocks, tiled decoding |
+| `run.sh` | Python from the MAX venv with its pinned cuBLAS and cuDNN on the library path; `../max-*/run.sh` are links to it |
 | `ref_vae_encode.py` | ComfyUI's VAEEncode of an image with any of the three VAEs (ComfyUI venv): what the `test_vae_encoder.py` of each port compares to |
 
 ## Playground (`talos-config-e6rx.14`)

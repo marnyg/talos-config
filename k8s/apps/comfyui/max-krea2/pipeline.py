@@ -26,6 +26,7 @@ from max.graph import DeviceRef, Graph, TensorType, ops
 from max.graph.weights import load_weights
 
 import krea2
+import wan_vae  # ../max-common, on the path once krea2 is imported
 
 # comfy/latent_formats.py Wan21
 LATENTS_MEAN = np.array([
@@ -146,39 +147,16 @@ class DiTVelocity:
 
 # ---- VAE -------------------------------------------------------------------
 
-_RESNET = {"residual.0.": "norm1.", "residual.2.": "conv1.", "residual.3.": "norm2.",
-           "residual.6.": "conv2.", "shortcut.": "conv_shortcut."}
+def _up(idx: int, rest: str) -> str:  # one flat list: three resnets, then the upsampler, a level
+    level, j = divmod(idx, 4)
+    if j == 3:
+        return f"up_blocks.{level}.upsamplers.0.{rest}"
+    return wan_vae.resnet_key(f"up_blocks.{level}.resnets.{j}.", rest)
 
 
 def comfy_vae_decoder_key(key: str) -> str | None:
     """ComfyUI/Wan VAE checkpoint name -> MAX QwenImageDecoder3d name (None: unused)."""
-    if key.startswith("conv2."):
-        return "post_quant_conv." + key[len("conv2."):]
-    if not key.startswith("decoder.") or ".time_conv." in key:
-        return None
-    k = key[len("decoder."):]
-    for a, b in (("conv1.", "conv_in."), ("head.0.", "norm_out."), ("head.2.", "conv_out.")):
-        if k.startswith(a):
-            return b + k[len(a):]
-
-    def resnet(prefix: str, rest: str) -> str:
-        for a, b in _RESNET.items():
-            if rest.startswith(a):
-                return prefix + b + rest[len(a):]
-        raise KeyError(key)
-
-    part, idx, rest = k.split(".", 2)
-    idx = int(idx)
-    if part == "middle":
-        if idx == 1:
-            return "mid_block.attentions.0." + rest
-        return resnet(f"mid_block.resnets.{idx // 2}.", rest)
-    if part == "upsamples":
-        level, j = divmod(idx, 4)
-        if j == 3:
-            return f"up_blocks.{level}.upsamplers.0.{rest}"
-        return resnet(f"up_blocks.{level}.resnets.{j}.", rest)
-    raise KeyError(key)
+    return wan_vae.checkpoint_key(key, "decoder", _up)
 
 
 class VAEDecoder:
@@ -247,40 +225,9 @@ class VAEDecoder:
     tile, overlap = 96, 16  # latent pixels (768 / 128 image pixels)
 
     def _tiled(self, z: np.ndarray) -> np.ndarray:
-        """Overlapping tiles, linearly feathered across the overlap: bounds the
-        activation arena (~2 GiB untiled at 1280²) by the tile size. Not
-        bit-exact (each tile's mid-block attention sees only the tile)."""
-        _, _, h, w = z.shape
-        t, o = self.tile, self.overlap
-
-        def starts(n):
-            if n <= t:
-                return [0]
-            s = list(range(0, n - t, t - o))
-            return s + [n - t]
-
-        def ramp(n, first, last):  # weights along one axis of a tile, image pixels
-            r = np.ones(n, dtype=np.float32)
-            f = o * 8
-            edge = (np.arange(f, dtype=np.float32) + 0.5) / f
-            if not first:
-                r[:f] = edge
-            if not last:
-                r[-f:] = edge[::-1]
-            return r
-
-        out = np.zeros((1, 3, h * 8, w * 8), dtype=np.float32)
-        weight = np.zeros((h * 8, w * 8), dtype=np.float32)
-        ys, xs = starts(h), starts(w)
-        for y in ys:
-            for x in xs:
-                th, tw = min(t, h), min(t, w)
-                tile = self._decode(z[:, :, y:y + th, x:x + tw])
-                m = np.outer(ramp(th * 8, y == ys[0], y == ys[-1]), ramp(tw * 8, x == xs[0], x == xs[-1]))
-                out[:, :, y * 8:(y + th) * 8, x * 8:(x + tw) * 8] += tile * m
-                weight[y * 8:(y + th) * 8, x * 8:(x + tw) * 8] += m
-                self.dev.synchronize()
-        return out / weight
+        """Overlapping tiles, feathered: bounds the activation arena (~2 GiB
+        untiled at 1280²) by the tile size (wan_vae.decode_tiled)."""
+        return wan_vae.decode_tiled(self._decode, z, self.tile, self.overlap, 8, self.dev.synchronize)
 
     def _decode(self, z: np.ndarray) -> np.ndarray:
         from max.driver import Buffer
@@ -297,34 +244,15 @@ class VAEDecoder:
 # ---- VAE encoder (reference images) -----------------------------------------
 
 
+def _down(idx: int, rest: str) -> str:  # one flat list: two resnets a level, a downsampler after each but the last
+    if rest.startswith("resample."):
+        return f"down_blocks.{idx}.{rest}"
+    return wan_vae.resnet_key(f"down_blocks.{idx}.", rest)
+
+
 def comfy_vae_encoder_key(key: str) -> str | None:
     """ComfyUI/Wan VAE checkpoint name -> MAX QwenImageEncoder3d name (None: unused)."""
-    if key.startswith("conv1."):
-        return "quant_conv." + key[len("conv1."):]
-    if not key.startswith("encoder.") or ".time_conv." in key:
-        return None  # decoder; time_conv never runs for a single image
-    k = key[len("encoder."):]
-    for a, b in (("conv1.", "conv_in."), ("head.0.", "norm_out."), ("head.2.", "conv_out.")):
-        if k.startswith(a):
-            return b + k[len(a):]
-
-    def resnet(prefix: str, rest: str) -> str:
-        for a, b in _RESNET.items():
-            if rest.startswith(a):
-                return prefix + b + rest[len(a):]
-        raise KeyError(key)
-
-    part, idx, rest = k.split(".", 2)
-    idx = int(idx)
-    if part == "middle":
-        if idx == 1:
-            return "mid_block.attentions.0." + rest
-        return resnet(f"mid_block.resnets.{idx // 2}.", rest)
-    if part == "downsamples":  # one flat list: two resnets a level, a downsampler after each but the last
-        if rest.startswith("resample."):
-            return f"down_blocks.{idx}.{rest}"
-        return resnet(f"down_blocks.{idx}.", rest)
-    raise KeyError(key)
+    return wan_vae.checkpoint_key(key, "encoder", _down)
 
 
 class VAEEncoder:
