@@ -7,10 +7,12 @@ Mirrors ComfyUI v0.45.5 for the model card's Turbo workflow:
   weights. With CONST prediction the model output is the velocity, so an
   Euler step is x += v * (s' - s).
 - latent format: 64 channels at 1/16, per-channel mean/std.
-- VAE: the Qwen-Image 2.1 VAE, decoder only. ComfyUI runs it as its Wan 2.2
-  VAE class with temporal kernel 1 and no patchify; for one image that is a
-  2D network, built here from the blocks of MAX's Qwen-Image VAE plus the
-  Wan 2.2 "DupUp" shortcut around each upsampling stage.
+- VAE: the Qwen-Image 2.1 VAE. ComfyUI runs it as its Wan 2.2 VAE class
+  with temporal kernel 1 and no patchify; for one image that is a 2D
+  network, built here from the blocks of MAX's Qwen-Image VAE plus the
+  Wan 2.2 shortcuts: "DupUp" around each upsampling stage of the decoder,
+  "AvgDown" around each downsampling stage of the encoder (reference
+  images, talos-config-e6rx.17).
 
 Task talos-config-e6rx.13.
 """
@@ -51,6 +53,11 @@ LATENTS_STD = np.array([
 def latent_out(latent: np.ndarray) -> np.ndarray:
     """QwenImage21.process_out: model-space latent -> VAE-space latent."""
     return latent * LATENTS_STD + LATENTS_MEAN
+
+
+def latent_in(latent: np.ndarray) -> np.ndarray:
+    """QwenImage21.process_in: VAE-space latent -> model-space latent."""
+    return (latent - LATENTS_MEAN) / LATENTS_STD
 
 
 # ---- sampler -------------------------------------------------------------
@@ -346,3 +353,150 @@ class VAEDecoder:
 
     def decode(self, latent: np.ndarray) -> np.ndarray:
         return (self.decode_float(latent) * 255.0).round().clip(0, 255).astype(np.uint8)
+
+
+# ---- VAE encoder (reference images) -----------------------------------------
+
+VAE_ENC_DIMS = (96, 96, 192, 384, 768, 768)   # 96 * [1, 1, 2, 4, 8, 8]: conv_in, then each stage's output
+VAE_TIME_DOWN = (False, True, True, True)     # temporal factor of each downsampling stage's shortcut
+
+
+def comfy_vae_encoder_key(key: str) -> str | None:
+    """ComfyUI checkpoint name -> name in `Encoder` below (None: unused)."""
+    if key.startswith("conv1."):
+        return "quant_conv." + key[len("conv1."):]
+    if not key.startswith("encoder.") or ".time_conv." in key:
+        return None  # decoder; time_conv never runs for a single image
+    k = key[len("encoder."):]
+    for a, b in (("conv1.", "conv_in."), ("head.0.", "norm_out."), ("head.2.", "conv_out.")):
+        if k.startswith(a):
+            return b + k[len(a):]
+
+    def resnet(prefix: str, rest: str) -> str:
+        for a, b in _RESNET.items():
+            if rest.startswith(a):
+                return prefix + b + rest[len(a):]
+        raise KeyError(key)
+
+    part, idx, rest = k.split(".", 2)
+    if part == "middle":
+        if int(idx) == 1:
+            return "mid_block.attentions.0." + rest
+        return resnet(f"mid_block.resnets.{int(idx) // 2}.", rest)
+    if part == "downsamples":  # downsamples.<stage>.downsamples.<j>.*: two resnets, then the downsampler
+        _, j, rest = rest.split(".", 2)
+        if int(j) == 2:
+            return f"down_blocks.{idx}.downsamplers.0.{rest}"
+        return resnet(f"down_blocks.{idx}.resnets.{j}.", rest)
+    raise KeyError(key)
+
+
+def avg_down(x, out_ch: int, factor_t: int):
+    """Wan 2.2 AvgDown3D for one frame, 2x spatial: each channel's 2x2 mean.
+    With a temporal factor of 2 the one frame is padded with a zero frame in
+    front and every (channel, time) pair is an output channel, so the output
+    alternates a zero channel and a pooled one. No weights.
+    x: [B, C, H, W] -> [B, out_ch, H/2, W/2]."""
+    from max.graph import ops
+
+    b, c, h, w = x.shape
+    assert out_ch == int(c) * factor_t, (out_ch, c, factor_t)  # groups of 2x2: one (channel, time) each
+    h2, w2 = h // 2, w // 2
+    x = ops.permute(ops.reshape(x.rebind([b, c, h2 * 2, w2 * 2]), [b, c, h2, 2, w2, 2]), [0, 1, 2, 4, 3, 5])
+    x = ops.reshape(ops.mean(ops.reshape(x, [b, c, h2, w2, 4]), axis=-1), [b, c, h2, w2])
+    if factor_t == 1:
+        return x
+    return ops.reshape(ops.stack([x * 0, x], axis=2), [b, out_ch, h2, w2])
+
+
+class VAEEncoder:
+    """Qwen-Image 2.1 VAE encoder: image [H, W, 3] in [0, 1] (H, W multiples
+    of 16) -> latent [1, 64, H/16, W/16], the distribution's mean as ComfyUI's
+    VAEEncode returns it. The VAE takes RGBA; alpha is opaque."""
+
+    def __init__(self, ckpt: Path, dev, dtype=None) -> None:
+        from max.dtype import DType
+        from max.engine import InferenceSession
+        from max.graph import DeviceRef, Graph, TensorType, ops
+        from max.nn.conv import Conv2d
+        from max.nn.layer import LayerList, Module
+        from max.pipelines.architectures.autoencoders.autoencoder_kl_qwen_image import (
+            DownBlock,
+            MidBlock,
+            NCHWRMSNorm,
+            _transform_decoder_weights,
+        )
+
+        t0 = time.monotonic()
+        dtype = dtype or DType.bfloat16
+        device = DeviceRef.from_device(dev)
+
+        def conv(k, n_in, n_out):
+            return Conv2d(kernel_size=k, in_channels=n_in, out_channels=n_out, dtype=dtype, padding=k // 2,
+                          device=device, has_bias=True, permute=True)
+
+        class Encoder(Module):
+            def __init__(self) -> None:
+                super().__init__()
+                d = VAE_ENC_DIMS
+                self.conv_in = conv(3, 4, d[0])
+                self.down_blocks = LayerList([
+                    DownBlock(d[i], d[i + 1], 2, add_downsample=i < 4, dtype=dtype, device=device)
+                    for i in range(5)])
+                self.mid_block = MidBlock(d[5], dtype=dtype, device=device)
+                self.norm_out = NCHWRMSNorm(d[5], dtype=dtype, device=device)
+                self.conv_out = conv(3, d[5], 128)
+                self.quant_conv = conv(1, 128, 128)
+
+            def stage(self, i: int, x):
+                y = self.down_blocks[i](x)
+                return y + avg_down(x, VAE_ENC_DIMS[i + 1], 2 if VAE_TIME_DOWN[i] else 1) if i < 4 else y + x
+
+            def __call__(self, x):
+                raise NotImplementedError  # run as the graphs below
+
+        raw = {}
+        for k, w in load_weights([Path(ckpt)]).items():
+            name = comfy_vae_encoder_key(k)
+            if name is not None:
+                raw[name] = w.data()
+        encoder = Encoder()
+        encoder.load_state_dict(_transform_decoder_weights(raw, dtype), weight_alignment=1, strict=True)
+
+        # Graphs per stage, as the decoder: the first stages hold 96 channels
+        # at full resolution.
+        def head(x):  # [384, H/8, W/8] -> the mean, 64 of quant_conv's 128 channels
+            x = encoder.mid_block(encoder.stage(4, encoder.stage(3, x)))
+            x = encoder.quant_conv(encoder.conv_out(ops.silu(encoder.norm_out(x))))
+            return ops.cast(x[:, :64], DType.float32)
+
+        stages = [(DType.float32, 4, lambda x: encoder.stage(0, encoder.conv_in(ops.cast(x, dtype)))),
+                  (dtype, VAE_ENC_DIMS[1], lambda x: encoder.stage(1, x)),
+                  (dtype, VAE_ENC_DIMS[2], lambda x: encoder.stage(2, x)),
+                  (dtype, VAE_ENC_DIMS[3], head)]
+        session = InferenceSession(devices=[dev])
+        weights = encoder.state_dict()
+        self.stages = []
+        for i, (in_dtype, ch, fn) in enumerate(stages):
+            with Graph(f"qwen21_vae_encoder_{i}", input_types=(
+                    TensorType(in_dtype, ["batch", ch, "height", "width"], device=device),)) as g:
+                g.output(fn(g.inputs[0].tensor))
+            self.stages.append(session.load(g, weights_registry=weights))
+        self.dev = dev
+        print(f"VAE encoder ready in {time.monotonic() - t0:.1f}s")
+
+    def encode(self, image: np.ndarray, vae_space: bool = False) -> np.ndarray:
+        """Float image [H, W, 3] in [0, 1] -> model-space latent (`vae_space`:
+        as the VAE returns it, before `latent_in`)."""
+        from max.driver import Buffer
+
+        h, w, _ = image.shape
+        if h % 16 or w % 16:
+            raise ValueError(f"image {w}x{h}: sides must be multiples of 16")
+        x = np.ones((1, 4, h, w), dtype=np.float32)  # alpha 1: 2 * 1 - 1
+        x[0, :3] = image.transpose(2, 0, 1) * 2.0 - 1.0
+        buf = Buffer.from_numpy(x).to(self.dev)
+        for stage in self.stages:
+            buf = stage.execute(buf)[0]
+        z = buf.to_numpy()
+        return z if vae_space else latent_in(z)

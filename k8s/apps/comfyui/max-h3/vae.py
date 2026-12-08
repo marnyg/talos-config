@@ -15,6 +15,12 @@ The block is compiled with its weights as inputs (stream.py): the decoder
 is 0.8 GB and the DiT leaves less than that at 2048^2. BF16 where ComfyUI
 runs fp16; the embedding and the output head are FP32.
 
+The encoder (`VAEEncoder`, reference images, talos-config-e6rx.17) is the
+other half of that file: a causal 3D conv net which for one frame is a 2D
+one (a conv's last temporal slice), GroupNorm + SiLU, reflect padding, four
+2x downsamples, also over 256 px tiles; ComfyUI conditions on a posterior
+sample drawn with torch's seed-42 noise, reproduced here.
+
 talos-config-e6rx.12.
 """
 from __future__ import annotations
@@ -334,3 +340,193 @@ class VAEDecoder:
         image = np.clip(image * PIXEL_STD[:, None, None] + PIXEL_MEAN[:, None, None], 0.0, 1.0)
         self.times["total"] = time.monotonic() - t0
         return np.ascontiguousarray(image.transpose(1, 2, 0))
+
+
+# ---- encoder (reference images) ---------------------------------------------
+
+ENC_CH = (128, 256, 256, 512, 512, 1024)  # a level's width; levels 0-3 end in a 2x downsample
+ENC_DOWN = 4
+ENCODE_SEED = 42  # comfy/ldm/minimax/vae.py IMAGE_ENCODE_SEED
+
+
+def torch_randn(seed: int, shape) -> np.ndarray:
+    """torch.randn(shape, generator=torch.Generator().manual_seed(seed)) on
+    the CPU in float32, for 16 values or more: MT19937 seeded as torch seeds
+    it, a 24-bit uniform per value, then Box-Muller over blocks of 16 (value
+    j with value j + 8); a tail shorter than 16 redraws the last 16."""
+    n = int(np.prod(shape))
+    if n < 16:
+        raise ValueError("torch draws fewer than 16 values another way")
+    state = np.random.RandomState(seed)
+
+    def uniform(count: int) -> np.ndarray:
+        raw = state.randint(0, 2**32, size=count, dtype=np.uint64).astype(np.uint32)
+        return (raw & np.uint32((1 << 24) - 1)).astype(np.float32) * np.float32(2.0**-24)
+
+    def box_muller(block: np.ndarray) -> None:
+        radius = np.sqrt(np.float32(-2.0) * np.log(np.float32(1.0) - block[:, :8]))
+        theta = np.float32(2.0 * math.pi) * block[:, 8:]
+        block[:, :8], block[:, 8:] = radius * np.cos(theta), radius * np.sin(theta)
+
+    out = uniform(n)
+    box_muller(out[:n - n % 16].reshape(-1, 16))
+    if n % 16:
+        out[n - 16:] = uniform(16)
+        box_muller(out[n - 16:].reshape(1, 16))
+    return out.reshape(shape)
+
+
+def blend_moments(tiles: np.ndarray, height: int, width: int) -> np.ndarray:
+    """MiniMaxH3VideoVAE.tiled_encode's assembly: `tiles` [rows * cols, C, 16, 16]
+    in row-major order -> [C, height / 16, width / 16]. Unlike the decoder's
+    canvas, a tile blends against its neighbours as they were encoded."""
+    y_idx, y_overlap = split_tiles(height)
+    x_idx, x_overlap = split_tiles(width)
+    y_overlap, x_overlap = [o // PATCH for o in y_overlap], [o // PATCH for o in x_overlap]
+    cols = len(x_idx)
+    rows = []
+    for i in range(len(y_idx)):
+        row = []
+        for j in range(cols):
+            tile = tiles[i * cols + j]
+            if i > 0:
+                tile = _blend(tiles[(i - 1) * cols + j], tile, y_overlap[i - 1], axis=-2)
+            if j > 0:
+                tile = _blend(tiles[i * cols + j - 1], tile, x_overlap[j - 1], axis=-1)
+            if i < len(y_idx) - 1:
+                tile = tile[:, :-y_overlap[i], :]
+            if j < cols - 1:
+                tile = tile[:, :, :-x_overlap[j]]
+            row.append(tile)
+        rows.append(np.concatenate(row, axis=-1))
+    return np.concatenate(rows, axis=-2)
+
+
+class VAEEncoder:
+    """Float image [H, W, 3] in [0, 1] (H, W multiples of 16, 256 or more)
+    -> H3 Image latent [1, 24, 1, H / 16, W / 16], normalized as the DiT
+    takes it and `VAEDecoder.decode` does (ComfyUI's VAEEncode)."""
+
+    def __init__(self, ckpt: Path, dev, dtype: DType = BF16, batch: int = 4) -> None:
+        from max.engine import InferenceSession
+        from max.graph import DeviceRef, Graph, ops
+        from max.graph import TensorType as GraphTensorType
+        from max.nn.conv import Conv2d
+        from max.nn.layer import LayerList
+        from max.nn.layer import Module as GraphModule
+        from max.nn.norm.group_norm import GroupNorm
+
+        t0 = time.monotonic()
+        self.dev, self.batch = dev, batch
+        device = DeviceRef.from_device(dev)
+        size = TILE * PATCH
+
+        def conv(k: int, n_in: int, n_out: int, stride: int = 1):
+            return Conv2d(kernel_size=k, in_channels=n_in, out_channels=n_out, dtype=dtype, stride=stride,
+                          padding=0, device=device, has_bias=True, permute=True)
+
+        def norm(n: int):
+            return GroupNorm(32, n, eps=1e-6, device=device)
+
+        def reflect(x, top: int, bottom: int, left: int, right: int):
+            return ops.pad(x, [0, 0, 0, 0, top, bottom, left, right], mode="reflect")
+
+        def norm_conv(norm, conv, x):  # CausalConv3d(x, pre_norm=norm) for a 3x3 kernel
+            return conv(reflect(ops.silu(norm(x)), 1, 1, 1, 1))
+
+        class Res(GraphModule):
+            def __init__(self, n_in: int, n_out: int) -> None:
+                super().__init__()
+                self.norm1, self.conv1 = norm(n_in), conv(3, n_in, n_out)
+                self.norm2, self.conv2 = norm(n_out), conv(3, n_out, n_out)
+                self.shortcut = n_in != n_out
+                if self.shortcut:
+                    self.nin_shortcut = conv(1, n_in, n_out)
+
+            def __call__(self, x):
+                h = norm_conv(self.norm1, self.conv1, x)
+                if self.shortcut:
+                    x = self.nin_shortcut(x)
+                return norm_conv(self.norm2, self.conv2, h) + x
+
+        class Down(GraphModule):
+            def __init__(self, n: int) -> None:
+                super().__init__()
+                self.conv = conv(3, n, n, stride=2)
+
+            def __call__(self, x):
+                return self.conv(reflect(x, 0, 1, 0, 1))
+
+        class Level(GraphModule):
+            def __init__(self, n_in: int, n_out: int, down: bool) -> None:
+                super().__init__()
+                self.block = LayerList([Res(n_in, n_out), Res(n_out, n_out)])
+                self.down = down
+                if down:
+                    self.downsample = Down(n_out)
+
+            def __call__(self, x):
+                x = self.block[1](self.block[0](x))
+                return self.downsample(x) if self.down else x
+
+        class Encoder(GraphModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.conv_in = conv(3, 3, ENC_CH[0])
+                self.down = LayerList([Level(ENC_CH[max(i - 1, 0)], n, i < ENC_DOWN) for i, n in enumerate(ENC_CH)])
+                self.norm_out, self.conv_out = norm(ENC_CH[-1]), conv(3, ENC_CH[-1], 48)
+
+            def __call__(self, x):
+                x = self.conv_in(reflect(x, 1, 1, 1, 1))
+                for level in self.down:
+                    x = level(x)
+                return norm_conv(self.norm_out, self.conv_out, x)
+
+        class Net(GraphModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.encoder, self.quant_conv = Encoder(), conv(1, 48, 48)
+
+            def __call__(self, x):
+                return ops.cast(self.quant_conv(self.encoder(ops.cast(x, dtype))), FP32)
+
+        weights = {}
+        for key, w in load_weights([Path(ckpt)]).items():
+            if not key.startswith(("encoder.", "quant_conv.")):
+                continue
+            value = np.array(w.data().to_buffer().to_numpy(), dtype=np.float32)
+            if value.ndim == 5:  # one frame: the causal padding is zeros, only the last temporal slice sees it
+                value = value[:, :, -1]
+            data = WeightData.from_numpy(np.ascontiguousarray(value), key)
+            weights[key] = data if ".norm" in key or dtype == FP32 else data.astype(dtype)
+        net = Net()
+        net.load_state_dict(weights, weight_alignment=1, strict=True)
+        with Graph("h3_vae_encoder", input_types=(GraphTensorType(FP32, ["tiles", 3, size, size], device=device),)) as g:
+            g.output(net(g.inputs[0].tensor))
+        self.model = InferenceSession(devices=[dev]).load(g, weights_registry=net.state_dict())
+        self.times: dict[str, float] = {}
+        print(f"VAE encoder ready in {time.monotonic() - t0:.1f}s", flush=True)
+
+    def moments(self, image: np.ndarray) -> np.ndarray:
+        """[H, W, 3] in [0, 1] -> the posterior's [48, H / 16, W / 16]: mean, log variance."""
+        height, width, _ = image.shape
+        size = TILE * PATCH
+        if height % PATCH or width % PATCH or min(height, width) < size:
+            raise ValueError(f"image {width}x{height}: sides must be multiples of {PATCH}, {size} or more")
+        x = ((image - PIXEL_MEAN) / PIXEL_STD).transpose(2, 0, 1)
+        ys, xs = split_tiles(height)[0], split_tiles(width)[0]
+        tiles = np.ascontiguousarray(np.stack([x[:, y:y + size, c:c + size] for y in ys for c in xs]), dtype=np.float32)
+        out = []
+        for i in range(0, len(tiles), self.batch):
+            out.append(self.model.execute(Buffer.from_numpy(tiles[i:i + self.batch]).to(self.dev))[0].to_numpy())
+        return blend_moments(np.concatenate(out), height, width)
+
+    def encode(self, image: np.ndarray) -> np.ndarray:
+        t0 = time.monotonic()
+        moments = self.moments(image)
+        mean, logvar = moments[:24], moments[24:]
+        noise = torch_randn(ENCODE_SEED, (1, 24, 1, *mean.shape[-2:]))[0, :, 0]
+        z = mean + np.exp(np.float32(0.5) * np.clip(logvar, -30.0, 20.0)) * noise
+        z = (z - LATENTS_MEAN[:, None, None]) / LATENTS_STD[:, None, None]
+        self.times["total"] = time.monotonic() - t0
+        return np.ascontiguousarray(z[None, :, None], dtype=np.float32)

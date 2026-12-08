@@ -8,6 +8,7 @@
 | `gallery.py` | images on disk: listing, delete, tags |
 | `adapters.py` | what a LoRA / LoKr file is, from its safetensors header (no MAX) |
 | `nvfp4.py` | NVFP4 weights for MAX; checkpoints stored nibble-swapped (`talos-config-m8xe`) |
+| `ref_vae_encode.py` | ComfyUI's VAEEncode of an image with any of the three VAEs (ComfyUI venv): what the `test_vae_encoder.py` of each port compares to |
 
 ## Playground (`talos-config-e6rx.14`)
 
@@ -139,3 +140,53 @@ Found while porting, 2026-12-05:
   desktop holding ~1.75 GiB instead of ~1.55 the pool is 13.25 GiB (95% of
   what is free, in 256 MB pages) and a new prompt failed once at 1024x1536;
   the next job started a process with 13.5 and ran.
+
+## Image input (`talos-config-e6rx.16` to `.23`)
+
+The three ports are text to image. What an image as input needs, and where
+it stands (2026-12-06):
+
+| Piece | |
+|---|---|
+| VAE encoders (`e6rx.17`) | done, below |
+| Qwen3-VL vision tower in the three text encoders (`e6rx.16`) | open |
+| Qwen-Image 2.1 edit (`e6rx.19`), H3 Image edit (`e6rx.20`), Krea 2 style reference (`e6rx.21`) | open, each needs both of the above |
+| playground upload (`e6rx.18`), plain img2img (`e6rx.22`) | open |
+| H3 video on MAX (`e6rx.23`) | spike; a 16 GB DiT on a 16 GB card without offload. If memory blocks it, it waits for MAX to offload |
+
+### VAE encoders (`e6rx.17`)
+
+`VAEEncoder` beside each `VAEDecoder`: image `[H, W, 3]` in `[0, 1]` to
+the latent the DiT takes.
+
+- Krea 2 (`max-krea2/pipeline.py`): MAX's own `QwenImageEncoder3d` with
+  ComfyUI's key names mapped, three graphs.
+- Qwen-Image 2.1 (`max-qwen21/pipeline.py`): the Wan 2.2 layout for one
+  frame, MAX's Qwen-Image blocks plus the "AvgDown" shortcut around each
+  downsampling stage (`avg_down`: 2x2 mean; with a temporal factor every
+  other output channel is the zero frame in front). RGBA in, alpha opaque.
+- H3 Image (`max-h3/vae.py`): the causal 3D conv encoder as a 2D one (a
+  conv's last temporal slice), GroupNorm + SiLU, reflect padding. ComfyUI
+  encodes it in 256 px tiles and blends the moments, so the graph has one
+  shape; and it conditions on a posterior sample drawn with torch's seed-42
+  noise, which `vae.torch_randn` reproduces (4.8e-7 from torch). The
+  sample's noise is 2.6% of the mean by itself.
+
+Relative error of the latent, one 1024x768 image, RTX 5070 Ti:
+
+| | MAX BF16 vs ComfyUI as it runs | MAX FP32 vs ComfyUI FP32 | ComfyUI as it runs vs its FP32 | warm |
+|---|---|---|---|---|
+| Krea 2 (ComfyUI: BF16) | 0.40% | 0.09% | 0.52% | 0.11 s |
+| Qwen-Image 2.1 (BF16) | 1.82% | 0.16% | 2.11% | 0.13 s |
+| H3 Image (FP16), the posterior's mean | 1.94% | 0.29% | 0.49% | 0.30 s |
+
+So the ports are right to FP32, and BF16 costs what it costs ComfyUI,
+except for H3, where ComfyUI's FP16 is 4x closer than BF16 (`VAEEncoder`
+takes the dtype; FP32 doubles the weights, 0.34 GB to 0.68 GB for H3).
+A first compile takes 1 to 2.5 minutes, then MAX's cache has it.
+
+```sh
+~/disks/1TB-2024/ai/venv/bin/python ref_vae_encode.py --vae qwen_image_2.1_vae_bf16 \
+    --image in.png --width 1024 --height 768 --out /tmp/q21-vae-enc.npz    # --fp32
+(cd ../max-qwen21 && ./run.sh test_vae_encoder.py --ref /tmp/q21-vae-enc.npz)  # --fp32
+```

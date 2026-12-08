@@ -7,8 +7,9 @@ Mirrors what ComfyUI v0.45.5 does for the bench.py krea2_turbo graph:
   model output is the velocity, so an Euler step is x += v * (s' - s).
 - latent format: Wan 2.1 (16 channels, per-channel mean/std).
 - VAE: the Qwen-Image VAE (Wan 2.1 architecture) from MAX's own
-  `autoencoder_kl_qwen_image`, decoder only, with ComfyUI's checkpoint
-  names mapped onto the diffusers names MAX expects.
+  `autoencoder_kl_qwen_image`, with ComfyUI's checkpoint names mapped onto
+  the diffusers names MAX expects. The encoder is for reference images
+  (talos-config-e6rx.17).
 
 Talos spike talos-config-j1kd, task talos-config-02g7.
 """
@@ -40,6 +41,11 @@ LATENTS_STD = np.array([
 def latent_out(latent: np.ndarray) -> np.ndarray:
     """Wan21.process_out: model-space latent -> VAE-space latent."""
     return latent * LATENTS_STD + LATENTS_MEAN
+
+
+def latent_in(latent: np.ndarray) -> np.ndarray:
+    """Wan21.process_in: VAE-space latent -> model-space latent."""
+    return (latent - LATENTS_MEAN) / LATENTS_STD
 
 
 # ---- sampler -------------------------------------------------------------
@@ -286,3 +292,101 @@ class VAEDecoder:
 
     def decode(self, latent: np.ndarray) -> np.ndarray:
         return (self.decode_float(latent) * 255.0).round().clip(0, 255).astype(np.uint8)
+
+
+# ---- VAE encoder (reference images) -----------------------------------------
+
+
+def comfy_vae_encoder_key(key: str) -> str | None:
+    """ComfyUI/Wan VAE checkpoint name -> MAX QwenImageEncoder3d name (None: unused)."""
+    if key.startswith("conv1."):
+        return "quant_conv." + key[len("conv1."):]
+    if not key.startswith("encoder.") or ".time_conv." in key:
+        return None  # decoder; time_conv never runs for a single image
+    k = key[len("encoder."):]
+    for a, b in (("conv1.", "conv_in."), ("head.0.", "norm_out."), ("head.2.", "conv_out.")):
+        if k.startswith(a):
+            return b + k[len(a):]
+
+    def resnet(prefix: str, rest: str) -> str:
+        for a, b in _RESNET.items():
+            if rest.startswith(a):
+                return prefix + b + rest[len(a):]
+        raise KeyError(key)
+
+    part, idx, rest = k.split(".", 2)
+    idx = int(idx)
+    if part == "middle":
+        if idx == 1:
+            return "mid_block.attentions.0." + rest
+        return resnet(f"mid_block.resnets.{idx // 2}.", rest)
+    if part == "downsamples":  # one flat list: two resnets a level, a downsampler after each but the last
+        if rest.startswith("resample."):
+            return f"down_blocks.{idx}.{rest}"
+        return resnet(f"down_blocks.{idx}.", rest)
+    raise KeyError(key)
+
+
+class VAEEncoder:
+    """Qwen-Image VAE encoder, T=1: image [H, W, 3] in [0, 1] (H, W multiples
+    of 8) -> latent [1, 16, H/8, W/8], the distribution's mean as ComfyUI's
+    VAEEncode returns it."""
+
+    def __init__(self, ckpt: Path, dev, dtype: DType = DType.bfloat16) -> None:
+        from max.pipelines.architectures.autoencoders.autoencoder_kl_qwen_image import (
+            QwenImageEncoder3d,
+            _transform_decoder_weights,
+        )
+        from max.pipelines.architectures.autoencoders.model_config import (
+            AutoencoderKLQwenImageConfigBase,
+        )
+
+        t0 = time.monotonic()
+        raw = {}
+        for k, w in load_weights([Path(ckpt)]).items():
+            name = comfy_vae_encoder_key(k)
+            if name is not None:
+                raw[name] = w.data()
+        device = DeviceRef.from_device(dev)
+        encoder = QwenImageEncoder3d(AutoencoderKLQwenImageConfigBase(device=device, dtype=dtype))
+        encoder.load_state_dict(_transform_decoder_weights(raw, dtype), weight_alignment=1, strict=True)
+        blocks = list(encoder.down_blocks)  # 96, 96, down | 192, 192, down | 384, 384, down | 384, 384
+
+        def run(x, layers):
+            for layer in layers:
+                x = layer(x)
+            return x
+
+        def head(x):  # [B, 192, H/4, W/4] -> the mean, 16 of quant_conv's 32 channels
+            x = encoder.mid_block(run(x, blocks[6:]))
+            x = encoder.quant_conv(encoder.conv_out(ops.silu(encoder.norm_out(x))))
+            return ops.cast(x[:, :16], DType.float32)
+
+        # Graphs per level, as the decoder: the first holds 96 channels at full resolution.
+        stages = [(DType.float32, 3, lambda x: run(encoder.conv_in(ops.cast(x, dtype)), blocks[:3])),
+                  (dtype, 96, lambda x: run(x, blocks[3:6])), (dtype, 192, head)]
+        session = InferenceSession(devices=[dev])
+        weights = encoder.state_dict()
+        self.stages = []
+        for i, (in_dtype, ch, fn) in enumerate(stages):
+            with Graph(f"krea2_vae_encoder_{i}", input_types=(
+                    TensorType(in_dtype, ["batch", ch, "height", "width"], device=device),)) as g:
+                g.output(fn(g.inputs[0].tensor))
+            self.stages.append(session.load(g, weights_registry=weights))
+        self.dev = dev
+        print(f"VAE encoder ready in {time.monotonic() - t0:.1f}s")
+
+    def encode(self, image: np.ndarray, vae_space: bool = False) -> np.ndarray:
+        """Float image [H, W, 3] in [0, 1] -> model-space latent (`vae_space`:
+        as the VAE returns it, before `latent_in`)."""
+        from max.driver import Buffer
+
+        h, w, _ = image.shape
+        if h % 8 or w % 8:
+            raise ValueError(f"image {w}x{h}: sides must be multiples of 8")
+        x = np.ascontiguousarray(image.transpose(2, 0, 1)[None] * 2.0 - 1.0, dtype=np.float32)
+        buf = Buffer.from_numpy(x).to(self.dev)
+        for stage in self.stages:
+            buf = stage.execute(buf)[0]
+        z = buf.to_numpy()
+        return z if vae_space else latent_in(z)

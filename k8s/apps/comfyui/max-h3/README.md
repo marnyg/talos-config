@@ -600,6 +600,9 @@ their DiTs the same way (5.8 and 3.3 GiB of codes).
   once the checkpoint is in the page cache.
 - `vae.py`: the MiniMax-H3-Image VAE decoder, 24 blocks over 256 px tiles
   with ComfyUI's blending. Against ComfyUI: 57 dB PSNR on a 2048² image.
+- `vae.VAEEncoder`, for reference images:
+  [max-common](../max-common/README.md#vae-encoders-e6rx17). `run.sh` now
+  puts cuDNN on the library path for its convolutions, as max-krea2's does.
 - `pipeline.render`: one model resident at a time (text, then DiT, then
   VAE), in MAX's default pool. `generate.py --prompt ... --seed ...` runs
   it end to end, no ComfyUI. The playground's `h3_worker.py` keeps all

@@ -197,6 +197,9 @@ overlapping 768 px tiles feathered over 128 px (56 dB against untiled at
 0.98 s, but it asks for a 3.8 GB arena and evicts the text encoder even
 beside the merged DiT (2.3 GB to be had after a synchronize).
 
+`pipeline.VAEEncoder` is the other direction, for reference images:
+[max-common](../max-common/README.md#vae-encoders-e6rx17).
+
 ## Reproduce
 
 ```sh

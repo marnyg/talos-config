@@ -75,6 +75,8 @@ Pieces, each checked against ComfyUI v0.45.5 on the same prompt and noise:
   1.15; sigmas within 6e-8 of ComfyUI's) and Euler on the velocity;
   Wan 2.1 latent mean/std; MAX's own Qwen-Image VAE decoder with
   ComfyUI's key names mapped (PSNR **52 dB** on ComfyUI's latent).
+- `pipeline.VAEEncoder`, for reference images:
+  [max-common](../max-common/README.md#vae-encoders-e6rx17).
 - End to end against ComfyUI: final latent cosine **0.995**, image PSNR
   27.8 dB; the rest is the DiT's documented NVFP4 global-scale difference.
   The image is visibly the same picture.
