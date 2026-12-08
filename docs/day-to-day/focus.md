@@ -88,6 +88,9 @@ personal-projects workload riding the cluster, not a step toward the
 protocol.
 2026-11-30/12-01 on the same detour: H3 Image on MAX/Mojo at ComfyUI
 speed (`e6rx.10`: NVFP4, 2-step pDMD, INT8 attention; `max-h3/README.md`).
+2026-12-08: the MAX ports take an image: Qwen-Image 2.1 edits in the
+playground (`e6rx.16`-`.19`); H3 Image edit, Krea 2 style reference and
+the H3 video spike are open (`e6rx.20`, `.21`, `.23`).
 
 **Detour 2026-12-05, done:** the health archive (spike `ujfj`) — the
 Garmin watch's FIT files via Gadgetbridge + Syncthing into an

@@ -3,7 +3,35 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-06): playground keeps failed jobs (`e6rx.14`)
+## Last session (2026-12-08): images as input on MAX, Qwen-Image 2.1 edits (`e6rx.16`-`.19`)
+
+- **Qwen-Image 2.1 edits an image, end to end on MAX**, in the playground
+  ("image…", paste, or "edit" on a gallery image) and from
+  `max-qwen21/generate.py --image`. Against ComfyUI at 832x1248: final
+  latent cosine 0.9983, the same picture; 0.90 s a step (text to image
+  0.39 s), 3.0 s for 4 steps on the Turbo-merged checkpoint.
+  `max-qwen21/README.md`, "Edits".
+- What that took, all with parity tests against ComfyUI dumps: VAE
+  **encoders** for all three models (`e6rx.17`), Qwen3-VL's **vision
+  tower** with MRoPE and DeepStack in the 8B text encoder (`e6rx.16`,
+  `max-common/qwen3vl_vision.py`), the DiT with a **reference image** in
+  its sequence (`e6rx.19`), the playground's image input (`e6rx.18`).
+  Overview and numbers: `max-common/README.md`, "Image input".
+- The text encoder's graph changed (RoPE cos/sin and DeepStack are inputs
+  now): text-only parity re-measured, cosine 0.9987.
+- The playground on :8190 was restarted with it (it was idle, no jobs).
+- Not done: H3 Image edit (`e6rx.20`), Krea 2 style reference (`e6rx.21`),
+  plain img2img (`e6rx.22`), the H3 **video** spike (`e6rx.23`). Owner on
+  video: if memory blocks it, port what fits and wait for MAX to offload.
+- Known costs of an edit: every step recomputes the reference's rows
+  (ComfyUI caches the prefix's keys and values; here that is a second
+  graph and a second copy of the weights), and the text encoder does not
+  fit beside an edit at 1 MP, so a new prompt reloads it (~11 s).
+  A first edit with LoRAs beside Turbo compiles a graph (~5 min, once).
+- Only the 8B vision tower was run; the 4B and 32B configs are in the
+  file, untested.
+
+## Session before (2026-12-06): playground keeps failed jobs (`e6rx.14`)
 
 - A failed job leaves its `.png.json` (settings + `error`, no image) in
   the output folder; the gallery shows it as a failed entry with "reuse",
@@ -37,7 +65,7 @@
   the LoKr-capable model and still does not fit; nothing turns such a job down
   up front. Playground restarted 19:03 with it.
 
-## Session before (2026-12-05, evening): one MAX playground (`e6rx.14`)
+## Earlier (2026-12-05, evening): one MAX playground (`e6rx.14`)
 
 - **The three webapps are one**: `k8s/apps/comfyui/max-common/playground.py`
   (+ `playground.html`, `models.py`, `worker.py`), `./run.sh playground.py`,
@@ -108,8 +136,12 @@
 
 ## Suggested next steps
 
-1. Owner: use the playground for a while; close `e6rx.14`, `wt50`, `m8xe`,
-   `e6rx.11`/`.12`.
+1. Owner: use the playground for a while, edits included; close `e6rx.14`,
+   `wt50`, `m8xe`, `e6rx.11`/`.12`, and `e6rx.16`-`.19` if the edits hold up.
+1. H3 Image edit (`e6rx.20`): the VAE encoder and the DiT's reference
+   layout exist; the 32B text tower needs the vision tower spliced in
+   (`text.py` streams its layers), and memory at 2048² is the question.
+   Then Krea 2 style reference (`e6rx.21`), then the video spike (`e6rx.23`).
 2. Streamed text encoder for krea2 (`otte`), parity against the current one.
 3. Move `ai/` (or just `cache/max-nvfp4`) to NVMe if space allows: cold
    loads are bound by the SATA SSD's ~200 MB/s (`e6rx.7`).
