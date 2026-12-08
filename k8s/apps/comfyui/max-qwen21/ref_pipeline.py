@@ -16,6 +16,17 @@ compared against:
                                 already applied QwenImage21.process_out)
   image_f   [H, W, C] float, image [H, W, 3] uint8 (also written as PNG)
 
+With --image (an edit: the image goes to the text encoder's vision tower
+and, VAE-encoded, into the DiT's sequence at its slot in the text; the
+output takes the reference's size):
+
+  ref_image   [h, w, 3] float     the reference as resized (--resolution)
+  ref_latent  [1, 64, h/16, w/16] its latent in model space, as the DiT gets it
+  image_slots [1]                 text rows in front of it
+  vision_patches, vision_grid, vision_merged, vision_deepstack
+                                  the vision tower's input and outputs
+  embeds, position_ids            the language model's input rows and MRoPE ids
+
     ~/disks/1TB-2024/ai/venv/bin/python ref_pipeline.py --out /tmp/q21-e2e.npz
 """
 import argparse
@@ -41,6 +52,8 @@ ap.add_argument("--lora-mode", choices=("exact", "bypass", "merge"), default="ex
                 help="exact: forward hooks, y += s * B @ A @ x on all 224 modules. bypass: "
                      "LoraLoaderBypassModelOnly, which in v0.45.5 skips the 64 gate_layer/proj adapters "
                      "of the fused gate_up. merge: LoraLoaderModelOnly, which requantizes NVFP4 weights")
+ap.add_argument("--image", help="reference image: an edit (TextEncodeQwenImage21 with the VAE and one image)")
+ap.add_argument("--resolution", type=int, default=1024, help="the node's: the reference is resized to about this squared")
 ap.add_argument("--cond-only", action="store_true", help="only encode the prompt (no DiT, no VAE)")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
@@ -69,11 +82,41 @@ out = {"seed": np.array(a.seed), "prompt": np.array(a.prompt)}
 
 t0 = time.monotonic()
 clip = comfy.sd.load_clip(ckpt_paths=[a.clip], clip_type=comfy.sd.CLIPType.QWEN_IMAGE)
-tokens = clip.tokenize(a.prompt, images=[], keep_vision=True, prevent_empty_text=True)  # TextEncodeQwenImage21
-positive = clip.encode_from_tokens_scheduled(tokens)
+if a.image:
+    from comfy_extras.nodes_qwen import TextEncodeQwenImage21
+
+    lm = clip.cond_stage_model.qwen3vl_8b.transformer
+    visual, visual_forward, lm_forward = lm.visual, lm.visual.forward, lm.model.forward
+
+    def record_visual(x, grid, **kw):
+        merged, deepstack = visual_forward(x, grid, **kw)
+        out.update(vision_patches=x.float().cpu().numpy(), vision_grid=grid.cpu().numpy(),
+                   vision_merged=merged.float().cpu().numpy(),
+                   vision_deepstack=torch.stack(deepstack).float().cpu().numpy())
+        return merged, deepstack
+
+    def record_lm(x, *args, embeds=None, position_ids=None, **kw):
+        if embeds is not None and position_ids is not None and "embeds" not in out:
+            out.update(embeds=embeds.float().cpu().numpy(), position_ids=position_ids.float().cpu().numpy())
+        return lm_forward(x, *args, embeds=embeds, position_ids=position_ids, **kw)
+
+    visual.forward, lm.model.forward = record_visual, record_lm
+    ref = torch.from_numpy(np.asarray(Image.open(a.image).convert("RGB"), dtype=np.float32) / 255.0)[None]
+    ref_vae = comfy.sd.VAE(sd=comfy.utils.load_torch_file(a.vae))
+    positive, _, edit_latent = TextEncodeQwenImage21.execute(
+        clip, a.prompt, "", vae=ref_vae, resolution=a.resolution, images={"image_1": ref}).result
+    a.height, a.width = edit_latent["samples"].shape[-2] * 16, edit_latent["samples"].shape[-1] * 16
+    out["image_slots"] = np.array(positive[0][1]["image_slots"])
+    # the node's resize, for the MAX side to start from the same pixels
+    out["ref_image"] = comfy.utils.common_upscale(ref.movedim(-1, 1), a.width, a.height, "lanczos",
+                                                  "disabled").movedim(1, -1)[0].numpy()
+    del ref_vae
+else:
+    tokens = clip.tokenize(a.prompt, images=[], keep_vision=True, prevent_empty_text=True)  # TextEncodeQwenImage21
+    positive = clip.encode_from_tokens_scheduled(tokens)
+    out["tokens"] = np.array([t[0] for t in tokens["qwen3vl_8b"][0]], dtype=np.int64)
 cond = positive[0][0]
 out["cond"] = cond.float().cpu().numpy()
-out["tokens"] = np.array([t[0] for t in tokens["qwen3vl_8b"][0]], dtype=np.int64)
 print(f"text encode: {time.monotonic() - t0:.1f}s cond {tuple(cond.shape)} extra {list(positive[0][1])}")
 del clip
 if a.cond_only:
@@ -81,6 +124,17 @@ if a.cond_only:
     sys.exit(0)
 
 model = comfy.sd.load_diffusion_model(a.unet)
+if a.image:
+    dit = model.model.diffusion_model
+    build_sequence = dit.build_sequence
+
+    def record_sequence(x, context, ref_latents, image_slots):
+        if "ref_latent" not in out:
+            out["ref_latent"] = ref_latents[0].float().cpu().numpy()
+            assert list(image_slots) == out["image_slots"].tolist(), image_slots
+        return build_sequence(x, context, ref_latents, image_slots)
+
+    dit.build_sequence = record_sequence
 
 
 def hook_lora(dit, lora_sd, strength):

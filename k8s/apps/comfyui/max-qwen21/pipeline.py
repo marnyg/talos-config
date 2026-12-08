@@ -96,12 +96,13 @@ def euler(velocity, x: np.ndarray, sigmas: np.ndarray, callback=None) -> np.ndar
 # ---- DiT -------------------------------------------------------------------
 
 def load_dit(ckpt: Path, dev, layers: int = 32, lora_rank: int = 0, w4a16: bool = False,
-             nibble_cache: Path | None = None):
+             nibble_cache: Path | None = None, refs: int = 0):
     """Compile Qwen21DiT on `dev`; returns the compiled callable.
 
     lora_rank > 0 adds the LoRA side path (qwen21.install_lora): this then
     returns (callable, lora.Packer) and the callable takes the packed LoRA
-    A and B after its five inputs. `nibble_cache`: a directory for an NVFP4
+    A and B after its other inputs. `refs=1` is the graph for an edit with
+    one reference image (three more inputs, see DiTVelocity). `nibble_cache`: a directory for an NVFP4
     checkpoint stored in MAX's nibble order (once), which saves the host
     copy of the codes MAX would keep (nvfp4.checkpoint).
     """
@@ -119,7 +120,7 @@ def load_dit(ckpt: Path, dev, layers: int = 32, lora_rank: int = 0, w4a16: bool 
         key = qwen21.lora_weight_key(qwen21.remap_key(k), bool(lora_rank))
         sd[key] = qwen21.prepare_weight(k, w.data(), w4a16, swapped)
     with F.lazy():
-        model = qwen21.Qwen21DiT(kinds, layers=layers, w4a16=w4a16)
+        model = qwen21.Qwen21DiT(kinds, layers=layers, w4a16=w4a16, refs=refs)
         layout = qwen21.install_lora(model, lora_rank) if lora_rank else {}
         model.to(dev)
     params = set(dict(model.parameters))
@@ -128,7 +129,7 @@ def load_dit(ckpt: Path, dev, layers: int = 32, lora_rank: int = 0, w4a16: bool 
                        f"unused {sorted(set(sd) - params)[:6]}")
     run = model.compile(*model.input_types(dev), weights=sd, custom_extensions=qwen21.KERNELS)
     quant = "+".join(sorted({v for k, v in kinds.items() if k.startswith("transformer_blocks.0.")}))
-    print(f"DiT ({quant}{' W4A16' if w4a16 else ''}, {layers} blocks"
+    print(f"DiT ({quant}{' W4A16' if w4a16 else ''}, {layers} blocks{', one reference' if refs else ''}"
           f"{f', LoRA rank {lora_rank}' if lora_rank else ''}) ready in {time.monotonic() - t0:.1f}s")
     if layout:
         import lora
@@ -138,17 +139,32 @@ def load_dit(ckpt: Path, dev, layers: int = 32, lora_rank: int = 0, w4a16: bool 
 
 
 class DiTVelocity:
-    """velocity(x, sigma) for the sampler: host latent in, host velocity out."""
+    """velocity(x, sigma) for the sampler: host latent in, host velocity out.
 
-    def __init__(self, run, dev, cond: np.ndarray, height: int, width: int, extra: tuple = ()) -> None:
+    `ref` (with a `load_dit(refs=1)` graph): a reference image's model-space
+    latent [1, 64, h, w], spliced into the text `slot` rows in (the text
+    encoder's image slot)."""
+
+    def __init__(self, run, dev, cond: np.ndarray, height: int, width: int, extra: tuple = (),
+                 ref: np.ndarray | None = None, slot: int = 0) -> None:
         from max.experimental.tensor import Tensor
 
         self._tensor, self.run, self.dev = Tensor, run, dev
         self.h, self.w = height, width
         cond = cond.reshape(-1, qwen21.TEXT_DIM)
-        cos, sin = qwen21.rope_tables(cond.shape[0], height, width)
+        self.refs: tuple = ()
+        if ref is None:
+            cos, sin = qwen21.rope_tables(cond.shape[0], height, width)
+        else:
+            if not 0 < slot < cond.shape[0]:
+                raise ValueError(f"image slot {slot}: text is expected on both sides of the reference")
+            rows = qwen21.to_rows(ref)
+            cos, sin = qwen21.rope_tables(cond.shape[0], height, width, ref=ref.shape[-2:], slot=slot)
+            self.refs = (self._gpu(rows), self._gpu(cond[slot:]),
+                         self._gpu(qwen21.prefix_bias(slot, len(rows), cond.shape[0] - slot)))
+            cond = cond[:slot]
         self.ctx, self.cos, self.sin = self._gpu(cond), self._gpu(cos), self._gpu(sin)
-        self.extra = tuple(extra)  # the packed LoRA A, B (device tensors)
+        self.extra = self.refs + tuple(extra)  # then the packed LoRA A, B (device tensors)
         self.times: list[float] = []
 
     def _gpu(self, arr):

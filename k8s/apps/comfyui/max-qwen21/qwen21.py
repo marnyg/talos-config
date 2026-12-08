@@ -1,7 +1,8 @@
 """Qwen-Image 2.1 DiT on Modular MAX (module v3 API).
 
-A port of ComfyUI's comfy/ldm/qwen_image21/model.py (v0.45.5), text-to-image
-path only: no reference latents, no ControlNet, batch 1. Parameter names
+A port of ComfyUI's comfy/ldm/qwen_image21/model.py (v0.45.5): text to
+image, and with `refs=1` an edit with one reference image (below); no
+ControlNet, batch 1. Parameter names
 follow the Comfy single-file checkpoints (the fused `img_mlp.gate_up` layout)
 so a state dict maps straight on; `remap_keys` renames the two nn.Sequential
 members.
@@ -21,6 +22,13 @@ How a projection runs is read from the checkpoint, per layer (`layer_kinds`):
 - FP8 (E4M3 + one scale): max-krea2's per-forward dequantization + cuBLAS;
 - BF16: a plain Linear.
 
+A reference image (`Qwen21DiT(refs=1)`, talos-config-e6rx.19) is its VAE
+latent spliced into the text at the slot the text encoder reports: rows
+[text | reference | text | image]. Reference rows are prefix rows as text is
+(t = 0, never sampled) and see everything up to their own end; text behind
+the reference sees it. Flash attention's causal mask has no offset, so those
+few text rows go through `masked_attention` with a bias from the host.
+
 The Mojo kernels are max-krea2's and max-h3's (`KERNELS`). The host computes
 what the graph does not need to learn: latent rows, the sinusoid timestep
 rows and the RoPE tables. Task talos-config-e6rx.13.
@@ -31,6 +39,7 @@ import json
 import math
 import sys
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import numpy as np
 from max.dtype import DType
@@ -194,6 +203,27 @@ class TimestepProjEmbeddings(Module[[Tensor], Tensor]):
         return self.timestep_embedder(x)
 
 
+class Prefix(NamedTuple):
+    """The rows in front of the target image: text, or with a reference
+    text | reference | text (all Dims)."""
+    text: Any                   # text rows in front (all of the text without a reference)
+    ref: Any = None             # reference rows
+    after: Any = None           # text rows behind the reference
+    bias: Tensor | None = None  # [after, text + ref + after] added to their scores: 0 up to the row itself, else -inf
+
+    @property
+    def rows(self):
+        return self.text if self.ref is None else self.text + self.ref + self.after
+
+
+def masked_attention(q: Tensor, k: Tensor, v: Tensor, bias: Tensor, scale: float) -> Tensor:
+    """q [1, n, H, D], k and v [1, m, H, D], bias [n, m] -> [1, n, H, D]:
+    the scores as a matrix, for a mask flash attention does not have."""
+    scores = F.permute(q[0], [1, 0, 2]) @ F.permute(k[0], [1, 2, 0])  # [H, n, m]
+    weights = F.softmax(scores.cast(FP32) * scale + bias, axis=-1).cast(BF16)
+    return F.unsqueeze(F.permute(weights @ F.permute(v[0], [1, 0, 2]), [1, 0, 2]), 0)
+
+
 class Attention(Module[..., Tensor]):
     def __init__(self, prefix: str, kinds: dict[str, str], w4a16: bool) -> None:
         for name in ("to_q", "to_k", "to_v", "to_out"):
@@ -201,8 +231,8 @@ class Attention(Module[..., Tensor]):
         self.norm_q = RMSNorm(HEAD_DIM)
         self.norm_k = RMSNorm(HEAD_DIM)
 
-    def forward(self, x: Tensor, txt_len, rope: tuple[Tensor, Tensor]) -> Tensor:
-        seq = x.shape[0]
+    def forward(self, x: Tensor, prefix: Prefix, rope: tuple[Tensor, Tensor]) -> Tensor:
+        seq, txt_len = x.shape[0], prefix.text
         q = F.reshape(self.to_q(x), [1, seq, HEADS, HEAD_DIM])
         k = F.reshape(self.to_k(x), [1, seq, HEADS, HEAD_DIM])
         v = F.reshape(self.to_v(x), [1, seq, HEADS, HEAD_DIM])
@@ -210,10 +240,21 @@ class Attention(Module[..., Tensor]):
         k = krea2.apply_rope(self.norm_k(k), *rope)
         scale = math.sqrt(1.0 / HEAD_DIM)
         # Block-causal: image rows see every key; text rows only earlier text.
-        out = flash_attention_gpu(q, k, v, mask_variant=MHAMaskVariant.NULL_MASK, scale=scale)
+        if prefix.ref is None:
+            out = flash_attention_gpu(q, k, v, mask_variant=MHAMaskVariant.NULL_MASK, scale=scale)
         txt = flash_attention_gpu(q[:, :txt_len], k[:, :txt_len], v[:, :txt_len],
                                   mask_variant=MHAMaskVariant.CAUSAL_MASK, scale=scale)
-        out = F.concat([txt, out[:, txt_len:]], axis=1)
+        if prefix.ref is None:
+            out = F.concat([txt, out[:, txt_len:]], axis=1)
+            return self.to_out(F.reshape(out, [seq, DIM]))
+        # text | reference | text | image: the reference sees up to its own
+        # end, the text behind it up to each row, the image everything.
+        end, rows = txt_len + prefix.ref, prefix.rows
+        ref = flash_attention_gpu(q[:, txt_len:end], k[:, :end], v[:, :end],
+                                  mask_variant=MHAMaskVariant.NULL_MASK, scale=scale)
+        after = masked_attention(q[:, end:rows], k[:, :rows], v[:, :rows], prefix.bias, scale)
+        img = flash_attention_gpu(q[:, rows:], k, v, mask_variant=MHAMaskVariant.NULL_MASK, scale=scale)
+        out = F.rebind(F.concat([txt, ref, after, img], axis=1), [1, seq, HEADS, HEAD_DIM])
         return self.to_out(F.reshape(out, [seq, DIM]))
 
 
@@ -234,9 +275,9 @@ class TransformerBlock(Module[..., Tensor]):
         self.attn = Attention(f"{prefix}.attn", kinds, w4a16)
         self.img_mlp = SwiGLUFeedForward(f"{prefix}.img_mlp", kinds, w4a16)
 
-    def forward(self, x: Tensor, mod: tuple[Tensor, ...], txt_len, rope: tuple[Tensor, Tensor]) -> Tensor:
+    def forward(self, x: Tensor, mod: tuple[Tensor, ...], prefix: Prefix, rope: tuple[Tensor, Tensor]) -> Tensor:
         scale1, gate1, scale2, gate2 = mod
-        x = x + self.attn(adaln(x, scale1), txt_len, rope) * gate1
+        x = x + self.attn(adaln(x, scale1), prefix, rope) * gate1
         return x + self.img_mlp(adaln(x, scale2)) * gate2
 
 
@@ -250,9 +291,13 @@ class LastLayer(Module[..., Tensor]):
 
 class Qwen21DiT(Module[..., Tensor]):
     """`kinds` is `layer_kinds(checkpoint)`; `w4a16` runs the NVFP4 block
-    projections weight-only (BF16 activations), for isolating W4A4 noise."""
+    projections weight-only (BF16 activations), for isolating W4A4 noise.
+    `refs`: reference images in the sequence, 0 or 1 (a graph each)."""
 
-    def __init__(self, kinds: dict[str, str], layers: int = 32, w4a16: bool = False) -> None:
+    def __init__(self, kinds: dict[str, str], layers: int = 32, w4a16: bool = False, refs: int = 0) -> None:
+        if refs not in (0, 1):
+            raise NotImplementedError("one reference image at most")
+        self.refs = refs
         self.lora_sizes: tuple[int, int] | None = None  # (A, B) flat input sizes once install_lora() ran
         self.img_in = make_linear(IN_CHANNELS, DIM, kinds["img_in"])
         self.txt_in = TextProjection(kinds)
@@ -270,14 +315,29 @@ class Qwen21DiT(Module[..., Tensor]):
             TensorType(FP32, [2, TIME_DIM], device),              # sinusoid of [t, 0]
             TensorType(FP32, ["seq_len", HEAD_DIM // 2], device),  # rope cos, text then image
             TensorType(FP32, ["seq_len", HEAD_DIM // 2], device),  # rope sin
-        ) + tuple(TensorType(BF16, [n], device) for n in (self.lora_sizes or ()))  # packed LoRA A, B
+        ) + ((
+            TensorType(FP32, ["ref_len", IN_CHANNELS], device),   # reference latent rows; `context` is the text in front
+            TensorType(FP32, ["after_len", TEXT_DIM], device),    # text encoder states behind the reference
+            TensorType(FP32, ["after_len", "prefix_len"], device),  # Prefix.bias
+        ) if self.refs else ()) + tuple(TensorType(BF16, [n], device) for n in (self.lora_sizes or ()))  # packed LoRA A, B
 
     def forward(self, img: Tensor, context: Tensor, temb: Tensor, rope_cos: Tensor, rope_sin: Tensor,
-                lora_a: Tensor | None = None, lora_b: Tensor | None = None) -> Tensor:
+                *rest: Tensor) -> Tensor:
+        ref, after, bias = rest[:3] if self.refs else (None, None, None)
+        lora_a, lora_b = rest[3 if self.refs else 0:] or (None, None)
         _LORA.update(a=lora_a, b=lora_b)  # read by LoraLinear while this traces
-        txt = self.txt_in(context.cast(BF16))
-        txt_len, img_len = txt.shape[0], img.shape[0]
-        x = F.concat([txt, self.img_in(img.cast(BF16))], axis=0)
+        img_len = img.shape[0]
+        if ref is None:
+            txt = self.txt_in(context.cast(BF16))
+            prefix = Prefix(txt.shape[0])
+            x = F.concat([txt, self.img_in(img.cast(BF16))], axis=0)
+        else:  # the text projection sees the text whole, as ComfyUI's does
+            rows = context.shape[0] + ref.shape[0] + after.shape[0]
+            prefix = Prefix(context.shape[0], ref.shape[0], after.shape[0], F.rebind(bias, [after.shape[0], rows]))
+            txt = self.txt_in(F.concat([context, after], axis=0).cast(BF16))
+            x = F.concat([txt[:prefix.text], self.img_in(ref.cast(BF16)), txt[prefix.text:],
+                          self.img_in(img.cast(BF16))], axis=0)
+        txt_len = prefix.rows
         x = F.rebind(x, [rope_cos.shape[0], DIM])
         # One modulation for every block. Row 0 is the sampled t (image
         # rows), row 1 is t = 0 (text rows); gates go through tanh.
@@ -290,7 +350,7 @@ class Qwen21DiT(Module[..., Tensor]):
 
         mod = tuple(F.rebind(rows(p), x.shape) for p in (scale1, F.tanh(gate1), scale2, F.tanh(gate2)))
         for block in self.transformer_blocks:
-            x = block(x, mod, txt_len, (rope_cos, rope_sin))
+            x = block(x, mod, prefix, (rope_cos, rope_sin))
         x = self.norm_out(x[txt_len:], temb[0:1])
         return self.proj_out(x).cast(FP32)
 
@@ -387,19 +447,43 @@ def timestep_rows(sigma: float) -> np.ndarray:
     return krea2.timestep_embedding(np.array([model_timestep(sigma), 0.0], dtype=np.float32), TIME_DIM)
 
 
-def rope_tables(txt_len: int, h: int, w: int, theta: float = 10000.0) -> tuple[np.ndarray, np.ndarray]:
-    """cos/sin [txt_len + h*w, 64]. Text token i sits at (i, i, i); the image
-    at index txt_len with rows and columns centred on 0."""
-    pos = np.empty((txt_len + h * w, 3), dtype=np.float64)
-    pos[:txt_len] = np.arange(txt_len, dtype=np.float64)[:, None]
-    ys, xs = np.meshgrid(np.arange(h) - (h - h // 2), np.arange(w) - (w - w // 2), indexing="ij")
-    pos[txt_len:, 0], pos[txt_len:, 1], pos[txt_len:, 2] = txt_len, ys.reshape(-1), xs.reshape(-1)
+def rope_tables(txt_len: int, h: int, w: int, theta: float = 10000.0,
+                ref: tuple[int, int] | None = None, slot: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """cos/sin [rows, 64]. Text token i sits at (i, i, i); the image at the
+    index behind the text with rows and columns centred on 0. A reference
+    (`ref`: its latent height and width) sits `slot` text rows in: rows are
+    then text | reference | text | image, the reference takes max(h, w)
+    indices, and its grid is centred on the image's (half a token where the
+    parities differ)."""
+    def grid(index: int, gh: int, gw: int) -> np.ndarray:
+        ys = np.arange(gh) - (gh - gh // 2) + 0.5 * (gh % 2 - h % 2)
+        xs = np.arange(gw) - (gw - gw // 2) + 0.5 * (gw % 2 - w % 2)
+        ys, xs = np.meshgrid(ys, xs, indexing="ij")
+        return np.stack([np.full(gh * gw, index, dtype=np.float64), ys.reshape(-1), xs.reshape(-1)], axis=-1)
+
+    def text(first: int, count: int) -> np.ndarray:
+        return np.repeat(np.arange(first, first + count, dtype=np.float64)[:, None], 3, axis=1)
+
+    if ref is None:
+        pos = np.concatenate([text(0, txt_len), grid(txt_len, h, w)])
+    else:
+        behind = slot + max(ref)
+        pos = np.concatenate([text(0, slot), grid(slot, *ref), text(behind, txt_len - slot),
+                              grid(behind + txt_len - slot, h, w)])
     ang = []
     for i, d in enumerate(AXES):
         omega = 1.0 / (theta ** np.linspace(0, (d - 2) / d, d // 2, dtype=np.float64))
         ang.append(pos[:, i:i + 1] * omega[None])
     ang = np.concatenate(ang, axis=-1)
     return np.cos(ang).astype(np.float32), np.sin(ang).astype(np.float32)
+
+
+def prefix_bias(slot: int, ref_len: int, after: int) -> np.ndarray:
+    """Prefix.bias: text row j behind the reference sees the `slot` rows of
+    text in front, the reference and the text up to itself."""
+    bias = np.full((after, slot + ref_len + after), -np.inf, dtype=np.float32)
+    bias[np.tril_indices(after, k=slot + ref_len, m=slot + ref_len + after)] = 0.0
+    return bias
 
 
 def to_rows(x: np.ndarray) -> np.ndarray:

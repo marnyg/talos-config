@@ -47,6 +47,8 @@ ap.add_argument("--lora", action="append", metavar="NAME[:STRENGTH]",
 ap.add_argument("--lora-rank", type=int, help="rank budget of the LoRA side path "
                 "(default: the LoRAs' ranks summed, rounded up to a multiple of 64)")
 ap.add_argument("--vae-only", action="store_true", help="decode the reference's final latent only")
+ap.add_argument("--ref-latent", action="store_true",
+                help="an edit on the --ref dump's conditioning, reference latent and image slot (DiT parity)")
 ap.add_argument("--out", required=True, help="output PNG")
 a = ap.parse_args()
 if a.lora is None:
@@ -89,7 +91,12 @@ if a.vae_only:
     raise SystemExit(0)
 
 t_start = time.monotonic()
-if a.cond:
+edit = {}
+if a.ref_latent:
+    cond = ref["cond"].astype(np.float32)
+    edit = dict(ref=ref["ref_latent"], slot=int(ref["image_slots"][0]))
+    a.height, a.width = ref["noise"].shape[-2] * 16, ref["noise"].shape[-1] * 16
+elif a.cond:
     cond = np.load(a.cond)["cond"].astype(np.float32)
 else:
     import text_encoder
@@ -126,16 +133,16 @@ if a.lora:
         loras.append((path, float(strength or 1.0)))
     import lora
 
-    run, packer = pipeline.load_dit(Path(a.ckpt), dev,
+    run, packer = pipeline.load_dit(Path(a.ckpt), dev, refs=len(edit) // 2,
                                     lora_rank=a.lora_rank or lora.budget([p for p, _ in loras]))
     bits, warnings = packer.pack(loras)
     for w in warnings:
         print("LoRA:", w)
     extra = tuple(packer.to_device(x, dev) for x in bits)
 else:
-    run = pipeline.load_dit(Path(a.ckpt), dev)
+    run = pipeline.load_dit(Path(a.ckpt), dev, refs=len(edit) // 2)
 vae = pipeline.VAEDecoder(Path(a.vae), dev)
-velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw, extra)
+velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw, extra, **edit)
 
 
 def report(i, x, denoised):
