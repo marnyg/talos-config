@@ -21,6 +21,9 @@
   page with their own wallet (not watched by the agent). Qwen-Image 2.1
   and H3 were not run by the agent.
 - A 🎲 beside the seed puts it back to -1.
+- **ADR-0053** (Proposed, for the owner to read and accept) records the
+  decision and what it rules out. The page now escapes what it puts into
+  `innerHTML` from an image's JSON (LoRA names, sizes, times).
 
 ## Session before (2026-12-08/09, the owner asleep for most of it): H3 Image edits, Krea 2 style reference, the video spike (`e6rx.20`, `.21`, `.23`)
 
