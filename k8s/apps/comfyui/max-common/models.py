@@ -354,12 +354,13 @@ class H3(Model):
             "and the first use of a size compiles the model for it (minutes once, then cached). A new prompt "
             "runs the text tower (cached per prompt on disk). With an image the prompt edits it; call it "
             "<Picture 1>, e.g. \"Replace the car in <Picture 1> with a red tram\". The result takes the image's "
-            "shape with the short side at 1024 or more, edits and text-to-image jobs are different model loads, "
-            "and each edit size compiles once too.")
+            "shape at about the selected size's pixel count, short side 1024 or more, 1536\u00b2 at most. A new "
+            "prompt or image costs about 10 s more than a re-roll (the model leaves the card for the text "
+            "tower and comes back), and edits and text-to-image jobs are different model loads.")
     SHIFT = 12.0  # MiniMaxH3SigmaShift: the 2-step pDMD recipe (talos-config-e6rx.10)
     edits = True
     EDIT_SHORT = 1024  # ComfyUI's node gives the DiT a reference with its short edge within 1024 to 2048
-    edit_pixels = 1024 * 1536  # what fits beside the text tower: max-h3/README.md, "Edits"
+    edit_pixels = 1536 * 1536  # 2048² does not fit, by 0.7 GiB: max-h3/README.md, "Memory, and what an edit costs"
 
     def parse_loras(self, selection: list) -> list[list]:
         return []

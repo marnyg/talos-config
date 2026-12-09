@@ -24,6 +24,7 @@ HOST = ("adaln_t_table", "rope.inv_freq", "final_layer.video_out.weight", "final
 INPUTS = ("visual", "context", "t_emb", "mod_indices", "target_indices", "rope_cos", "rope_sin",
           "pdd_weight", "pdd_bias")
 PER_STEP = (0, 2, 7, 8)  # visual, t_emb, PDD head; the rest is fixed for a prompt
+REFINER = ("condition_proj.", "token_refiner.")
 
 
 def bf16_round(x: np.ndarray) -> np.ndarray:
@@ -59,7 +60,9 @@ class DiT:
     `swapped`: `ckpt` is a `swapped_checkpoint` (below).
     `ref_hw`: the latent size of one reference image (an edit,
     talos-config-e6rx.20): its rows sit between the text and the target at
-    their own AdaLN time level, which makes it another graph.
+    their own AdaLN time level, which makes it another graph. That graph
+    is without the text refiner: `context` is `Refiner`'s output, and the
+    refiner's 1.5 GiB are room for the longer sequence.
     """
 
     def __init__(self, ckpt: Path, dev, latent_hw: tuple[int, int] = (128, 128), layers: int = 50,
@@ -67,11 +70,12 @@ class DiT:
                  swapped: bool = False, ref_hw: tuple[int, int] | None = None) -> None:
         t0 = time.monotonic()
         self.dev, self.latent_hw, self.ref_hw = dev, latent_hw, ref_hw
+        self.refined = ref_hw is not None
         weights = load_weights([Path(ckpt)])
         self.host = {k: np.array(weights[k].data().to_buffer().to_numpy(), copy=True) for k in HOST}
         sd = {}
         for key, value in weights.items():
-            if key in HOST or key.endswith(META):
+            if key in HOST or key.endswith(META) or (self.refined and key.startswith(REFINER)):
                 continue
             if key.startswith("blocks.") and int(key.split(".")[1]) >= layers:
                 continue
@@ -80,7 +84,7 @@ class DiT:
             else:
                 sd[key] = value.data()
         with F.lazy():
-            model = h3.H3ImageDiT(layers=layers, quant=quant, attn=attn)
+            model = h3.H3ImageDiT(layers=layers, quant=quant, attn=attn, refined=self.refined)
             model.to(dev)
         params = set(dict(model.parameters))
         if params ^ set(sd):
@@ -158,6 +162,30 @@ class DiT:
         return x
 
 
+class Refiner:
+    """The DiT's text refiner as a model of its own, for a `DiT` with a
+    reference: conditioning [1, rows, 5120] -> [1, rows, 5376]. Load it,
+    refine, let it go: 1.5 GiB that the card does not have beside that DiT."""
+
+    def __init__(self, ckpt: Path, dev) -> None:
+        t0 = time.monotonic()
+        self.dev = dev
+        sd = {k: v.data() for k, v in load_weights([Path(ckpt)]).items()
+              if k.startswith(REFINER) and not k.endswith(META)}
+        with F.lazy():
+            model = h3.TextRefiner()
+            model.to(dev)
+        params = set(dict(model.parameters))
+        if params ^ set(sd):
+            raise RuntimeError(f"missing {sorted(params - set(sd))[:6]} extra {sorted(set(sd) - params)[:6]}")
+        self.run = model.compile(*model.input_types(dev), weights=sd)
+        print(f"text refiner ready in {time.monotonic() - t0:.1f}s", flush=True)
+
+    def __call__(self, context: np.ndarray) -> np.ndarray:
+        rows = np.ascontiguousarray(context.reshape(-1, context.shape[-1]), dtype=np.float32)
+        return self.run(Tensor.from_dlpack(rows).to(self.dev)).to_numpy()[None]
+
+
 def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, height: int = 2048,
            steps: int = 2, shift: float = 12.0, attn: str = "int8", log=print, contexts: dict | None = None,
            progress=None) -> tuple[list[np.ndarray], list[dict], dict[str, np.ndarray]]:
@@ -177,7 +205,8 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
     prompt, the second through the VAE encoder (after the text encoder,
     before the DiT) into the DiT's sequence. "context" with "tags" and "ref"
     (the reference latent) stand in for either. The jobs get what was
-    computed under those names.
+    computed under those names; an edit's "context" ends up as the refined
+    rows its DiT takes (`Refiner`).
 
     `contexts` maps prompts to conditioning the caller already has; the
     returned dict adds the ones encoded here. `progress(stage, step)` is
@@ -216,6 +245,15 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
         gc.collect()
         dev.synchronize()
         log(f"text: {len(need) + len(pictures)} prompt(s) in {t_text:.1f}s; released")
+    if edits:
+        progress("text encoder")
+        refiner = Refiner(paths["dit"], dev)
+        for job in edits:
+            if job["context"].shape[-1] == text.HIDDEN:
+                job["conditioning"], job["context"] = job["context"], refiner(job["context"])
+        del refiner
+        gc.collect()
+        dev.synchronize()
     if any("ref" not in j for j in edits):
         from max.dtype import DType
 

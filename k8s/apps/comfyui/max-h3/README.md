@@ -508,9 +508,10 @@ and a 2-4 minute compile.
   Comfy's NVFP4 at 4352 tokens; attention is the remaining gap.
 - The full model fits a 16 GB card with about 1 GiB to spare and nothing
   offloaded; the 8 GB cards still cannot hold it.
-- Not ported: video, ref2va, reference images (`<Picture n>`, the vision
-  tower and DeepStack), iterative samplers other than Euler, LoRA at run
-  time (merged offline only), ControlNet. ComfyUI remains the tool for those.
+- Not ported: video, ref2va, more than one reference image, iterative
+  samplers other than Euler, LoRA at run time (merged offline only),
+  ControlNet. ComfyUI remains the tool for those. One reference image, an
+  edit, is [below](#edits-a-picture-in-the-prompt-and-in-the-sequence-talos-config-e6rx20).
 
 ## Playground: `h3_worker.py` (talos-config-e6rx.12)
 
@@ -595,7 +596,8 @@ their DiTs the same way (5.8 and 3.3 GiB of codes).
 
 - `text.py`: the Qwen3-VL-32B text tower, 50 layers, NVFP4 with W4A16
   matmuls (`kernels/h3_text.mojo` dequantizes ComfyUI's layout; the GEMM is
-  max-krea2's `krea2_matmul_bt`). Text-only prompts. Against ComfyUI: token
+  max-krea2's `krea2_matmul_bt`). Text-only prompts here; with a picture,
+  see "Edits" below. Against ComfyUI: token
   ids equal; layer 49 rel-L2 0.006, cosine 0.99999. A prompt takes ~1 s
   once the checkpoint is in the page cache.
 - `vae.py`: the MiniMax-H3-Image VAE decoder, 24 blocks over 256 px tiles
@@ -615,3 +617,119 @@ their DiTs the same way (5.8 and 3.3 GiB of codes).
 
 Measured 2026-12-01, 2048², 2 steps, two ComfyUI-conditioned prompts:
 text 47 s, sampling 1.3–1.6 s, decode 0.9 s per image.
+
+## Edits: a picture in the prompt and in the sequence (`talos-config-e6rx.20`)
+
+```sh
+./run.sh generate.py --image in.png --out /tmp/edit.png \
+    --prompt "Replace the red fox in <Picture 1> with a grey wolf wearing a red scarf"
+```
+
+ComfyUI's `MiniMaxH3ImageConditioning` with one image, on MAX end to end.
+The picture goes two ways, each at its own size (lanczos, sides multiples
+of 32; `text.vision_size`, `text.reference_size`):
+
+- **into the prompt**, short edge 1024 (`text.encode_edit`): the rows are
+  `Picture 1: `, `<|vision_start|>`, the vision tower's rows for the picture,
+  `<|vision_end|>`, the prompt; no chat template. The tower is the one under
+  `visual.` in the 32B checkpoint (27 blocks of 1152, the merger and
+  DeepStack's three, 1.1 GiB of BF16), [max-common's](../max-common/README.md#vision-tower-e6rx16)
+  with its weights as graph inputs, a block at a time (`vision_stream.py`).
+  The picture's rows count over three MRoPE axes, DeepStack's rows are added
+  after the first three layers, and all rows stay in the conditioning: a
+  1024² picture is 1024 of its 1061 rows. The vision block is tagged 0 for
+  the DiT's AdaLN (the visual modality), the text 1.
+- **into the DiT's sequence**, short edge within 1024 to 2048, through the
+  VAE encoder (FP32): rows text | reference | target (`pipeline.DiT(ref_hw=...)`,
+  `h3.packed_layout`). The reference rows sit one step along the first RoPE
+  axis in front of the target, at their own AdaLN time level (t = 0.999),
+  with 0.1% of noise mixed in, drawn from torch's generator seeded with the
+  sampler's seed (`h3.reference_rows`, `vae.torch_randn`: 1e-7 from ComfyUI's
+  rows). The output takes the reference's size unless told otherwise.
+
+**The edit's DiT graph is without the text refiner** (`h3.TextRefiner`,
+`pipeline.Refiner`): the refiner does not depend on the step, and its two
+blocks are 1.5 GiB of BF16 that the longer sequence needs as room. It runs
+once per prompt and picture, as a model of its own, and the DiT takes its
+rows. Text to image still has it in the graph.
+
+Against ComfyUI v0.45.5 (`ref_pipeline.py --image`, a 1024² picture, the
+2-step pDMD merge the playground runs, shift 12, seed 42; then
+`generate.py --ref`):
+
+| | |
+|---|---|
+| patches, MRoPE ids, tags, packed positions | equal |
+| vision tower, merged rows / DeepStack | 0.01% / 0.00%, 0.01%, 0.01% against ComfyUI with TF32 off; ComfyUI as it runs is 0.42% from that itself (its patch embedding is a Conv3d, cuDNN, TF32) |
+| reference latent | rel-L2 0.012, cosine 0.99993 |
+| conditioning | per row: median 1.4%; 15 to 29 of the 1061 rows above 10%, which is what the totals below are made of |
+| conditioning, all rows | rel-L2 0.03 to 0.13 from run to run (cosine 0.991 to 0.9999); ComfyUI with TF32 on and off: 0.058 (19 rows above 10%, the worst 3.7x its own norm) |
+| step 0 / final latent / image | cosine 0.980 / 0.973 / PSNR 22.0 dB |
+| ComfyUI's INT8 attention against its BF16 attention, same conditioning (`--attn-bf16`) | cosine 0.977 / 0.962 / 20.8 dB |
+| DiT alone on ComfyUI's conditioning and latent (`--ref-latent`, before the refiner moved out) | cosine 0.950 / 0.926 / 18.2 dB |
+
+So the port is as far from ComfyUI as ComfyUI is from itself with another
+attention kernel, which is the W4A4 two-step floor measured for text to
+image above; the pictures are the same edit (a wolf with a red scarf where
+the fox was, the snow and the twigs untouched).
+
+Two things that are not precision, found on the way:
+
+- **A few of the picture's rows are unstable in the 32B tower.** Layers 40
+  to 44 turn a 0.4% difference of the input rows into one of several times
+  a row's norm on a handful of them. ComfyUI does it to itself (TF32 on
+  against off, above), so the conditioning's total error says little; the
+  per-row median does.
+- **MAX's float32 matmul is TF32** (10 mantissa bits of each operand,
+  7.7e-4 from a float64 product, no opt-out; max's own minimax_music3 code
+  documents it). The vision tower was 0.7% from ComfyUI's float32 because of
+  it, block for block, not from rounding it amplifies. Its linear layers now
+  split the input into a BF16-exact part and the remainder
+  ([max-common](../max-common/README.md#vision-tower-e6rx16)).
+
+**The 2-step pDMD merge edits.** One picture, three prompts, three sizes,
+by eye: the edit is made and the rest is kept. ComfyUI's stock model on its
+own grid (6 steps, `ref_pipeline.py --unet MiniMax-H3-Image-ComfyUI-NVFP4
+--shift 0 --steps 6`) makes the cleaner picture of the same edit: the merge
+has the over-sharpened look it has in text to image, and it drew the wolf
+larger than the fox was. ComfyUI's edit template upscales the picture to
+4 MP first ("doesn't work well in low resolution"); nothing that large fits
+here (below), so whether that matters for the merge was not compared.
+
+### Memory, and what an edit costs
+
+A picture in the prompt is 1000 rows or more through both towers (the
+vision tower's attention alone asks for 1 GB at 1024², 2.4 GB at
+1024x1536), and the VAE encoder is a model of its own. None of that fits
+beside the DiT, which is 10.3 GiB without the refiner. So `pipeline.render`
+runs the stages one after another, and the playground's process
+(`h3_worker.py`, `spec["ref"]`) loads its DiT with the first job, after the
+conditioning; a later job with a new prompt or picture takes the DiT off
+the card, encodes, and loads it again (5 to 6 s with the checkpoint in the
+page cache: the weights are views of the nibble-swapped file). A re-roll
+keeps it. Conditionings (refined rows and tags) are cached on disk per
+prompt and picture, reference latents in the process.
+
+RTX 5070 Ti with a desktop holding 2.15 to 2.6 GB (MAX's pool 12.5 to
+13.0 GiB), one picture, the reference at the output's size:
+
+| output | rows (text + reference + target) | pool free beside the DiT | 2 steps | decode | new prompt: encode + DiT load |
+|---|---:|---:|---:|---:|---:|
+| 1024x1024 | 1061 + 1024 + 1024 | 2.25 GiB | 0.98 s | 0.23 s | 5.6 + 5.2 s |
+| 1024x1536 | 1570 + 1536 + 1536 | 2.50 GiB | 1.41 s | 0.32 s | 13.6 + 6.5 s |
+| 1536x1536 | 1061 + 2304 + 2304 | 2.50 GiB | 1.83 s | 0.51 s | 5.1 + 5.9 s |
+| 1248x1888 (playground, a 2:3 picture at the 1536² preset) | 1570 + 2301 + 2301 | 2.25 GiB | 2.05 s | 0.64 s | 8.7 + 6.1 s |
+| 2048x2048 | 1061 + 4096 + 4096 | does not fit: the first forward asks for 3.17 GiB | | | |
+
+With the refiner in the graph the pool had 1.00 GiB free, 1024² just ran
+and 1024x1536 did not (its first forward asked for 1.38 GiB). The first
+edit of a process also pays the text tower's start (20 s) and, like every
+size, the first compile of its graph (1 to 2.5 minutes, then cached). With
+the box short of memory the page cache does not hold both the text tower
+(12.8 GiB) and the DiT (12.5 GiB), and a process's first edit reads them
+from disk: 35 to 117 s of "text" were measured that way, against 5 to 14 s.
+
+Not done: more than one picture (`Picture 2: ` and on; the layout takes a
+list, the worker and the graph one), a reference at another size than the
+output, the 6-step stock model in the playground, edits at ComfyUI's 4 MP.
+

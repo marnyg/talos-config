@@ -43,6 +43,7 @@ from max.driver import Accelerator  # noqa: E402
 from max.dtype import DType  # noqa: E402
 from PIL import Image  # noqa: E402
 
+import h3  # noqa: E402
 import pipeline  # noqa: E402
 import stream  # noqa: E402
 import text  # noqa: E402
@@ -67,7 +68,8 @@ def main() -> None:
         # edit's prompt holds the picture, about as many rows as it has.
         rng = np.random.default_rng(0)
         dit.sample(rng.standard_normal((1, 24, 1, h, w), dtype=np.float32),
-                   rng.standard_normal((1, 8 + (h * w // 4 if ref_hw else 0), text.HIDDEN), dtype=np.float32),
+                   rng.standard_normal((1, 8 + (h * w // 4 if ref_hw else 0), h3.HIDDEN if ref_hw else text.HIDDEN),
+                                       dtype=np.float32),
                    pipeline.flow_sigmas(1, spec["shift"]),
                    ref=np.zeros((1, 24, 1, h, w), dtype=np.float32) if ref_hw else None)
         dev.synchronize()
@@ -120,12 +122,12 @@ def main() -> None:
         return Image.open(Path(job["png"]).parent / job["image"])
 
     def edit_file(job: dict) -> Path:
-        key = "\0".join((job["prompt"], job["image"], "picture 1"))
+        key = "\0".join((job["prompt"], job["image"], "picture 1, refined"))
         return cache / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".npz")
 
     def edit_conditioning(job: dict, progress) -> tuple[np.ndarray, np.ndarray]:
         """The prompt with its picture in front, as Qwen3-VL sees it (short
-        edge 1024) -> (conditioning, the DiT's tags)."""
+        edge 1024) -> (the DiT's text rows, refined, and their tags)."""
         key = (job["prompt"], job["image"])
         if key not in contexts:
             if edit_file(job).exists():
@@ -136,9 +138,14 @@ def main() -> None:
                 layers = len(tower.weights)
                 image = picture(job)
                 progress("text encoder, the picture")
-                remember(key, tower.encode_edit(
+                context, tags = tower.encode_edit(
                     job["prompt"], text.resized(image, text.vision_size(*image.size)),
-                    tap=lambda i, x: progress(f"text encoder {i + 1}/{layers}")))
+                    tap=lambda i, x: progress(f"text encoder {i + 1}/{layers}"))
+                dev.synchronize()
+                refiner = pipeline.Refiner(checkpoint, dev)  # the DiT's text side: not in an edit's graph
+                remember(key, (refiner(context), tags))
+                del refiner
+                gc.collect()
                 dev.synchronize()
                 np.savez(edit_file(job), context=contexts[key][0], tags=contexts[key][1])
         return contexts[key]

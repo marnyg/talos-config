@@ -101,8 +101,8 @@ if ref is not None:
     job = jobs[0]
     if not a.ref_latent:
         if "ref_latent" in ref:
-            print(f"conditioning vs ComfyUI: rel-L2 {rel(job['context'], ref['cond']):.4f} cosine "
-                  f"{cosine(job['context'], ref['cond']):.6f} ({job['context'].shape[1]} rows), tags "
+            print(f"conditioning vs ComfyUI: rel-L2 {rel(job['conditioning'], ref['cond']):.4f} cosine "
+                  f"{cosine(job['conditioning'], ref['cond']):.6f} ({job['context'].shape[1]} rows), tags "
                   f"{'equal' if np.array_equal(job['tags'], ref['tags']) else 'DIFFER'}")
             print(f"reference latent vs ComfyUI: rel-L2 {rel(job['ref'], ref['ref_latent']):.4f} cosine "
                   f"{cosine(job['ref'], ref['ref_latent']):.6f}")

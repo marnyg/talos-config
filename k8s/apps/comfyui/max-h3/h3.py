@@ -400,11 +400,32 @@ class FinalLayer(Module[..., Tensor]):
         return h.cast(FP32) @ pdd_weight.T + pdd_bias
 
 
-class H3ImageDiT(Module[..., Tensor]):
-    def __init__(self, layers: int = 2, quant: str = "bf16", attn: str = "bf16") -> None:
-        self.video_patch_proj = FP32Linear(PATCH_DIM, HIDDEN)
+class TextRefiner(Module[[Tensor], Tensor]):
+    """The text side of the DiT by itself: conditioning [rows, 5120] FP32 ->
+    the rows the blocks take [rows, 5376], FP32 for the host (BF16 values).
+    It does not depend on the step, and its weights are 1.5 GiB of BF16."""
+
+    def __init__(self) -> None:
         self.condition_proj = Linear(TEXT_DIM, HIDDEN, bias=True)
-        self.token_refiner = TokenRefiner()  # 256 text tokens: BF16 attention
+        self.token_refiner = TokenRefiner()
+
+    def input_types(self, device) -> tuple[TensorType, ...]:
+        return (TensorType(FP32, ["text_rows", TEXT_DIM], device),)
+
+    def forward(self, context: Tensor) -> Tensor:
+        return self.token_refiner(self.condition_proj(context.cast(BF16))).cast(FP32)
+
+
+class H3ImageDiT(Module[..., Tensor]):
+    """`refined`: the context input is `TextRefiner`'s output instead of
+    the conditioning, and the refiner is not part of this graph."""
+
+    def __init__(self, layers: int = 2, quant: str = "bf16", attn: str = "bf16", refined: bool = False) -> None:
+        self.refined = refined
+        self.video_patch_proj = FP32Linear(PATCH_DIM, HIDDEN)
+        if not refined:
+            self.condition_proj = Linear(TEXT_DIM, HIDDEN, bias=True)
+            self.token_refiner = TokenRefiner()  # 256 text tokens: BF16 attention
         self.blocks = ModuleList([DiTBlock(quant, attn) for _ in range(layers)])
         self.final_layer = FinalLayer()
 
@@ -419,7 +440,7 @@ class H3ImageDiT(Module[..., Tensor]):
         seq_rows = "seq_rows" if isinstance(text_rows, str) else text_rows + visual_rows
         return (
             TensorType(FP32, [visual_rows, PATCH_DIM], device),
-            TensorType(FP32, [text_rows, TEXT_DIM], device),
+            TensorType(FP32, [text_rows, HIDDEN if self.refined else TEXT_DIM], device),
             TensorType(FP32, [time_levels, 8], device),
             TensorType(DType.int64, [seq_rows], device),
             TensorType(DType.int64, [target_rows], device),
@@ -435,7 +456,9 @@ class H3ImageDiT(Module[..., Tensor]):
         rope_sin: Tensor, pdd_weight: Tensor, pdd_bias: Tensor,
     ) -> Tensor:
         visual = self.video_patch_proj(visual).cast(BF16)
-        context = self.token_refiner(self.condition_proj(context.cast(BF16)))
+        context = context.cast(BF16)
+        if not self.refined:
+            context = self.token_refiner(self.condition_proj(context))
         text_rows = context.shape[0]
         x = F.concat([context, visual], axis=0)
         mod_indices = F.rebind(mod_indices, [x.shape[0]])

@@ -147,39 +147,64 @@ Found while porting, 2026-12-05:
 ## Image input (`talos-config-e6rx.16` to `.23`)
 
 The three ports are text to image. What an image as input needs, and where
-it stands (2026-12-06):
+it stands (2026-12-08):
 
 | Piece | |
 |---|---|
 | VAE encoders (`e6rx.17`) | done, below |
-| Qwen3-VL vision tower (`e6rx.16`) | done for the 8B encoder (Qwen-Image 2.1), below; the 4B and 32B encoders have the tower's config but no caller yet |
+| Qwen3-VL vision tower (`e6rx.16`) | done for the 8B encoder (Qwen-Image 2.1) and the 32B (H3 Image), below; the 4B encoder (Krea 2) has the tower's config but no caller yet |
 | Qwen-Image 2.1 edit (`e6rx.19`) | done: [max-qwen21](../max-qwen21/README.md#edits-a-reference-image-e6rx19) |
-| playground: an image in the form (`e6rx.18`) | done for Qwen-Image 2.1, below |
-| H3 Image edit (`e6rx.20`), Krea 2 style reference (`e6rx.21`), plain img2img (`e6rx.22`) | open |
+| H3 Image edit (`e6rx.20`) | done: [max-h3](../max-h3/README.md#edits-a-picture-in-the-prompt-and-in-the-sequence-talos-config-e6rx20) |
+| playground: an image in the form (`e6rx.18`) | done for Qwen-Image 2.1 and H3 Image, below |
+| Krea 2 style reference (`e6rx.21`), plain img2img (`e6rx.22`) | open |
 | H3 video on MAX (`e6rx.23`) | spike; a 16 GB DiT on a 16 GB card without offload. If memory blocks it, it waits for MAX to offload |
 
 ### In the playground (`e6rx.18`)
 
-A model with `edits` (Qwen-Image 2.1) gets "image…" in the form: a file, a
-pasted image, or "edit" on a gallery image. With an image the prompt edits
-it. The server stores the source by content under `inputs/` in the output
-folder (so a job keeps it when the gallery image goes), sizes the job to
-the image's shape at about the selected size's pixel count (sides multiples
-of 32, 1 MP at most: an edit's sequence holds the image twice), and the
-image's JSON carries `image`, so "reuse" and "retry" bring it back. An edit
-needs the DiT's other graph, so the first edit after text-to-image jobs is
-a model load, and the other way round.
+A model with `edits` (Qwen-Image 2.1, H3 Image) gets "image…" in the form:
+a file, a pasted image, or "edit" on a gallery image. With an image the
+prompt edits it. The server stores the source by content under `inputs/` in
+the output folder (so a job keeps it when the gallery image goes), sizes
+the job to the image's shape at about the selected size's pixel count
+(`Model.edit`: sides multiples of 32; Qwen-Image 2.1 1 MP at most, H3 Image
+the short side 1024 or more and 1536² at most: an edit's sequence holds the
+image twice), and the image's JSON carries `image`, so "reuse" and "retry"
+bring it back. An edit needs the DiT's other graph, so the first edit after
+text-to-image jobs is a model load, and the other way round. H3 Image wants
+its picture named in the prompt (`<Picture 1>`), and its process puts the
+DiT aside for every new prompt or picture
+([max-h3](../max-h3/README.md#memory-and-what-an-edit-costs)).
 
 ### Vision tower (`e6rx.16`)
 
 `qwen3vl_vision.py`: 24 or 27 blocks over 16 px patches, the merger and
 DeepStack's three, one FP32 graph (1.6 GB for the 8B's); patches, the
 interpolated positions, RoPE tables and the language model's MRoPE ids are
-NumPy. Against ComfyUI at 832x1248 (1014 image rows, 1.0 to 1.5 s): patches
-and MRoPE ids equal; merged rows 2.1% relative error, DeepStack 0.4%, 0.9%
-and 1.5%. The tower amplifies rounding: ComfyUI's own merged rows move 1.2%
-with TF32 off in cuDNN (`ref_pipeline.py --no-tf32`; the patch embedding is
-a Conv3d), and a BF16 tower is 7% off, which is why this one is FP32.
+NumPy. H3 Image runs the same blocks with their weights as graph inputs
+(`../max-h3/vision_stream.py`): the 32B's tower does not fit beside
+anything there.
+
+**MAX's float32 matmul is not float32.** A wide one runs on TF32 tensor
+cores, 10 mantissa bits of each operand: 7.7e-4 from a float64 product
+(4096x1536 by 1536x1152), where NumPy's float32 is 4e-7. There is no
+opt-out (`NVIDIA_TF32_OVERRIDE=0` changes nothing; max's own
+`minimax_music3` code says the same and works around it). So `linear`
+multiplies twice: the part of its input that BF16 holds exactly, and the
+remainder; the weights are BF16 in all three checkpoints, exact as they
+are. Until 2026-12-08 the tower was a plain matmul, and what was read as
+"the tower amplifies rounding" was this: ComfyUI's tower in float32 is
+1e-5 from itself in float64.
+
+Against ComfyUI, relative error of the merged rows and DeepStack's three:
+
+| | ComfyUI with TF32 off | ComfyUI as it runs | before the split, as it runs |
+|---|---|---|---|
+| 32B, 1024² (1024 rows, 1.7 s) | 0.01%; 0.00%, 0.01%, 0.01% | 0.42% (ComfyUI's own two differ by that) | 0.95%; 0.33%, 0.78%, 0.99% |
+| 8B, 832x1248 (1014 rows, 1.7 s) | 0.01%; 0.00%, 0.01%, 0.01% | 1.16% (again ComfyUI's own two) | 2.1%; 0.4%, 0.9%, 1.5% |
+
+Patches and MRoPE ids are equal. ComfyUI's patch embedding is a Conv3d,
+which cuDNN runs in TF32 unless told not to (`ref_pipeline.py --no-tf32`):
+that is the whole of its "as it runs" column. A BF16 tower is 7% off.
 
 ### VAE encoders (`e6rx.17`)
 

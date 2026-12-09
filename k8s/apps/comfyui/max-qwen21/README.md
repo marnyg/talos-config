@@ -232,17 +232,23 @@ LoRA, 4 steps, `ref_pipeline.py --image`, then `generate.py --ref X --image ref`
 | | |
 |---|---|
 | reference latent | cosine 0.99985 |
-| conditioning, image slot | cosine 0.9983 (text only: 0.9987), slot equal |
-| final latent / image | cosine 0.9983 / PSNR 31.6 dB: the same picture |
+| conditioning, image slot | cosine 0.9984 (text only: 0.9987), slot equal |
+| final latent / image | cosine 0.9985 / PSNR 32.0 dB: the same picture |
 | DiT alone, on ComfyUI's conditioning and latent (`--ref-latent`) | cosine 0.9985 / 32.3 dB |
 | text encoder with the image | 1.7 s (the tower 1.5 s) |
-| a step | 0.90 s (text to image at 1024²: 0.39 s) |
+| a step | 0.91 s (text to image at 1024²: 0.39 s) |
 | 4 steps | 3.7 s; ComfyUI 4.5 s warm with its prefix cache |
 
 The prefix does not depend on the step, and ComfyUI computes its keys and
 values once a run. Here every step runs the whole sequence (one graph, one
 copy of the weights), which is the 2.3x a step. One reference image, not
 ComfyUI's sixteen. First compile of the edit graph: 4.7 min.
+
+The conditioning and final rows are re-measured 2026-12-08, with the vision
+tower's matmuls in float32 proper
+([max-common](../max-common/README.md#vision-tower-e6rx16)): its rows went
+from 2.1% to 0.01% off ComfyUI's float32, and the edit from 0.9983 /
+31.6 dB to the numbers above. The rest of the table is from before.
 
 ## Reproduce
 
