@@ -56,10 +56,13 @@ class Model:
     def __init__(self) -> None:
         self._headers: dict[tuple, object] = {}
 
+    image_title = ""                   # the page's tooltip on "image…", when the image is not an edit's source
+
     def describe(self) -> dict:
         """For the page's form."""
         return dict(id=self.id, label=self.label, steps=dict(default=self.steps, max=self.max_steps), side=self.side,
-                    sizes=self.sizes, size=self.size, hint=self.hint, loras=self.has_loras, edits=self.edits)
+                    sizes=self.sizes, size=self.size, hint=self.hint, loras=self.has_loras, edits=self.edits,
+                    image_title=self.image_title)
 
     def parse(self, req: dict) -> dict:
         """A /generate request -> a job's params; ValueError says what is wrong with it."""
@@ -143,7 +146,14 @@ class Krea2(Model):
     hint = ("LoRAs want their style named in the prompt (e.g. \"neon drip style, ...\"). Any number; "
             + RANK_HINT.format(LORA_RANK) + " One LoKr at a time: it runs on a LoKr-capable model (first time ever "
             "a ~25 min compile), at 1.6x the time a step, which does not fit the card at ~1 MP beside a busy "
-            "desktop. A LoKr merged into a checkpoint is a model of its own in the model list.")
+            "desktop. A LoKr merged into a checkpoint is a model of its own in the model list. With an image the "
+            "prompt is drawn in the image's style (the style-reference LoRA is added by itself, and takes the "
+            "whole rank budget: other LoRAs beside it are approximated); the size stays the selected one, 1 MP "
+            "at most, and it is a model load from and to plain jobs.")
+    edits = True  # an image here is a style reference, not an edit's source
+    image_title = ("with an image the prompt is drawn in its style (krea2_style_reference): the size stays the "
+                   "selected one. Also: paste an image")
+    STYLE = "krea2_style_reference"
 
     def __init__(self) -> None:
         super().__init__()
@@ -173,6 +183,7 @@ class Krea2(Model):
         return dict(default=None, loras=out)
 
     def parse_loras(self, selection: list) -> list[list]:
+        selection = [l for l in selection if l[0] != self.STYLE]  # `edit` adds it, with the image
         out, have = super().parse_loras(selection), self.kinds()
         other = [f"{n} ({have[n]})" for n, _ in out if have[n] not in self.SUPPORTED]
         if other:
@@ -193,6 +204,20 @@ class Krea2(Model):
             return None
         return shapes if isinstance(shapes, dict) else None
 
+    def edit(self, params: dict, image: str, size: tuple[int, int]) -> dict:
+        """`params` with `image` as its style reference (ComfyUI's
+        image_krea2_turbo_int8_image_style_reference): the output keeps its
+        size, and the style LoRA joins the selection at strength 1."""
+        if not self.lora_file(self.STYLE).exists():
+            raise ValueError(f"{self.STYLE}.safetensors is not in models/loras: no style reference without it")
+        if params["width"] * params["height"] > self.edit_pixels:
+            raise ValueError(f"a style reference here goes up to {self.edit_pixels / 1e6:.2f} MP "
+                             "(its tokens are a second 1 MP image in the sequence)")
+        if self.lokr(params):
+            raise ValueError("no LoKr beside a style reference: there is no such model here")
+        loras = [l for l in params["loras"] if l[0] != self.STYLE]
+        return params | dict(image=image, loras=[[self.STYLE, 1.0], *loras])
+
     def lokr(self, params: dict) -> Path | None:
         kinds = self.kinds()
         return next((self.lora_file(n) for n, _ in params["loras"] if kinds.get(n) == "LoKr"), None)
@@ -207,15 +232,18 @@ class Krea2(Model):
                     # "INT8 attention") or "bf16", MAX's flash attention. The LoKr model is on bf16 either
                     # way: its graph is a 25 min, 42 GB compile.
                     attn=os.environ.get("KREA2_WEB_ATTN", "int8"),
+                    refs=bool(params.get("image")),  # a style reference: the DiT graph with reference tokens
                     lokr=str(lokr) if lokr else None)
 
     def variant(self, spec: dict) -> str | None:
-        return "LoKr model" if spec.get("lokr") else None
+        return "LoKr model" if spec.get("lokr") else "style reference" if spec.get("refs") else None
 
     def serves(self, spec: dict, params: dict) -> bool:
         """The LoKr model also runs plain jobs (zero LoKr inputs; 10.5 s
         against 6.6 s for 8 steps at 1024²), rather than a model load each
         way."""
+        if bool(spec.get("refs")) != bool(params.get("image")):
+            return False
         want = self.lokr(params)
         if want is None:
             return True
@@ -228,6 +256,8 @@ class Krea2(Model):
         one made on the merged checkpoint, and one that failed (the LoKr
         model ran out of memory), so that "retry" runs it where it fits.
         An image made on the LoKr model stays a Krea 2 one."""
+        if meta.get("image"):  # the style LoRA came with the image, and comes again with it
+            meta = dict(meta, loras=[l for l in meta.get("loras") or [] if l[0] != self.STYLE])
         made_merged = "+" in str(meta.get("checkpoint") or "")
         if not (made_merged or meta.get("error")):
             return meta
@@ -271,12 +301,14 @@ class Krea2Merged(Krea2):
         return dict(super().spec(params), dit=str(self.file))
 
     def variant(self, spec: dict) -> str | None:
-        return None
+        return "style reference" if spec.get("refs") else None
 
     def serves(self, spec: dict, params: dict) -> bool:
         return spec == self.spec(params)
 
     def relabel(self, meta: dict) -> dict:
+        if meta.get("image"):
+            meta = dict(meta, loras=[l for l in meta.get("loras") or [] if l[0] != self.STYLE])
         return meta
 
     @classmethod

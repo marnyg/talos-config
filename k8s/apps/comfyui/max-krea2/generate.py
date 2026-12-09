@@ -11,6 +11,10 @@ DiT loads. --cond takes the conditioning from a ComfyUI dump instead.
     ~/disks/1TB-2024/ai/venv/bin/python ref_pipeline.py --out /tmp/krea2-e2e.npz
     ./run.sh generate.py --ref /tmp/krea2-e2e.npz --out /tmp/krea2-max.png
     ./run.sh generate.py --cond /tmp/krea2-e2e.npz --ref /tmp/krea2-e2e.npz --out /tmp/krea2-max.png
+    # a style reference (ComfyUI: ref_pipeline.py --image style.png --lora krea2_style_reference ...)
+    ./run.sh generate.py --image style.png --lora krea2_style_reference --prompt "a white yeti reading" --out /tmp/y.png
+    ./run.sh generate.py --ref /tmp/krea2-style.npz --image ref --lora krea2_style_reference --out /tmp/style-max.png
+    ./run.sh generate.py --ref /tmp/krea2-style.npz --ref-latent --lora krea2_style_reference --out /tmp/style-dit.png
     # VAE alone, on ComfyUI's final latent:
     ./run.sh generate.py --ref /tmp/krea2-e2e.npz --vae-only --out /tmp/krea2-max-vae.png
 """
@@ -45,6 +49,9 @@ ap.add_argument("--lora", action="append", default=[], metavar="NAME[:STRENGTH]"
                 help="LoRA or (one) LoKr: file, or name under models/loras (repeatable)")
 ap.add_argument("--lora-rank", type=int, default=64, help="rank budget of the LoRA side path")
 ap.add_argument("--vae-only", action="store_true", help="decode the reference's final latent only")
+ap.add_argument("--image", help="style reference picture (with --lora krea2_style_reference); `ref`: the --ref dump's")
+ap.add_argument("--ref-latent", action="store_true",
+                help="a style reference on the --ref dump's conditioning and reference latent (DiT parity)")
 ap.add_argument("--out", required=True, help="output PNG")
 a = ap.parse_args()
 if not a.ckpt:
@@ -83,7 +90,10 @@ if a.vae_only:
     raise SystemExit(0)
 
 t_start = time.monotonic()
-if a.cond:
+style = None  # the reference latent, model space
+if a.ref_latent:
+    cond, style = ref["cond"].astype(np.float32), ref["ref_latent"]
+elif a.cond:
     cond = np.load(a.cond)["cond"].astype(np.float32)
 else:
     import text_encoder
@@ -93,12 +103,26 @@ else:
         raise SystemExit("need --prompt, --cond or --ref")
     te = text_encoder.Krea2TextEncoder(Path(a.clip), dev)
     t0 = time.monotonic()
-    cond = te.encode(prompt)
+    if a.image:
+        vl_image, ref_image = ((ref["vl_image"], ref["ref_image"]) if a.image == "ref"
+                               else text_encoder.style_images(Image.open(a.image)))
+        cond = te.encode_style(prompt, vl_image)
+    else:
+        cond = te.encode(prompt)
     print(f"text encode {time.monotonic() - t0:.2f}s, {cond.shape[1]} tokens")
     del te
     gc.collect()  # frees its 3.5 GiB before the DiT loads
     if ref is not None and cond.shape == ref["cond"].shape:
         print(f"cond cos vs ComfyUI {cosine(cond, ref['cond']):.6f}")
+    if a.image:
+        encoder = pipeline.VAEEncoder(Path(a.vae), dev)
+        t0 = time.monotonic()
+        style = encoder.encode(ref_image)
+        print(f"VAE encode {time.monotonic() - t0:.2f}s, reference latent {style.shape[-1]}x{style.shape[-2]}")
+        del encoder
+        gc.collect()
+        if ref is not None and "ref_latent" in ref:
+            print(f"reference latent cos vs ComfyUI {cosine(style, ref['ref_latent']):.6f}")
 lh, lw = a.height // 8, a.width // 8
 if ref is not None:
     noise = ref["noise"]
@@ -121,15 +145,23 @@ if a.lora:
         path = Path(name) if Path(name).exists() else MODELS / f"loras/{name.removesuffix('.safetensors')}.safetensors"
         loras.append((path, float(strength or 1.0)))
     lokr = next((lora.lokr_shapes(p) for p, _ in loras if lora.adapter_kind(p) == "LoKr"), None)
-    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, lora_rank=a.lora_rank, lokr=lokr, attn=a.attn)
+    run, packer = pipeline.load_dit(Path(a.ckpt), a.quant, dev, lora_rank=a.lora_rank, lokr=lokr, attn=a.attn,
+                                    refs=style is not None)
     bits, warnings = packer.pack(loras)
     for w in warnings:
         print("LoRA:", w)
     extra = tuple(packer.to_device(x, dev) for x in bits)
 else:
-    run = pipeline.load_dit(Path(a.ckpt), a.quant, dev, attn=a.attn)
+    run = pipeline.load_dit(Path(a.ckpt), a.quant, dev, attn=a.attn, refs=style is not None)
 vae = pipeline.VAEDecoder(Path(a.vae), dev)
-velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw, extra)
+if style is not None:
+    # The graph's first execution allocates its arena twice over, and at
+    # this sequence (the image's tokens and the reference's) that is 6 GB:
+    # run it small first, as the worker does.
+    small = np.zeros((1, 16, 64, 64), dtype=np.float32)
+    pipeline.DiTVelocity(run, dev, np.zeros((1, 16, 30720), dtype=np.float32), 64, 64, extra, ref=small)(small, 1.0)
+    dev.synchronize()
+velocity = pipeline.DiTVelocity(run, dev, cond, lh, lw, extra, ref=style)
 
 
 def report(i, x, denoised):

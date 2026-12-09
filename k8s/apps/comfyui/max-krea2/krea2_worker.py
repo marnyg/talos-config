@@ -14,6 +14,12 @@ per new prompt and evicted when the image is too large for it to stay;
 encodings are cached. A LoRA selection is packed into the side path's
 inputs, repacked when it or a selected file changes.
 
+With spec["refs"] the DiT is the graph with reference tokens and every job
+brings a style reference ("image", a name beside the output;
+talos-config-e6rx.21): the picture goes into the prompt through the text
+encoder's vision tower and, VAE-encoded, behind the image's tokens. The
+krea2_style_reference LoRA is in such a job's selection (models.py).
+
 A run that fails on the card ends the process (a failed first execution
 leaves the compiled model unusable), except an out-of-memory with the text
 encoder still loaded: that evicts it and tries again.
@@ -45,11 +51,14 @@ if lokr:
     worker.say("LOADING loading the LoKr model (first time ever: ~25 min compile)")
 # The LoKr model is on bf16 attention whatever the spec says: with the INT8
 # kernel its graph is a 25 min, 42 GB compile of its own.
+REFS = bool(spec.get("refs"))  # the graph for a style reference (one in every job)
 dit, packer = pipeline.load_dit(Path(spec["dit"]), "nvfp4", dev, lora_rank=spec["lora_rank"], lokr=lokr,
-                                nibble_cache=Path(spec["nibble_cache"]), attn="bf16" if lokr else spec["attn"])
+                                nibble_cache=Path(spec["nibble_cache"]), attn="bf16" if lokr else spec["attn"],
+                                refs=REFS)
 vae = pipeline.VAEDecoder(Path(spec["vae"]), dev)
 te = None
-cond_cache: dict[str, np.ndarray] = {}
+cond_cache: dict = {}  # prompt, or (prompt, picture) -> conditioning
+ref_cache: dict[str, np.ndarray] = {}  # picture -> its reference latent
 lora_state = {"key": None, "inputs": None, "bits": None, "notes": []}
 
 
@@ -93,6 +102,34 @@ def encode(prompt: str) -> np.ndarray:
     return cond_cache[prompt]
 
 
+def style(job: dict) -> tuple[np.ndarray, np.ndarray]:
+    """A job with a style reference -> (conditioning, the reference's latent)."""
+    global te
+    key = (job["prompt"], job["image"])
+    if key not in cond_cache or job["image"] not in ref_cache:
+        vl_image, ref_image = text_encoder.style_images(Image.open(Path(job["png"]).parent / job["image"]))
+    if key not in cond_cache:
+        if te is None:
+            te = text_encoder.Krea2TextEncoder(Path(spec["te"]), dev)
+        cond_cache[key] = te.encode_style(job["prompt"], vl_image)
+        if len(cond_cache) > 256:
+            cond_cache.pop(next(iter(cond_cache)))
+    while job["image"] not in ref_cache:
+        encoder = None
+        try:
+            encoder = pipeline.VAEEncoder(Path(spec["vae"]), dev)
+            ref_cache[job["image"]] = encoder.encode(ref_image)
+        except Exception as e:
+            if not (is_oom(e) and evict_te()):
+                raise
+        del encoder
+        gc.collect()
+        dev.synchronize()
+        if len(ref_cache) > 16:
+            ref_cache.pop(next(iter(ref_cache)))
+    return cond_cache[key], ref_cache[job["image"]]
+
+
 def evict_te() -> bool:
     global te
     if te is None:
@@ -121,18 +158,22 @@ def is_oom(e: Exception) -> bool:
 
 def run(job: dict, progress) -> dict:
     t = {}
+    if bool(job.get("image")) != REFS:
+        raise worker.Failed("this process is for " + ("style references: the job has no image" if REFS
+                                                         else "text to image: the job has an image"))
     selection = tuple((n, s) for n, s in job["loras"])
     # Encode first: the encoder (3.5 GB) does not fit beside the LoKr model
     # plus the adapter inputs, so those leave the GPU while it runs.
-    progress("text encoder" if job["prompt"] not in cond_cache else "prompt")
+    key = (job["prompt"], job["image"]) if REFS else job["prompt"]
+    progress("text encoder" if key not in cond_cache else "prompt")
     t0 = time.monotonic()
-    if job["prompt"] not in cond_cache and te is None:
+    if key not in cond_cache and te is None:
         release_inputs()
-    cond = encode(job["prompt"])
+    cond, ref = style(job) if REFS else (encode(job["prompt"]), None)
     t["text"] = time.monotonic() - t0
     lh, lw = job["height"] // 8, job["width"] // 8
-    if lh * lw > 96 * 96 or lokr:
-        evict_te()  # above 768² the DiT never fits beside it, the LoKr model never does
+    if lh * lw > 96 * 96 or lokr or REFS:
+        evict_te()  # above 768² the DiT never fits beside it; the LoKr model and a reference's tokens never do
     progress("LoRAs")
     t0 = time.monotonic()
     try:
@@ -145,7 +186,7 @@ def run(job: dict, progress) -> dict:
         try:
             gc.collect()
             dev.synchronize()  # reclaim what a previous (cancelled) run left pending
-            velocity = pipeline.DiTVelocity(dit, dev, cond, lh, lw, lora_inputs(selection))
+            velocity = pipeline.DiTVelocity(dit, dev, cond, lh, lw, lora_inputs(selection), ref=ref)
             progress("sampling", 0)
             t0 = time.monotonic()
             latent = pipeline.euler(velocity, noise, pipeline.flux_sigmas(job["steps"]),
@@ -169,7 +210,8 @@ def run(job: dict, progress) -> dict:
 # First executions set up ~1 GiB of persistent state: run them before the
 # text encoder takes its 3.5 GiB, or the DiT's first step runs out.
 x = np.zeros((1, 16, 64, 64), dtype=np.float32)  # 512²: the state does not depend on size
-pipeline.DiTVelocity(dit, dev, np.zeros((1, 16, 30720), dtype=np.float32), 64, 64, lora_inputs(()))(x, 1.0)
+pipeline.DiTVelocity(dit, dev, np.zeros((1, 16, 30720), dtype=np.float32), 64, 64, lora_inputs(()),
+                     ref=x if REFS else None)(x, 1.0)
 decode(np.zeros((1, 16, 128, 128), dtype=np.float32))
 print("resident:", "LoKr model," if lokr else "plain model,", gib(), flush=True)
 worker.serve(run)

@@ -95,6 +95,7 @@ const src=f=>'/out/'+encodeURI(f);  // file tokens of vault images carry a path
 const insrc=n=>'/in/'+n.slice(n.indexOf('/')+1);  // an edit's stored source, "inputs/<hash>.png"
 
 // ---- the image a job edits: an upload (a data: URL), a gallery image's token, or a stored source's name
+const imgTitle=$('imgbox').title;  // an edit's; a model may have its own (Krea 2: a style reference)
 let source=null;
 function setSource(v,url){source=v||null;$('srcimg').src=v?url:'';$('srcimg').style.display=v?'block':'none';$('noimg').style.display=v?'':'none'}
 function readImage(f){const r=new FileReader();r.onload=()=>setSource(r.result,r.result);r.readAsDataURL(f)}
@@ -265,6 +266,7 @@ async function setModel(id){
   sel.value=k?k.size:m.size;sel.onchange();
   $('steps').max=m.steps.max;$('steps').value=k?k.steps:m.steps.default;
   $('imgbox').style.display=m.edits?'inline-flex':'none';if(!m.edits)setSource(null);
+  $('imgbox').title=m.image_title||imgTitle;
   $('hint').textContent=m.hint;$('lorabox').style.display=m.loras?'':'none';$('loras').innerHTML='';kinds={};$('status').textContent='';
   if(!m.loras)return;
   const start=await refresh();if(cur!==id)return;  // switched again meanwhile

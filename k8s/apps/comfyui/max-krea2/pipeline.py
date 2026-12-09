@@ -74,7 +74,7 @@ def euler(velocity, x: np.ndarray, sigmas: np.ndarray, callback=None) -> np.ndar
 # ---- DiT -------------------------------------------------------------------
 
 def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, lokr: dict | None = None,
-             nibble_cache: Path | None = None, attn: str = "bf16"):
+             nibble_cache: Path | None = None, attn: str = "bf16", refs: bool = False):
     """Compile Krea2DiT on `dev`; returns the compiled callable.
 
     lora_rank > 0 adds the LoRA side path (krea2.install_lora); `lokr`
@@ -84,6 +84,7 @@ def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, 
     for the NVFP4 checkpoint stored in MAX's nibble order (once), which
     saves the host copy of the codes MAX would keep (nvfp4.checkpoint).
     `attn`: "int8" runs the 28 blocks' attention on max-h3's INT8 kernel.
+    `refs`: the graph with reference tokens (DiTVelocity's `ref`).
     """
     from max.experimental import functional as F
 
@@ -99,7 +100,7 @@ def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, 
         sd[k] = w
     sd = krea2.remap_keys(sd)
     with F.lazy():
-        model = krea2.Krea2DiT(layers=layers, quant=quant, attn=attn)
+        model = krea2.Krea2DiT(layers=layers, quant=quant, attn=attn, refs=refs)
         layout = krea2.install_lora(model, lora_rank, lokr) if (lora_rank or lokr) else {}
         model.to(dev)
     sd = {krea2.lora_weight_key(k, layout): v for k, v in sd.items()}
@@ -109,7 +110,8 @@ def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, 
     run = model.compile(*model.input_types(dev), weights=sd,
                         custom_extensions=([krea2.KERNELS] if quant != "fp8_scaled" else [])
                         + ([krea2.ATTN_KERNELS] if attn == "int8" else []))
-    print(f"DiT ({quant}, {attn} attention, {layers} blocks{f', LoRA rank {lora_rank}' if lora_rank else ''}"
+    print(f"DiT ({quant}, {attn} attention, {layers} blocks{', reference tokens' if refs else ''}"
+          f"{f', LoRA rank {lora_rank}' if lora_rank else ''}"
           f"{f', LoKr on {len(lokr)} layers' if lokr else ''}) ready in {time.monotonic() - t0:.1f}s")
     if layout:
         import lora
@@ -121,16 +123,23 @@ def load_dit(ckpt: Path, quant: str, dev, layers: int = 28, lora_rank: int = 0, 
 class DiTVelocity:
     """velocity(x, sigma) for the sampler: host latent in, host velocity out."""
 
-    def __init__(self, run, dev, cond: np.ndarray, height: int, width: int, extra: tuple = ()) -> None:
+    def __init__(self, run, dev, cond: np.ndarray, height: int, width: int, extra: tuple = (),
+                 ref: np.ndarray | None = None) -> None:
+        """`ref`: a reference latent [1, 16, h, w] in model space, for a
+        DiT loaded with `refs`: its tokens follow the image's, at t = 0."""
         from max.experimental.tensor import Tensor
 
         self._tensor, self.run, self.dev = Tensor, run, dev
         self.h, self.w = height, width
         b, txt, _ = cond.shape
-        cos, sin = krea2.rope_tables(txt, height // 2, width // 2)
+        refs = () if ref is None else ((ref.shape[-2] // 2, ref.shape[-1] // 2),)
+        cos, sin = krea2.rope_tables(txt, height // 2, width // 2, refs=refs)
         self.ctx = self._gpu(cond.reshape(b, txt, 12, 2560))
         self.cos, self.sin = self._gpu(cos), self._gpu(sin)
         self.extra = tuple(extra)  # e.g. the packed LoRA A, B (device tensors)
+        if ref is not None:
+            self.extra = (self._gpu(krea2.patchify(ref)),
+                          self._gpu(krea2.timestep_embedding(np.zeros(1, dtype=np.float32))), *self.extra)
         self.times: list[float] = []
 
     def _gpu(self, arr):

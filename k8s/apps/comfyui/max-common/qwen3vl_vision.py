@@ -89,6 +89,24 @@ def resize_bilinear(image: np.ndarray, height: int, width: int) -> np.ndarray:
     return (rows[:, x0] * (1 - fx) + rows[:, x1] * fx).astype(np.float32)
 
 
+def resize_area(image: np.ndarray, height: int, width: int) -> np.ndarray:
+    """torch's F.interpolate(mode="area") of [H, W, C] (adaptive average
+    pooling: output pixel i is the mean of input pixels floor(i * in / out)
+    up to ceil((i + 1) * in / out)), which is ComfyUI's "area" scaling."""
+    def weights(n_in: int, n_out: int) -> np.ndarray:
+        w = np.zeros((n_out, n_in), dtype=np.float32)
+        for i in range(n_out):
+            lo, hi = (i * n_in) // n_out, -((-(i + 1) * n_in) // n_out)
+            w[i, lo:hi] = 1.0 / (hi - lo)
+        return w
+
+    image = np.asarray(image, dtype=np.float32)
+    if image.shape[:2] == (height, width):
+        return image
+    rows = np.einsum("oi,iwc->owc", weights(image.shape[0], height), image)
+    return np.einsum("oi,hic->hoc", weights(image.shape[1], width), rows).astype(np.float32)
+
+
 def patchify(image: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
     """Float image [H, W, 3] in [0, 1] -> (patches [gh * gw, 1536], (gh, gw)):
     ComfyUI's process_qwen2vl_images with Qwen3-VL's mean/std 0.5. The image

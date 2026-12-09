@@ -1,7 +1,8 @@
 """Krea 2 (K2) single-stream DiT on Modular MAX (module v3 API).
 
-A port of ComfyUI's comfy/ldm/krea2/model.py (v0.45.5), text-to-image
-path only (no reference latents). Parameter names follow the Comfy-Org
+A port of ComfyUI's comfy/ldm/krea2/model.py (v0.45.5): text to image,
+and with `refs` reference latents behind the image's tokens (a style
+reference, talos-config-e6rx.21). Parameter names follow the Comfy-Org
 single-file checkpoints so a state dict maps straight on, except the
 nn.Sequential members, which `remap_keys` renames.
 
@@ -540,10 +541,25 @@ class SingleStreamBlock(Module[..., Tensor]):
         self.attn = Attention(dim, heads, kvheads, quant, attn)
         self.mlp = SwiGLU(dim, multiplier, quant)
 
-    def forward(self, x: Tensor, vec: Tensor, rope: tuple[Tensor, Tensor]) -> Tensor:
+    def forward(self, x: Tensor, vec: Tensor, rope: tuple[Tensor, Tensor],
+                zero: tuple[Tensor, object] | None = None) -> Tensor:
+        """`zero`: (the modulation vector of t = 0, the row the reference
+        tokens start at): rows from there on are modulated by it
+        (ComfyUI's `timestep_zero_index`)."""
         prescale, preshift, pregate, postscale, postshift, postgate = self.mod(vec)
-        x = x + pregate * self.attn((1 + prescale) * self.prenorm(x) + preshift, rope)
-        return x + postgate * self.mlp((1 + postscale) * self.postnorm(x) + postshift)
+        if zero is None:
+            x = x + pregate * self.attn((1 + prescale) * self.prenorm(x) + preshift, rope)
+            return x + postgate * self.mlp((1 + postscale) * self.postnorm(x) + postshift)
+        ref, n = self.mod(zero[0]), zero[1]
+        shape = list(x.shape)
+
+        def rows(t: Tensor, main, other) -> Tensor:
+            return F.rebind(F.concat([main(t[:, :n, :]), other(t[:, n:, :])], axis=1), shape)
+
+        h = rows(self.prenorm(x), lambda t: (1 + prescale) * t + preshift, lambda t: (1 + ref[0]) * t + ref[1])
+        x = x + rows(self.attn(h, rope), lambda t: pregate * t, lambda t: ref[2] * t)
+        h = rows(self.postnorm(x), lambda t: (1 + postscale) * t + postshift, lambda t: (1 + ref[3]) * t + ref[4])
+        return x + rows(self.mlp(h), lambda t: postgate * t, lambda t: ref[5] * t)
 
 
 class LastModulation(Module[[Tensor], tuple[Tensor, Tensor]]):
@@ -572,8 +588,13 @@ class Krea2DiT(Module[..., Tensor]):
     def __init__(self, features: int = 6144, tdim: int = 256, txtdim: int = 2560, heads: int = 48,
                  kvheads: int = 12, multiplier: int = 4, layers: int = 28, patch: int = 2, channels: int = 16,
                  txtlayers: int = 12, txtheads: int = 20, txtkvheads: int = 20, quant: str = "fp8_scaled",
-                 attn: str = "bf16") -> None:
+                 attn: str = "bf16", refs: bool = False) -> None:
+        """`refs`: reference tokens behind the image's in the sequence, at
+        their own positions and modulated at t = 0 (a style reference,
+        ComfyUI's ref_latents with `index_timestep_zero`): two more inputs,
+        a graph of its own."""
         self.features, self.tdim, self.txtdim, self.txtlayers = features, tdim, txtdim, txtlayers
+        self.refs = refs
         self.lora_sizes = None  # (A, B) flat input sizes once install_lora() ran
         self.in_dim = channels * patch * patch
         self.first = Linear(self.in_dim, features, bias=True)
@@ -595,25 +616,40 @@ class Krea2DiT(Module[..., Tensor]):
             TensorType(DType.float32, ["batch", self.tdim], device),                # sinusoid timestep embedding
             TensorType(DType.float32, ["seq_len", HEAD_DIM // 2], device),          # rope cos, text then image
             TensorType(DType.float32, ["seq_len", HEAD_DIM // 2], device),          # rope sin
+        ) + ((
+            TensorType(DType.float32, ["batch", "ref_len", self.in_dim], device),   # patchified reference latent
+            TensorType(DType.float32, ["batch", self.tdim], device),                # timestep embedding of t = 0
+        ) if self.refs else ()
         ) + tuple(TensorType(BF16, [n], device) for n in (self.lora_sizes or ()))  # packed LoRA A, B[, LoKr w1, w2]
 
     def forward(self, img: Tensor, context: Tensor, temb: Tensor, rope_cos: Tensor, rope_sin: Tensor,
-                lora_a: Tensor | None = None, lora_b: Tensor | None = None,
-                lokr_w1: Tensor | None = None, lokr_w2: Tensor | None = None) -> Tensor:
+                *rest: Tensor) -> Tensor:
+        ref, temb0 = rest[:2] if self.refs else (None, None)
+        lora_a, lora_b, lokr_w1, lokr_w2 = (*rest[2 if self.refs else 0:], None, None, None, None)[:4]
         # float32 at the graph boundary, bf16 inside: a cast outside a compiled
         # graph goes through MAX's eager compile pool.
         _LORA.update(a=lora_a, b=lora_b, w1=lokr_w1, w2=lokr_w2)  # read by LoraLinear while this traces
         img, context, temb = img.cast(BF16), context.cast(BF16), temb.cast(BF16)
+        img_len = img.shape[1]
+        if ref is not None:
+            img = F.concat([img, ref.cast(BF16)], axis=1)
         img = self.first(img)
-        t = self.tmlp_out(F.gelu(self.tmlp_in(F.unsqueeze(temb, 1)), approximate="tanh"))  # [B, 1, features]
-        tvec = self.tproj(F.gelu(t, approximate="tanh"))
+
+        def time(temb: Tensor) -> tuple[Tensor, Tensor]:
+            t = self.tmlp_out(F.gelu(self.tmlp_in(F.unsqueeze(temb, 1)), approximate="tanh"))  # [B, 1, features]
+            return t, self.tproj(F.gelu(t, approximate="tanh"))
+
+        t, tvec = time(temb)
         context = self.txtfusion(context)
         context = self.txtmlp_out(F.gelu(self.txtmlp_in(self.txtmlp_norm(context)), approximate="tanh"))
         txt_len = context.shape[1]
         x = F.concat([context, img], axis=1)
         x = F.rebind(x, [x.shape[0], rope_cos.shape[0], self.features])
+        zero = None if ref is None else (time(temb0.cast(BF16))[1], txt_len + img_len)
         for blk in self.blocks:
-            x = blk(x, tvec, (rope_cos, rope_sin))
+            x = blk(x, tvec, (rope_cos, rope_sin), zero)
+        if ref is not None:
+            return self.last(x[:, txt_len:txt_len + img_len, :], t).cast(DType.float32)
         return self.last(x, t)[:, txt_len:, :].cast(DType.float32)
 
 
@@ -753,12 +789,17 @@ def timestep_embedding(t: np.ndarray, dim: int = 256, max_period: float = 10000.
     return np.concatenate([np.cos(args), np.sin(args)], axis=-1).astype(np.float32)
 
 
-def rope_tables(txt_len: int, h: int, w: int, theta: float = 1000.0) -> tuple[np.ndarray, np.ndarray]:
-    """cos/sin [txt_len + h*w, HEAD_DIM/2]: text at (0,0,0), image at (0, y, x)."""
+def rope_tables(txt_len: int, h: int, w: int, theta: float = 1000.0,
+                refs: tuple[tuple[int, int], ...] = ()) -> tuple[np.ndarray, np.ndarray]:
+    """cos/sin [rows, HEAD_DIM/2]: text at (0,0,0), image at (0, y, x), then
+    reference n (1, 2, ...) of `refs` ((h, w) in tokens) at (n, y, x)."""
     axes = [HEAD_DIM - 12 * (HEAD_DIM // 16), 6 * (HEAD_DIM // 16), 6 * (HEAD_DIM // 16)]
-    pos = np.zeros((txt_len + h * w, 3), dtype=np.float32)
-    ys, xs = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
-    pos[txt_len:, 1], pos[txt_len:, 2] = ys.reshape(-1), xs.reshape(-1)
+    pos = np.zeros((txt_len + h * w + sum(rh * rw for rh, rw in refs), 3), dtype=np.float32)
+    row = txt_len
+    for index, (gh, gw) in enumerate(((h, w), *refs)):
+        ys, xs = np.meshgrid(np.arange(gh), np.arange(gw), indexing="ij")
+        pos[row:row + gh * gw] = np.stack([np.full(gh * gw, index), ys.reshape(-1), xs.reshape(-1)], axis=-1)
+        row += gh * gw
     ang = []
     for i, d in enumerate(axes):
         omega = 1.0 / (theta ** np.linspace(0, (d - 2) / d, d // 2, dtype=np.float64))
