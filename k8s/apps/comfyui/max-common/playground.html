@@ -23,6 +23,10 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #queue h4{margin:2px 0 6px;font-size:12px;color:#999;font-weight:500;display:flex;justify-content:space-between;align-items:center}
 #queue h4 a,#gpu a{color:#6af;cursor:pointer;margin-left:8px;font-weight:400}
 #gpu{color:#888;margin-bottom:4px}
+#acct{color:#888;margin:2px 0 6px;display:flex;justify-content:space-between}#acct a{color:#6af;cursor:pointer}
+#lock{position:fixed;inset:0;background:#111;display:none;align-items:center;justify-content:center;z-index:3}
+#lock .box{max-width:480px;font-size:14px;line-height:1.5;color:#aaa}#lock h3{color:#ddd;margin:0 0 8px}
+#lockmsg{color:#e77;font-size:13px;margin-top:10px;min-height:18px}
 .job{display:flex;gap:6px;align-items:center;padding:4px 0;border-top:1px solid #222}
 .job .txt{flex:1;min-width:0}
 .job .p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ccc}
@@ -41,7 +45,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #bigtags{display:flex;gap:4px;justify-content:center;flex-wrap:wrap;padding:0 16px 4px}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:12px}
 .card{background:#1a1a1a;border-radius:8px;overflow:hidden}
-.card img{width:100%;display:block;cursor:zoom-in}
+.card img{width:100%;display:block;cursor:zoom-in;background:#222}
 .failbox{background:#2a1616;color:#d99;font-size:12px;padding:12px 10px;overflow-wrap:anywhere}
 .failbox div{color:#e77;font-weight:600;margin-bottom:4px}
 .failbox span{display:block;max-height:8.5em;overflow:auto;white-space:pre-wrap;scrollbar-width:thin;scrollbar-color:#744 transparent}
@@ -81,27 +85,83 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <div id="hint"></div>
 <div id="status"></div>
 </div>
-<div id="queue"><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="gpu"></div><div id="jobs"></div></div>
+<div id="queue"><div id="acct"><span id="who"></span><a id="lockit" title="forget the key in this browser: the wallet signs again next time">lock</a></div><h4><span id="qtitle">queue</span><span><a id="cancelall">cancel all</a><a id="clear">clear finished</a></span></h4><div id="gpu"></div><div id="jobs"></div></div>
 </div>
 <datalist id="taglist"></datalist><div id="tagbar"></div>
 <div id="grid"></div>
 <div id="big"><div class="main"><img id="bigimg" alt=""><button class="nav prev" title="previous (←, wheel up)">‹</button><button class="nav next" title="next (→, wheel down)">›</button></div>
 <div id="bigcap"></div><div id="bigtags"></div><div id="strip" title="wheel or ←/→ to step, t to tag, Esc to close"></div></div>
+<div id="lock"><div class="box"><h3>MAX playground</h3>What you make here is stored encrypted to a key that this page derives from a signature of your wallet: the images, their prompts and tags. The server keeps what it cannot read, and only a browser that has the signature opens it. The wallet signs one fixed message, no transaction; sign it nowhere else.<p><button id="unlock">Unlock with the wallet</button></p><div id="lockmsg"></div></div></div>
+<script src="/seal.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(r=>r.json());
 const short=n=>n.replace('krea2_','');
-const src=f=>'/out/'+encodeURI(f);  // file tokens of vault images carry a path
+const src=f=>'/out/'+f;
 const insrc=n=>'/in/'+n.slice(n.indexOf('/')+1);  // an edit's stored source, "inputs/<hash>.png"
 
-// ---- the image a job edits: an upload (a data: URL), a gallery image's token, or a stored source's name
+// ---- the key (seal.js): derived from a wallet signature, kept in this browser (IndexedDB, not exportable)
+// until "lock". The server seals to it whatever it keeps for us, and a session's token too.
+let me=null;  // {priv, pub, address}
+function keyStore(mode,f){return new Promise((ok,no)=>{const o=indexedDB.open('max-playground',1);
+  o.onupgradeneeded=()=>o.result.createObjectStore('key');o.onerror=()=>no(o.error);
+  o.onsuccess=()=>{const r=f(o.result.transaction('key',mode).objectStore('key'));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}})}
+async function unlock(){
+  if(!window.ethereum)throw new Error('no wallet in this browser (MetaMask)');
+  const [address]=await ethereum.request({method:'eth_requestAccounts'});
+  const key=await Seal.keyFromSignature(await ethereum.request({method:'personal_sign',params:[Seal.messageHex(),address]}));
+  // a wallet that signs the same message differently each time (a contract or MPC wallet) is a new key each time
+  const print=Seal.hex(key.pub).slice(0,16),was=localStorage.getItem('key:'+address.toLowerCase());
+  if(was&&was!==print&&!confirm('This wallet signed differently than last time in this browser, so this is another key: '+
+    'what was made with the earlier one will not show. Go on?'))throw new Error('not unlocked');
+  localStorage.setItem('key:'+address.toLowerCase(),print);
+  me={...key,address};await keyStore('readwrite',s=>s.put(me,'me'));
+}
+let token=null,entering=null;
+async function login(){
+  const r=await (await fetch('/login',{method:'POST',body:JSON.stringify({key:Seal.hex(me.pub)})})).json();
+  if(r.error)throw new Error(r.error);
+  token=new TextDecoder().decode(await Seal.unseal(me,Seal.unb64(r.sealed)));
+}
+async function api(url,body,raw){  // a session's request; `raw`: the Response, not its JSON
+  for(let renew=true;;renew=false){
+    if(!token)await (entering||=login().finally(()=>{entering=null}));
+    const t=token,r=await fetch(url,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+t},
+      body:body===undefined?undefined:JSON.stringify(body)});
+    if(r.status===401&&renew){if(token===t)token=null;continue}  // the session ran out, or the server is a new one: once more
+    return raw?r:r.json()}
+}
+const post=(url,body)=>api(url,body||{});
+const openJSON=async sealed=>JSON.parse(new TextDecoder().decode(await Seal.unseal(me,Seal.unb64(sealed))));
+
+// ---- images come sealed: opened here and shown from blob: URLs, the KEEP last used of them
+const KEEP=64,urls=new Map();  // path ("/out/<file>", "/in/<name>") -> Promise of a blob: URL, least recently used first
+function opened(path){
+  let u=urls.get(path);
+  if(u)urls.delete(path);
+  else{u=(async()=>{const r=await api(path,undefined,true);if(!r.ok)throw new Error(`${path}: ${r.status}`);
+    return URL.createObjectURL(new Blob([await Seal.unseal(me,await r.arrayBuffer())],{type:'image/png'}))})();
+    u.catch(()=>urls.delete(path))}
+  urls.set(path,u);
+  for(const [p,old] of urls){if(urls.size<=KEEP)break;urls.delete(p);old.then(o=>URL.revokeObjectURL(o),()=>{})}
+  return u}
+function put(img,path){img.dataset.path=path;opened(path).then(u=>{if(img.dataset.path===path)img.src=u},()=>{})}
+async function dataURL(path){  // an opened image as a job takes it
+  const b=await (await fetch(await opened(path))).blob();
+  return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(r.error);r.readAsDataURL(b)})}
+function openTab(url){const w=window.open('');Promise.resolve(url).then(u=>{w.location=u},()=>w.close())}  // the tab now: a click's right to one does not wait
+// a card's image is opened when it comes near the view and given up when it leaves (a gallery is more than fits in memory)
+const near=new IntersectionObserver(es=>{for(const e of es){const img=e.target;
+  if(e.isIntersecting)put(img,img.dataset.want);else{delete img.dataset.path;img.removeAttribute('src')}}},{rootMargin:'800px'});
+
+// ---- the image a job edits, as a data: URL: an upload, or a gallery image or a stored source as opened here
 const imgTitle=$('imgbox').title;  // an edit's; a model may have its own (Krea 2: a style reference)
 let source=null;
-function setSource(v,url){source=v||null;$('srcimg').src=v?url:'';$('srcimg').style.display=v?'block':'none';$('noimg').style.display=v?'':'none'}
-function readImage(f){const r=new FileReader();r.onload=()=>setSource(r.result,r.result);r.readAsDataURL(f)}
+function setSource(v){source=v||null;$('srcimg').src=v||'';$('srcimg').style.display=v?'block':'none';$('noimg').style.display=v?'':'none'}
+function readImage(f){const r=new FileReader();r.onload=()=>setSource(r.result);r.readAsDataURL(f)}
 async function editFrom(m){  // a gallery image as the source; a model that edits, if this one does not
   if(!models[cur]?.edits){const id=Object.keys(models).find(i=>models[i].edits);if(!id)return;await setModel(id)}
-  setSource(m.file,src(m.file));window.scrollTo(0,0);$('prompt').focus()}
+  try{setSource(await dataURL(src(m.file)))}catch(e){$('status').textContent='edit: '+e.message;return}
+  window.scrollTo(0,0);$('prompt').focus()}
 
 // ---- gallery
 function card(m,top){
@@ -109,29 +169,32 @@ function card(m,top){
   const t=m.times||{};
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
   // a failed job has its settings and the error, no image: it can be reused, queued again as it was, deleted
-  d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img loading="lazy" src="${src(m.file)}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · ${m.source?'<span style="color:#c9a">🔒 vault</span> · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img style="aspect-ratio:${+m.width||1}/${+m.height||1}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
     (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
-    (m.image?` · <a href="${insrc(m.image)}" target="_blank" title="an edit: the image it was made from" style="margin-left:0">source</a>`:'')+
+    (m.image?` · <a class="from" title="an edit: the image it was made from" style="margin-left:0">source</a>`:'')+
     `<a class="reuse">reuse</a>${m.error?'<a class="retry" title="queue it again as it was, same seed; this entry goes once that job has ended">retry</a>':'<a class="edit" title="edit this image: it becomes the form\'s image">edit</a>'}`+
-    `${m.source?'':'<a class="del" title="move to the trash folder">delete</a>'}<div class="tags"></div></div>`;
+    '<a class="del" title="move to the trash folder">delete</a><div class="tags"></div></div>';
   d.querySelector('.meta b').textContent=m.prompt;
   d.meta=m;
   tagEditor(d.querySelector('.tags'),m);d.classList.toggle('hidden',!matches(m));
   if(m.error){d.querySelector('.failbox span').textContent=m.error;d.querySelector('a.retry').onclick=()=>requeue(m,m.file)}
-  else{d.querySelector('img').onclick=()=>openViewer(m.file);d.querySelector('a.edit').onclick=()=>editFrom(m)}
+  else{const img=d.querySelector('img');img.dataset.want=src(m.file);near.observe(img);
+    img.onclick=()=>openViewer(m.file);d.querySelector('a.edit').onclick=()=>editFrom(m)}
+  if(m.image)d.querySelector('a.from').onclick=()=>openTab(opened(insrc(m.image)));
   d.querySelector('a.reuse').onclick=()=>reuse(m);
-  if(!m.source)d.querySelector('a.del').onclick=()=>del(m.file);
+  d.querySelector('a.del').onclick=()=>del(m.file);
   if((m.lora_notes||[]).length) d.querySelector('.meta').title=m.lora_notes.join('\n');
   top?$('grid').prepend(d):$('grid').append(d);
 }
 
 async function reuse(m){if(m.model in models&&m.model!==cur)await setModel(m.model);
-  $('tags').value=(m.tags||[]).join(', ');if(!m.nometa)$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
+  $('tags').value=(m.tags||[]).join(', ');$('prompt').value=m.prompt;if(m.seed!=null)$('seed').value=m.seed;if(m.steps!=null)$('steps').value=m.steps;setSize(m.width,m.height);
   if(models[cur].loras){$('loras').innerHTML='';(m.loras||[]).forEach(([n,s])=>addRow(n,s))}
-  if(models[cur].edits)m.image?setSource(m.image,insrc(m.image)):setSource(null)}
+  if(models[cur].edits)setSource(m.image?await dataURL(insrc(m.image)).catch(()=>null):null)}
 
-// ---- tags: in each image's JSON; the bar lists them all and filters (all selected tags must match),
+// ---- tags: in each image's JSON, which this page seals again when they change; the bar lists them all and
+// filters (all selected tags must match),
 // after the models, which filter too (one at a time)
 const filter=new Set();  // lower-cased tags; '' = untagged
 let only=null;  // the model shown, null for all
@@ -177,10 +240,15 @@ function tagEditor(el,m){  // chips (click: filter, ×: remove) and an input tha
     else if(e.key==='Escape'){inp.value='';inp.blur()}};
   el.append(inp);
 }
+function tidy(tags){const out=[],had=new Set();  // gallery.py's normalize_tags
+  for(let t of tags){t=String(t).replace(/,/g,' ').split(/\s+/).filter(Boolean).join(' ').slice(0,40);
+    if(t&&!had.has(lc(t))){had.add(lc(t));out.push(t)}}
+  return out.slice(0,32)}
 async function setTags(m,tags){
-  const r=await post('/tags',{file:m.file,tags});
+  const {created,...json}=m;json.tags=tidy(tags);  // the JSON as it is stored: `created` is the listing's
+  const r=await post('/meta',{file:m.file,sealed:Seal.b64(await Seal.seal(me.pub,new TextEncoder().encode(JSON.stringify(json))))});
   if(r.error){$('status').textContent='tags: '+r.error;return}
-  m.tags=r.tags;
+  m.tags=json.tags;
   const c=allCards().find(c=>c.meta.file===m.file);if(c)tagEditor(c.querySelector('.tags'),m);
   applyFilter();if(viewing!==null)show(viewing);
 }
@@ -193,23 +261,23 @@ function show(file){
   const cs=cards(),i=cs.findIndex(c=>c.meta.file===file);
   if(i<0)return closeViewer();
   viewing=file;const m=cs[i].meta;
-  $('bigimg').src=src(file);
+  put($('bigimg'),src(file));
   const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${label(m.model)}</span> · ${m.source?'🔒 vault · ':''}seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${label(m.model)}</span> · seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a class="reuse">reuse</a><a class="edit">edit</a>'+
-    (m.source?'':'<a class="del" title="move to the trash folder (Delete key)">delete</a>');
+    '<a class="del" title="move to the trash folder (Delete key)">delete</a>';
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
   $('bigcap').querySelector('a.reuse').onclick=()=>{reuse(m);closeViewer()};
   $('bigcap').querySelector('a.edit').onclick=()=>{closeViewer();editFrom(m)};
-  if(!m.source)$('bigcap').querySelector('a.del').onclick=()=>del(file);
+  $('bigcap').querySelector('a.del').onclick=()=>del(file);
   tagEditor($('bigtags'),m);
   document.querySelector('#big .prev').disabled=i===0;
   document.querySelector('#big .next').disabled=i===cs.length-1;
   const strip=$('strip');strip.innerHTML='';
   for(let j=Math.max(0,i-STRIP);j<=Math.min(cs.length-1,i+STRIP);j++){
-    const t=document.createElement('img'),f=cs[j].meta.file;t.src=src(f);t.title=cs[j].meta.prompt;
+    const t=document.createElement('img'),f=cs[j].meta.file;put(t,src(f));t.title=cs[j].meta.prompt;
     if(j===i)t.className='cur';t.onclick=()=>show(f);strip.append(t)}
-  for(const j of [i-1,i+1])if(cs[j])new Image().src=src(cs[j].meta.file);  // preload the neighbours
+  for(const j of [i-1,i+1])if(cs[j])opened(src(cs[j].meta.file)).catch(()=>{});  // the neighbours, ahead of the step
 }
 function step(d){
   const cs=cards(),i=cs.findIndex(c=>c.meta.file===viewing),j=Math.max(0,Math.min(cs.length-1,i+d));
@@ -223,6 +291,7 @@ function drop(file){  // a card leaves the gallery
   const c=allCards().find(c=>c.meta.file===file);
   if(!c)return false;
   const cs=cards(),i=cs.indexOf(c),next=cs[i+1]||cs[i-1];  // the viewer moves on to the next older image
+  const img=c.querySelector('img');if(img)near.unobserve(img);
   c.remove();renderTagbar();
   if(viewing===file){if(next)show(next.meta.file);else closeViewer()}else if(viewing!==null)show(viewing);
   return true;
@@ -238,7 +307,7 @@ document.addEventListener('keydown',e=>{
   if(k)step(k);else if(e.key==='Home')step(-1e9);else if(e.key==='End')step(1e9);
   else if(e.key==='Escape')closeViewer();
   else if(e.key==='t')$('bigtags').querySelector('input').focus();
-  else if(e.key==='Delete'&&!cards().find(c=>c.meta.file===viewing)?.meta.source)del(viewing);else return;
+  else if(e.key==='Delete')del(viewing);else return;
   e.preventDefault()});
 let wheel=0,wheelT=0;  // accumulate, so one trackpad flick is not twenty images
 $('big').addEventListener('wheel',e=>{
@@ -312,7 +381,7 @@ async function switchTo(id,drop){  // another model, the form as it is (without 
   $('status').textContent=`switched to ${label(id)}`}
 async function refresh(){  // re-reads the selected model's LoRA folder; returns the LoRA a fresh form starts with
   const id=cur;if(!models[id]?.loras)return '';
-  const r=await (await fetch('/loras?model='+id)).json();if(cur!==id)return '';
+  const r=await api('/loras?model='+id);if(cur!==id)return '';
   kinds=r.loras;document.querySelectorAll('.lora').forEach(fill);document.querySelectorAll('.lrow').forEach(lokrNote);
   const n=Object.values(kinds),bad=n.filter(k=>!k.ok).length;
   $('status').textContent=`${label(id)}: ${n.length-bad} LoRAs on disk`+(bad?`, ${bad} not supported`:'');
@@ -330,8 +399,13 @@ $('size').onchange=()=>{const c=$('size').value==='custom';$('customw').style.di
 // ---- queue
 const shown=new Set();  // done job ids already in the gallery
 let first=true,jobsSig='';
+const ended=new Map();  // id of a job of ours that has ended -> what it left, opened
 function jobRow(j){
   const p=j.params,d=document.createElement('div');d.className='job '+j.status;
+  if(!j.mine){  // someone else's: a place in the queue
+    d.innerHTML='<div class="txt"><div class="p"></div><div class="s"></div></div>';
+    d.querySelector('.p').textContent=`#${j.id} someone else's job`;d.querySelector('.s').textContent=`${j.status} · ${label(j.model)}`;
+    return d}
   const lo=(p.loras||[]).map(([n,s])=>short(n)+':'+s).join(', ');
   let s=j.status;
   if(j.status==='queued')s=`queued`;
@@ -348,14 +422,17 @@ function jobRow(j){
   return d;
 }
 async function requeue(p,failed){  // a failed job again as it was; `failed` is its gallery entry, which the new job replaces
-  const r=await post('/generate',{model:p.model,prompt:p.prompt,seed:p.seed,steps:p.steps,width:p.width,height:p.height,
-    loras:p.loras||[],tags:p.tags||[],image:p.image,count:1,retry:failed});
+  let r;try{r=await post('/generate',{model:p.model,prompt:p.prompt,seed:p.seed,steps:p.steps,width:p.width,height:p.height,
+    loras:p.loras||[],tags:p.tags||[],image:p.image?await dataURL(insrc(p.image)):null,count:1,retry:failed})}catch(e){r={error:e.message}}
   $('status').textContent=r.error?'error: '+r.error:`queued #${r.jobs[0]} again`;
   poll();
 }
 async function poll(){
-  let r;try{r=await (await fetch('/queue')).json()}catch(e){$('qtitle').textContent='queue (server unreachable)';return}
+  let r;try{r=await api('/queue');if(!r.jobs)throw new Error(r.error)}catch(e){$('qtitle').textContent='queue (server unreachable)';return}
   const q=r.jobs,g=r.gpu;
+  for(const j of q){if(!j.sealed)continue;  // ended: what it left (its image's JSON if `file`, else its settings), opened once
+    if(!ended.has(j.id))try{ended.set(j.id,await openJSON(j.sealed))}catch(e){ended.set(j.id,{prompt:'(not opened)',error:e.message,shut:true})}
+    const o=ended.get(j.id);delete j.sealed;j.params=o;j.error=o.error;if(j.file&&!o.shut)j.meta=o}
   const left=!g||g.release===null?'':g.release>90?Math.round(g.release/60)+' min':g.release+' s';
   const gt=!g?'GPU: free':`GPU: ${label(g.model)}`+(g.variant?` (${g.variant})`:'')+(left?`, idle (released in ${left})`:'');
   if($('gpu').dataset.t!==gt){$('gpu').dataset.t=$('gpu').textContent=gt;  // rebuilt only on change: its link stays clickable
@@ -381,7 +458,7 @@ async function go(){
 }
 $('go').onclick=go;
 $('pick').onclick=()=>$('file').click();$('file').onchange=e=>{if(e.target.files[0])readImage(e.target.files[0]);e.target.value=''};
-$('noimg').onclick=()=>setSource(null);$('srcimg').onclick=()=>window.open($('srcimg').src);
+$('noimg').onclick=()=>setSource(null);$('srcimg').onclick=()=>openTab(fetch(source).then(r=>r.blob()).then(b=>URL.createObjectURL(b)));
 document.addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));
   if(f&&models[cur]?.edits){e.preventDefault();readImage(f)}});
 $('prompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))go()});
@@ -390,7 +467,8 @@ $('clear').onclick=()=>post('/clear').then(poll);
 $('addlora').onclick=()=>addRow();$('refresh').onclick=refresh;
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 
-(async()=>{
+async function enter(){
+  $('lock').style.display='none';$('who').textContent=me.address.slice(0,6)+'…'+me.address.slice(-4);$('who').title=me.address;
   const all=await (await fetch('/models')).json();
   for(const m of all){models[m.id]=m;const o=document.createElement('option');o.value=m.id;o.textContent=m.label;$('model').append(o)}
   const was=localStorage.getItem('model');
@@ -398,8 +476,18 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()}
   // the queue before the list: a job that ends after this poll gets its card from a later one, and the list
   // leaves out what a poll has added meanwhile (the other order lost a job that ended between the two)
   await poll();
-  const list=await (await fetch('/list')).json(),have=new Set(allCards().map(c=>c.meta.file));
-  list.forEach(m=>{if(!have.has(m.file))card(m,false)});renderTagbar();
+  const list=await Promise.all((await api('/list')).map(e=>openJSON(e.sealed).then(m=>({...m,file:e.file,created:e.created}),
+    err=>console.warn('not opened:',e.file,err))));
+  const have=new Set(allCards().map(c=>c.meta.file));
+  list.forEach(m=>{if(m&&!have.has(m.file))card(m,false)});renderTagbar();
   setInterval(poll,1000);
+}
+$('unlock').onclick=async()=>{$('lockmsg').textContent='';
+  try{await unlock()}catch(e){$('lockmsg').textContent=e.message||String(e);return}
+  enter()};
+$('lockit').onclick=async()=>{await keyStore('readwrite',s=>s.delete('me'));location.reload()};
+(async()=>{
+  me=await keyStore('readonly',s=>s.get('me')).catch(()=>null);
+  if(me)enter();else $('lock').style.display='flex';
 })();
 </script></body></html>

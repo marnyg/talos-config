@@ -16,17 +16,33 @@ seconds), queued jobs the resident process can run go first, then the
 oldest. A process that fails takes its job with it and the next job starts
 a fresh one.
 
-One thread drains the queue; the page polls /queue. Every model's images
-go to one folder, PLAYGROUND_OUT (default ~/disks/1TB-2024/ai/output/
-playground, outside the repo), each with a JSON beside it that holds its
-settings and which model made it. A job that fails leaves that JSON too,
-with `error` and no image: the gallery shows it as failed and the page can
-queue it again as it was (/generate with `retry`: the failed entry goes to
-the trash once the new job has an image, or a failure of its own).
-PLAYGROUND_READ are further folders the
-gallery shows, ":"-separated and searched recursively: by default the tomb
-in OUT/vault, which is only readable while unsealed (`vault/vault unseal`);
-a sealed one is skipped. Local and unauthenticated: binds 127.0.0.1 only.
+One thread drains the queue; the page polls /queue.
+
+Users, and what the server keeps of them. A user is a key: the browser
+has a wallet (MetaMask) sign one fixed message and derives an X25519 key
+from the signature (seal.js). The server gets the public half at /login
+and answers with a session token sealed to it (sealed.py), so a session is
+proof of the private half; every request but the page, /models and /login
+carries the token. Whatever a job leaves is sealed to its user's key
+before it is written, under PLAYGROUND_OUT/users/<uid>/ (gallery.py;
+PLAYGROUND_OUT defaults to ~/disks/1TB-2024/ai/output/playground, outside
+the repo): the image, the JSON with its settings and which model made it,
+and an edit's reference image. Only that user's browser opens them, so
+the gallery, the tags and "edit this image" are the page's work. A job
+that fails leaves that JSON too, with `error` and no image: the gallery
+shows it as failed and the page can queue it again as it was (/generate
+with `retry`: the failed entry goes to the trash once the new job has an
+image, or a failure of its own).
+
+What sealing does not cover: the server makes the images, so it has every
+prompt, reference image and result in the clear while a job waits and
+runs. That is in memory, and, for the files a GPU process reads and
+writes (its PNG, an edit's reference), in PLAYGROUND_TMP (default: a fresh
+directory in /dev/shm, removed on exit), never under PLAYGROUND_OUT. A job
+that has ended is kept as its sealed JSON only. A user sees their own
+jobs, and anyone else's waiting or running one as a place in the queue.
+Binds 127.0.0.1 only: who may reach it, and use the card, is for whatever
+is put in front of it.
 """
 import base64
 import hashlib
@@ -35,7 +51,8 @@ import itertools
 import json
 import os
 import random
-import re
+import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -49,6 +66,7 @@ from pathlib import Path
 
 import gallery
 import models
+import sealed
 
 PORT = int(os.environ.get("PORT", 8190))
 HERE = Path(__file__).resolve().parent
@@ -58,13 +76,65 @@ IDLE = float(os.environ.get("PLAYGROUND_IDLE", 300))  # seconds a model stays on
 MODELS = models.all_models()
 OUT = Path(os.environ.get("PLAYGROUND_OUT", models.AI / "output/playground"))
 OUT.mkdir(parents=True, exist_ok=True)
-G = gallery.Gallery(OUT, [Path(p) for p in os.environ.get("PLAYGROUND_READ", str(OUT / "vault/mnt")).split(":") if p])
-# What "model" in an image's JSON may still say: the three separate
-# playgrounds' JSON, which images in the tomb keep. Krea 2's and
-# Qwen-Image 2.1's had no such field (the folder said it, and the tomb was
-# Krea 2's); H3's described its checkpoint.
-LEGACY = {None: "krea2", "minimax-h3-image pdmd2 nvfp4": "h3"}
+G = gallery.Gallery(OUT)
+# The only place a prompt's image or an edit's reference is a file in the clear: memory, and gone with the server.
+TMP = Path(tempfile.mkdtemp(prefix="playground-", dir=os.environ.get("PLAYGROUND_TMP")
+                            or ("/dev/shm" if os.path.isdir("/dev/shm") else None)))
 FINISHED = ("done", "error", "cancelled")
+MAX_BODY = 64 << 20  # bytes of a request: an edit's reference image comes as a data: URL
+SESSION = 12 * 3600  # seconds a session lasts after its last request
+MAX_SESSIONS = 4096
+
+
+class Unauthorized(Exception):
+    pass
+
+
+class User:
+    """A key, and what is derived from it: the folder name, the place of
+    the user's files in TMP."""
+
+    def __init__(self, pub: bytes) -> None:
+        self.pub, self.id = pub, sealed.uid(pub)
+        self.tmp = TMP / self.id
+
+    def seal(self, data: bytes | dict) -> bytes:
+        return sealed.seal(self.pub, json.dumps(data).encode() if isinstance(data, dict) else data)
+
+
+sessions: dict[str, list] = {}  # sha256 of a token -> [user, time of the last request]; insertion-ordered
+sessions_lock = threading.Lock()
+
+
+def login(key) -> bytes:
+    """A new session for the key `key` (hex): its token, sealed to the key.
+    Who cannot open that has no session, so naming someone else's key gets
+    nothing."""
+    try:
+        user = User(bytes.fromhex(str(key)))
+        token = secrets.token_hex(32)
+        blob = user.seal(token.encode())
+    except Exception as e:  # not hex, not 32 bytes, not a point
+        raise ValueError("not a key") from e
+    now = time.time()
+    with sessions_lock:
+        for t in [t for t, (_, used) in sessions.items() if now - used > SESSION]:
+            del sessions[t]
+        while len(sessions) >= MAX_SESSIONS:  # the oldest logins: mostly ones never opened
+            del sessions[next(iter(sessions))]
+        sessions[hashlib.sha256(token.encode()).hexdigest()] = [user, now]
+    return blob
+
+
+def session(authorization: str | None) -> User:
+    scheme, _, token = (authorization or "").partition(" ")
+    now = time.time()
+    with sessions_lock:
+        entry = sessions.get(hashlib.sha256(token.encode()).hexdigest()) if scheme == "Bearer" else None
+        if entry is None or now - entry[1] > SESSION:
+            raise Unauthorized()
+        entry[1] = now
+        return entry[0]
 
 
 class Cancelled(Exception):
@@ -182,69 +252,71 @@ def serves(process: Process | None, params: dict) -> bool:
     return process is not None and process.model is model and process.alive() and model.serves(process.spec, params)
 
 
-INPUTS = "inputs"  # under OUT: the reference images of edits, named by content
+INPUTS = "inputs"  # in a user's folder, and in a user's TMP: the reference images of edits, named by content
+sources = threading.Lock()  # a reference image arriving for a job, or leaving TMP after the last one of it
 
 
-def source(image: str) -> tuple[str, tuple[int, int]]:
-    """A job's reference image -> (its name under OUT, its size). `image` is
-    an upload (a data: URL), a gallery image's token, or a name this
-    returned before (a reused job). Stored by content, so a job keeps its
-    source when the gallery image it came from is deleted."""
+def source(image: str, user: User) -> tuple[str, tuple[int, int]]:
+    """A job's reference image -> (its name in the user's folder, its size).
+    `image` is a data: URL: an upload, or what the page opened of the
+    user's gallery (an image, a stored reference). It is kept sealed by
+    content, so a job keeps its source when the gallery image it came from
+    is deleted, and in the clear in TMP for the GPU process, until the
+    last job of it has ended (`forget`). Called with `sources` held, until
+    the job is queued."""
     from PIL import Image
 
-    if re.fullmatch(INPUTS + r"/[0-9a-f]{16}\.png", str(image)):
-        path = OUT / image
-        if not path.exists():
-            raise ValueError("the source image is gone")
-    else:
-        if str(image).startswith("data:"):
-            data = base64.b64decode(image.partition(",")[2])
-        else:
-            f = G.path(str(image))
-            if f is None or not f.exists():
-                raise ValueError("no such image to edit")
-            data = f.read_bytes()
-        try:
-            picture = Image.open(io.BytesIO(data)).convert("RGB")
-        except Exception as e:
-            raise ValueError(f"not an image: {e}") from e
-        path = OUT / INPUTS / (hashlib.sha256(data).hexdigest()[:16] + ".png")
-        if not path.exists():
-            path.parent.mkdir(exist_ok=True)
-            picture.save(path)
-    with Image.open(path) as picture:
-        return f"{INPUTS}/{path.name}", picture.size
-
-
-def save(name: str, p: dict, more: dict) -> dict:
-    """The JSON beside the image `name`: the job's settings and `more`."""
-    meta = dict(file=name, model=p["model"],
-                **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height", "loras", "tags")},
-                **({"image": p["image"]} if p.get("image") else {}),
-                lora_notes=[]) | more
-    (OUT / (name + ".json")).write_text(json.dumps(meta))
-    return meta
-
-
-def failed(job: dict, name: str, error: str) -> dict:
-    """What a failed job leaves: the JSON its image would have had, with
-    `error`, and no image. The gallery lists it, so the prompt is not lost
-    and the job can be queued again."""
+    if not str(image).startswith("data:"):
+        raise ValueError("an image comes with the request, as a data: URL")
     try:
-        (OUT / name).unlink(missing_ok=True)  # what a dying process had written of it
-        return dict(error=error, meta=save(name, job["params"], dict(error=error)))
-    except OSError as e:  # the disk: the job is still reported
-        print(f"  no JSON for failed job #{job['id']}: {e}", flush=True)
-        return dict(error=error)
+        picture = Image.open(io.BytesIO(base64.b64decode(image.partition(",")[2]))).convert("RGB")
+    except Exception as e:
+        raise ValueError(f"not an image: {e}") from e
+    png = io.BytesIO()
+    picture.save(png, "PNG")
+    # by the pixels (the page sends a stored reference back as this PNG), and by the key: the name alone
+    # does not tell who reads the disk which picture it is
+    name = hashlib.sha256(user.pub + png.getvalue()).hexdigest()[:16] + ".png"
+    plain = user.tmp / INPUTS / name
+    plain.parent.mkdir(parents=True, exist_ok=True)
+    plain.write_bytes(png.getvalue())
+    if G.input(user.id, name) is None:
+        G.put_input(user.id, name, user.seal(png.getvalue()))
+    return f"{INPUTS}/{name}", picture.size
+
+
+def forget(user: User, image: str | None) -> None:
+    """A job of `image` has ended: the reference leaves TMP unless another
+    job of the user's is still to use it."""
+    if not image:
+        return
+    with sources, cv:
+        if not any(j["status"] not in FINISHED and j["user"].id == user.id and j["params"].get("image") == image
+                   for j in jobs.values()):
+            (user.tmp / image).unlink(missing_ok=True)
+
+
+def save(job: dict, name: str, more: dict, png: bytes | None = None) -> dict:
+    """What a job leaves in its user's folder, sealed: the JSON of the image
+    `name` (the job's settings and `more`, as the model has the page see
+    them) and the image, if there is one. Returns the JSON's content."""
+    p, user = job["params"], job["user"]
+    meta = MODELS[p["model"]].relabel(
+        dict(file=name, model=p["model"],
+             **{k: p[k] for k in ("prompt", "seed", "steps", "width", "height", "loras", "tags")},
+             **({"image": p["image"]} if p.get("image") else {}),
+             lora_notes=[]) | more)
+    G.put(user.id, name, user.seal(meta), None if png is None else user.seal(png))
+    return meta
 
 
 def superseded(job: dict) -> None:
     """A job queued again from a failed one replaces it: the failed entry
     goes to the trash once this job has left an entry of its own."""
-    old = job.get("retry")
+    old, uid = job.get("retry"), job["user"].id
     try:
-        if old and G.failed(old):
-            G.delete(old)
+        if old and G.failed(uid, old):
+            G.delete(uid, old)
     except OSError as e:
         print(f"  failed entry {old} stays: {e}", flush=True)
 
@@ -252,10 +324,13 @@ def superseded(job: dict) -> None:
 def generate(job: dict, name: str) -> dict:
     """Runs on the queue thread: the job goes to the resident GPU process,
     which is started, or replaced, when it is not one that runs this job.
-    The image is OUT/name."""
+    The process writes the image into the user's TMP; it is sealed from
+    there."""
     global resident
     p = job["params"]
     model = MODELS[p["model"]]
+    plain = job["user"].tmp / name
+    plain.parent.mkdir(parents=True, exist_ok=True)
     if resident is not None and not serves(resident, p):
         job["phase"] = "freeing the GPU"
         release()
@@ -266,24 +341,18 @@ def generate(job: dict, name: str) -> dict:
             resident = Process(model, model.spec(p))
         gpu = resident
     try:
-        result = gpu.run(job, OUT / name)
-    except (Cancelled, JobFailed):
-        if not gpu.alive():
+        try:
+            result = gpu.run(job, plain)
+        except (Cancelled, JobFailed):
+            if not gpu.alive():
+                release()
+            raise
+        except Exception:
             release()
-        raise
-    except Exception:
-        release()
-        raise
-    return save(name, p, dict(checkpoint=model.checkpoint(gpu.spec)) | result)
-
-
-def listed(meta: dict) -> dict:
-    """A gallery entry as the page gets it: `model` is one of MODELS, or
-    None for an image whose JSON does not say (it has none, or only tags)."""
-    model = None if meta.get("nometa") else LEGACY.get(meta.get("model"), meta.get("model"))
-    if model in MODELS:
-        meta = MODELS[model].relabel(dict(meta, model=model))
-    return dict(meta, model=meta["model"] if meta.get("model") in MODELS else None)
+            raise
+        return save(job, name, dict(checkpoint=model.checkpoint(gpu.spec)) | result, plain.read_bytes())
+    finally:
+        plain.unlink(missing_ok=True)  # also what a dying process had written of it
 
 
 # ---- queue -------------------------------------------------------------------
@@ -318,31 +387,55 @@ def worker():
             release()
             print("  GPU released", flush=True)
             continue
-        name = f"{int(time.time() * 1000)}_{job['params']['seed']}.png"
+        p, user = job["params"], job["user"]
+        name = file = f"{int(time.time() * 1000)}_{p['seed']}.png"
         try:
-            meta = generate(job, name)
-            status, extra = "done", {"meta": meta}
-            print(f"[{meta['times']}] #{job['id']} {meta['model']} seed {meta['seed']} "
-                  f"{meta['width']}x{meta['height']} {meta['prompt'][:60]!r}", flush=True)
+            record = generate(job, name)
+            status = "done"
+            print(f"[{record['times']}] #{job['id']} user {user.id[:8]} {record['model']} seed {record['seed']} "
+                  f"{record['width']}x{record['height']}", flush=True)
         except Cancelled:
-            status, extra = "cancelled", {}
-        except JobFailed as e:
-            status, extra = "error", failed(job, name, str(e)[:ERROR])
+            status, record, file = "cancelled", p, None
         except Exception as e:
-            traceback.print_exc()
-            status, extra = "error", failed(job, name, f"{type(e).__name__}: {str(e)[:ERROR]}")
-        if extra.get("meta"):
+            status = "error"
+            if isinstance(e, JobFailed):
+                error = str(e)[:ERROR]
+            else:
+                traceback.print_exc()
+                error = f"{type(e).__name__}: {str(e)[:ERROR]}"
+            # What a failed job leaves: the JSON its image would have had, with `error`, and no image.
+            # The gallery lists it, so the prompt is not lost and the job can be queued again.
+            try:
+                record = save(job, name, dict(error=error))
+            except OSError as disk:  # the job is still reported
+                print(f"  no JSON for failed job #{job['id']}: {disk}", flush=True)
+                record, file = p | dict(error=error), None
+        if file:
             superseded(job)
         with cv:
-            job.update(status=status, finished=time.time(), phase=None, step=None, **extra)
+            finish(job, status, record, file)
             finished = [i for i, j in jobs.items() if j["status"] in FINISHED]
             for i in finished[:-HISTORY]:
                 del jobs[i]
             idle_since = time.monotonic()
+        forget(user, p.get("image"))
 
 
-def public(job: dict) -> dict:
-    return {k: v for k, v in job.items() if k != "cancel"}
+def finish(job: dict, status: str, left: dict, file: str | None = None) -> None:
+    """Called with cv held. A job that has ended keeps nothing in the
+    clear: `left` (its image's JSON, which is `file` in the gallery; else
+    its settings) stays sealed to its user, for the page's queue."""
+    del job["params"]
+    job.update(status=status, finished=time.time(), phase=None, step=None, file=file,
+               sealed=base64.b64encode(job["user"].seal(left)).decode())
+
+
+def public(job: dict, user: User) -> dict:
+    """A job as `user` gets it: their own (`mine`; once it has ended, what
+    it left, sealed), someone else's as a place in the queue."""
+    if job["user"].id != user.id:
+        return dict(id=job["id"], status=job["status"], model=job["params"]["model"])
+    return {k: v for k, v in job.items() if k not in ("cancel", "user")} | dict(mine=True)
 
 
 def gpu_status() -> dict | None:
@@ -355,7 +448,7 @@ def gpu_status() -> dict | None:
                 release=None if busy else max(0, round(IDLE - (time.monotonic() - idle_since))))
 
 
-def enqueue(params: dict, count: int, retry: str | None = None) -> list[int]:
+def enqueue(params: dict, count: int, user: User, retry: str | None = None) -> list[int]:
     """`retry`: the failed entry (its file name) these jobs replace."""
     new = []
     with cv:
@@ -363,25 +456,28 @@ def enqueue(params: dict, count: int, retry: str | None = None) -> list[int]:
             seed = random.randrange(2**31) if params["seed"] < 0 else params["seed"] + i
             jid = next(ids)
             jobs[jid] = dict(id=jid, status="queued", created=time.time(), params={**params, "seed": seed},
-                             **({"retry": retry} if retry else {}))
+                             user=user, **({"retry": retry} if retry else {}))
             new.append(jid)
         cv.notify()
     return new
 
 
-def cancel(jid: int | None) -> int:
-    """One job, or every queued and running one (jid None)."""
-    n = 0
+def cancel(jid: int | None, user: User) -> int:
+    """One job of the user's, or every queued and running one (jid None)."""
+    n, images = 0, []
     with cv:
         for j in jobs.values():
-            if (jid is None or j["id"] == jid) and j["status"] in ("queued", "running"):
+            if (jid is None or j["id"] == jid) and j["user"].id == user.id and j["status"] in ("queued", "running"):
                 if j["status"] == "queued":
-                    j.update(status="cancelled", finished=time.time())
+                    images.append(j["params"].get("image"))
+                    finish(j, "cancelled", j["params"])
                 else:
                     j["cancel"] = True
                     if resident is not None:
                         resident.cancel(j["id"])
                 n += 1
+    for image in images:
+        forget(user, image)
     return n
 
 
@@ -389,8 +485,9 @@ def cancel(jid: int | None) -> int:
 
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="application/json", store=False):
-        """`store`: the browser may keep it. Not by default: a prompt, a tag
-        or an image out of the tomb must not land in a cache on disk."""
+        """`store`: the browser may keep it (a sealed image, which a name
+        always means the same of). Nothing else: the queue has other
+        people's job counts in it, and a listing is new each time."""
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
         if isinstance(body, str):
@@ -399,8 +496,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            if not store:
-                self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "private, max-age=604800, immutable" if store else "no-store")
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
@@ -408,7 +504,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY:
+            raise ValueError(f"a request of {n >> 20} MiB: {MAX_BODY >> 20} at most")
         return json.loads(self.rfile.read(n)) if n else {}
+
+    def _user(self) -> User:
+        return session(self.headers.get("Authorization"))
 
     def _model(self, mid) -> models.Model:
         if mid not in MODELS:
@@ -421,29 +522,28 @@ class Handler(BaseHTTPRequestHandler):
             query = dict(urllib.parse.parse_qsl(query))
             if path == "/":
                 return self._send(200, (HERE / "playground.html").read_text(), "text/html; charset=utf-8")
+            if path == "/seal.js":
+                return self._send(200, (HERE / "seal.js").read_text(), "text/javascript; charset=utf-8")
             if path == "/models":
                 return self._send(200, [m.describe() for m in MODELS.values()])
+            user = self._user()
             if path == "/list":
-                return self._send(200, [listed(meta) for meta in G.list()])
+                return self._send(200, [dict(e, sealed=base64.b64encode(e["sealed"]).decode()) for e in G.list(user.id)])
             if path == "/loras":
                 return self._send(200, self._model(query.get("model")).loras())
             if path == "/queue":
                 with cv:
-                    return self._send(200, dict(jobs=[public(j) for j in jobs.values()], gpu=gpu_status()))
-            if path.startswith("/in/") and re.fullmatch(r"[0-9a-f]{16}\.png", path[4:]):  # an edit's source
-                try:
-                    return self._send(200, (OUT / INPUTS / path[4:]).read_bytes(), "image/png", store=True)
-                except OSError:
-                    pass
-            if path.startswith("/out/"):
-                try:
-                    token = urllib.parse.unquote(path[5:])
-                    f = G.path(token)
-                    if f is not None:  # OUT's own images may be cached; a read folder's ("@...") not
-                        return self._send(200, f.read_bytes(), "image/png", store=not token.startswith("@"))
-                except OSError:  # sealed meanwhile
-                    pass
+                    return self._send(200, dict(gpu=gpu_status(), jobs=[
+                        public(j, user) for j in jobs.values()
+                        if j["user"].id == user.id or j["status"] not in FINISHED]))
+            # sealed, for the page to open: an image, an edit's source
+            blob = (G.image(user.id, path[5:]) if path.startswith("/out/")
+                    else G.input(user.id, path[4:]) if path.startswith("/in/") else None)
+            if blob is not None:
+                return self._send(200, blob, "application/octet-stream", store=True)
             self._send(404, {"error": "not found"})
+        except Unauthorized:
+            self._send(401, {"error": "no session"})
         except ValueError as e:
             self._send(400, {"error": str(e)})
 
@@ -451,24 +551,30 @@ class Handler(BaseHTTPRequestHandler):
         global release_asked
         try:
             req = self._json()
+            if self.path == "/login":
+                return self._send(200, {"sealed": base64.b64encode(login(req.get("key"))).decode()})
+            user = self._user()
             if self.path == "/generate":
                 model = self._model(req.get("model"))
                 params = model.parse(req)
-                if req.get("image"):
-                    if not model.edits:
-                        raise ValueError(f"{model.label} here takes no image")
-                    params = model.edit(params, *source(req["image"]))
-                retry = req.get("retry") if isinstance(req.get("retry"), str) else None
-                return self._send(200, {"jobs": enqueue(params, max(1, min(64, int(req.get("count", 1)))), retry)})
+                retry = req.get("retry") if gallery.NAME.fullmatch(str(req.get("retry"))) else None
+                with sources:
+                    if req.get("image"):
+                        if not model.edits:
+                            raise ValueError(f"{model.label} here takes no image")
+                        params = model.edit(params, *source(req["image"], user))
+                    return self._send(200, {"jobs": enqueue(params, max(1, min(64, int(req.get("count", 1)))),
+                                                            user, retry)})
             if self.path == "/cancel":
-                return self._send(200, {"cancelled": cancel(req.get("id"))})
+                return self._send(200, {"cancelled": cancel(req.get("id"), user)})
             if self.path == "/delete":
-                return self._send(200, {"deleted": G.delete(str(req.get("file", "")))})
-            if self.path == "/tags":
-                return self._send(200, {"tags": G.set_tags(str(req.get("file", "")), req.get("tags", []))})
-            if self.path == "/clear":  # drop finished jobs from the list
+                return self._send(200, {"deleted": G.delete(user.id, str(req.get("file", "")))})
+            if self.path == "/meta":  # an entry's settings, sealed again by the page: its tags changed
+                G.set_meta(user.id, str(req.get("file", "")), base64.b64decode(str(req.get("sealed", ""))))
+                return self._send(200, {})
+            if self.path == "/clear":  # drop the user's finished jobs from the list
                 with cv:
-                    for i in [i for i, j in jobs.items() if j["status"] in FINISHED]:
+                    for i in [i for i, j in jobs.items() if j["status"] in FINISHED and j["user"].id == user.id]:
                         del jobs[i]
                 return self._send(200, {})
             if self.path == "/release":  # give the card back now rather than after IDLE; waits for a running job
@@ -477,6 +583,8 @@ class Handler(BaseHTTPRequestHandler):
                     cv.notify()
                 return self._send(200, {})
             self._send(404, {"error": "not found"})
+        except Unauthorized:
+            self._send(401, {"error": "no session"})
         except ValueError as e:
             self._send(400, {"error": str(e)})
         except Exception as e:
@@ -496,10 +604,11 @@ def interrupt(*_):
 signal.signal(signal.SIGTERM, interrupt)
 server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-print(f"ready on http://127.0.0.1:{PORT}, images in {OUT}, also shown: {':'.join(map(str, G.read))}", flush=True)
+print(f"ready on http://127.0.0.1:{PORT}, sealed images in {G.root}, in the clear only {TMP}", flush=True)
 try:
     worker()
 except KeyboardInterrupt:
     pass
 finally:
     release()
+    shutil.rmtree(TMP, ignore_errors=True)

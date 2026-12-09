@@ -5,7 +5,9 @@
 | `playground.py`, `playground.html` | the playground's server (queue, GPU process, HTTP) and its page |
 | `models.py` | the three models, server side: form, limits, which GPU process a job needs |
 | `worker.py` | the GPU processes' side of the protocol; `../max-*/*_worker.py` are the three |
-| `gallery.py` | images on disk: listing, delete, tags |
+| `gallery.py` | images on disk, per user and sealed: listing, delete, the settings' blob |
+| `sealed.py`, `seal.js` | sealing to a user's key: the server's half (seals) and the page's (derives the key from a wallet signature, seals and opens) |
+| `test_playground.mjs`, `test_playground_stub.py` | the server and `seal.js` against each other, with a model that needs no GPU: `node test_playground.mjs` |
 | `adapters.py` | what a LoRA / LoKr file is, from its safetensors header (no MAX) |
 | `nvfp4.py` | NVFP4 weights for MAX; checkpoints stored nibble-swapped (`talos-config-m8xe`) |
 | `qwen3vl_vision.py` | Qwen3-VL's vision tower and MRoPE for an image in a text encoder's prompt (below); `test_qwen3vl_vision.py` |
@@ -16,7 +18,7 @@
 ## Playground (`talos-config-e6rx.14`)
 
 ```sh
-./run.sh playground.py    # http://127.0.0.1:8190, local only (PORT=...)
+./run.sh playground.py    # http://127.0.0.1:8190, local only (PORT=...); the page wants a wallet (MetaMask)
 ```
 
 Krea 2, Qwen-Image 2.1 and MiniMax H3 Image behind one page, one queue and
@@ -45,6 +47,43 @@ in the queue box, which gives the card back to other GPU users. A process
 that fails (out of memory) takes its job with it and the next job starts a
 fresh one; a cancel lands between sampling steps, or kills a process that
 is still loading.
+
+**Users, and what the server keeps of them** (`talos-config-e6rx.25`: a
+try-out, on the branch `playground-wallet`). A user is a key. The page has
+the browser's wallet (MetaMask) sign one fixed message (`personal_sign`, no
+transaction) and derives an X25519 key pair from the signature (`seal.js`:
+HKDF-SHA256 of its `r | s`), so the same wallet is the same key in any
+browser and nothing is stored to get it back. The server gets the public
+half at `/login` and answers with a session token sealed to it: a session
+proves the private half, and the server checks no signature and never
+learns the address. The private key stays in the browser (IndexedDB, not
+exportable) until "lock" in the queue box.
+
+Whatever a job leaves is sealed to its user's key before it is written
+(`sealed.py`: an ephemeral X25519 key, HKDF, AES-256-GCM): the image, its
+JSON and an edit's reference image. The server cannot open them again; the
+page fetches them sealed and opens them. So the gallery is the page's
+work: it opens every JSON for the listing, shows images from `blob:` URLs
+(opened as they come near the view, given up when they leave it), seals
+the JSON again when tags change, and sends a gallery image or a stored
+reference back as a `data:` URL for an edit or a "reuse". A user sees
+their own gallery and jobs; someone else's waiting or running job is a
+line in the queue box with its model and no prompt.
+
+| Against | |
+|---|---|
+| who reads the disk or a backup | ciphertext, in one folder per user: how many images, when (the names are `<unix ms>_<seed>`), how large |
+| another user of the page | nothing of yours is served: every request is a session's, and a session is a key's |
+| the server while a job waits and runs | **not protected**: it makes the image, so it has the prompt, the reference image and the result in the clear. In memory, and as files for the GPU process in `PLAYGROUND_TMP` (a tmpfs), removed when the job ends and with the server |
+| the server afterwards | a job that has ended is kept as its sealed JSON, and its console line has no prompt. Not covered: the GPU processes' prompt caches, in memory in all three and **on disk for H3** (`cache/h3-cond`, named by a hash of the prompt); a traceback on the console; swap |
+| a site that gets the same signature | **not protected**: the signature is the key. The message the wallet shows says so |
+| losing the wallet | the images are lost: there is no other copy of the key. A wallet that does not sign the same way each time (contract and MPC wallets) is another key each time; the page asks before going on when a wallet's key is not the one it was in that browser |
+
+Not there: who may log in at all (any key gets a session and the card; it
+binds 127.0.0.1, and what is put in front of it decides), fairness between
+users in the queue, quotas, thumbnails (the gallery opens full images),
+and a way to bring in what was made before this: the plain files in the
+output folder and the tomb are not shown on this branch.
 
 **A failed job keeps its settings** (2026-12-06). It leaves the JSON its
 image would have had, with `error` and no image, and the gallery shows it
@@ -87,35 +126,31 @@ its own, "Krea 2 + <LoKr>", listed after Krea 2 (merged checkpoints are
 read at start: restart after a merge). It takes any LoRAs and no LoKr.
 The LoKr picked on Krea 2 instead runs on the LoKr model, and its row
 says so with a link that switches to the merged model, carrying the form
-over. JSON written before 2026-12-06's switch, with the LoKr in its LoRA
-list, is read as the merged model's when it was made on that checkpoint
-or failed (so "retry" runs where it fits). The queue shows every job with its model, per-step progress and
+over. A Krea 2 job that failed with such a LoKr in its LoRA list is
+recorded as the merged model's (so "retry" runs where it fits). The queue shows the user's jobs with their model, per-step progress and
 cancel, and which model holds the GPU. The gallery shows every model's
 images together, newest first; the bar above it filters by model
 and by tags (all selected tags must match; "untagged" too). Click an image
 to step through the gallery (wheel, arrow keys, filmstrip; new images join
 it as they finish). "reuse" puts an image's model and settings back into
 the form. "delete" (or the Delete key in the zoomed view) moves an image
-and its JSON to `trash/` in the output folder. Tags: the form's field goes onto
+and its JSON to `trash/` in the user's folder. Tags: the form's field goes onto
 new images, every image (and the zoomed view, `t`) has a tag row. Tags live
-in each image's JSON (an image without one gets one holding only its tags).
+in each image's JSON, which the page seals again when they change.
 
-**One folder.** Every model's images go to
-`~/disks/1TB-2024/ai/output/playground` as `<unix ms>_<seed>.png` with a
-`.png.json` beside it: the settings, tags, stage times, and `model`
-(`krea2`, `qwen21`, `h3`) and `checkpoint`, which is all that says where
-an image came from. A `.png.json` with `error` and no `.png` is a failed
-job. The three playgrounds' own folders (`krea2-max`,
-`qwen21-max`, `h3-max`) were moved in on 2026-12-05 with `model` written
-into their JSON. JSON that predates that and was not in those folders,
-which is what the tomb holds, is read as it was meant: no `model` is
-Krea 2, H3's old description of its checkpoint is H3. An image without
-settings in its JSON shows as "model unknown".
+**One folder per user.** Every model's images go to
+`~/disks/1TB-2024/ai/output/playground/users/<uid>/` (`<uid>` is a hash of
+the user's key) as `<unix ms>_<seed>.png.mxp` with a `.png.json.mxp`
+beside it, both sealed: the JSON holds the settings, tags, stage times,
+and `model` (`krea2`, `qwen21`, `h3`) and `checkpoint`, which is all that
+says where an image came from. A `.png.json.mxp` without its `.png.mxp` is
+a failed job (its JSON has `error`). `inputs/` holds the reference images
+of edits, `trash/` what was deleted.
 
 | | |
 |---|---|
-| `PLAYGROUND_OUT` | images and JSON; default `~/disks/1TB-2024/ai/output/playground` |
-| `PLAYGROUND_READ` | further folders shown (`:`-separated, recursive; tags are the only write). Default `vault/mnt` in the output folder: the tomb while it is unsealed, nothing while sealed (reload the page after unsealing); its tags stay in the tomb, and vault images cannot be deleted from the page. Their images, and every listing (prompts, tags), are sent `Cache-Control: no-store`, so a browser keeps no copy on disk |
+| `PLAYGROUND_OUT` | the users' folders are in its `users/`; default `~/disks/1TB-2024/ai/output/playground` |
+| `PLAYGROUND_TMP` | where the server makes its directory for files in the clear (a job's PNG until it is sealed, an edit's reference while jobs of it wait); default `/dev/shm`. Not a disk |
 | `PLAYGROUND_IDLE` | seconds a model stays on the card after the last job (300) |
 | `KREA2_WEB_ATTN` | `int8` (default) or `bf16` attention for Krea 2's plain model |
 | `KREA2_WEB_MERGED` | `0`: no model for a checkpoint with a LoKr merged in (`max-krea2/README.md`, "LoKr merged into the checkpoint") |
