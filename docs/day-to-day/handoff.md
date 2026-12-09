@@ -3,7 +3,26 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-08/09, the owner asleep for most of it): H3 Image edits, Krea 2 style reference, the video spike (`e6rx.20`, `.21`, `.23`)
+## Last session (2026-12-09): the playground's users are wallet keys, what they make is sealed (`e6rx.25`)
+
+- **The MAX playground is per user, and stores only ciphertext.** The page
+  has MetaMask sign one fixed message and derives an X25519 key from the
+  signature (`max-common/seal.js`); the server gets the public half, seals
+  a session token, every image, its JSON and an edit's reference to it
+  (`sealed.py`) and cannot open them again. Folders are
+  `output/playground/users/<uid>/`; files in the clear exist only in
+  `/dev/shm` while a job waits and runs. Gallery, tags and edit sources
+  are the page's work now. `max-common/README.md`, "Users, and what the
+  server keeps of them", has the table of what this protects and what not.
+- Started as a try-out on a branch and merged the same day on the owner's
+  word. Checked: `node test_playground.mjs` (server and `seal.js` against
+  each other, stub model, two users), the page in headless Firefox with a
+  mock wallet, one Krea 2 job on the card. The owner ran jobs through the
+  page with their own wallet (not watched by the agent). Qwen-Image 2.1
+  and H3 were not run by the agent.
+- A 🎲 beside the seed puts it back to -1.
+
+## Session before (2026-12-08/09, the owner asleep for most of it): H3 Image edits, Krea 2 style reference, the video spike (`e6rx.20`, `.21`, `.23`)
 
 - **H3 Image edits a picture, end to end on MAX** (`e6rx.20`), in the
   playground ("image…" on MiniMax H3 Image; name the picture `<Picture 1>`
@@ -179,6 +198,24 @@
   withholds. Types 44/72/74/79 FIT files
   (Garmin "metrics", undocumented) decode to nothing.
 
+- **The playground no longer shows what was made before 2026-12-09**: the
+  plain files in `output/playground` and the tomb are untouched and have
+  no way into a user's folder yet (`e6rx.28`).
+- **Any key gets a session and the card.** Nothing decides who may log in;
+  it binds 127.0.0.1. Before it is exposed: admission (the gateway's gate,
+  or a list of keys; `e6rx.26`), queue fairness and quotas between users,
+  and the 50-job history is one for everybody (`e6rx.29`).
+- **H3's prompt cache is on disk in the clear** (`cache/h3-cond`, named by a
+  hash of the prompt, one for all users): the one place a prompt outlives
+  its job unsealed (`e6rx.27`).
+- The signing message and the two HKDF labels in `seal.js` are frozen from
+  the first image on: another byte is another key.
+- **A Qwen-Image 2.1 edit at ~1 MP ran out of memory** in the vision
+  tower's attention (1.0 GB asked, 768 MB left of a 12 GB pool) with godot
+  holding 624 MiB of the card. `qwen21_worker.py` has no out-of-memory
+  fallback around `te.encode_edit` (the VAE encode below it has), and the
+  process takes MAX's default 90% pool where H3 takes 95. Not fixed
+  (`e6rx.31`).
 - **H3's text tower beside the DiT needs MAX's 13.5 GiB pool**: with the
   desktop at ~1.75 GiB of VRAM instead of ~1.55 the pool is 13.25 and a new
   prompt at 1024x1536 failed once (the job errors, the next one starts a
@@ -201,6 +238,8 @@
 
 ## Suggested next steps
 
+1. Playground, before anyone else uses it: who may log in, and H3's prompt
+   cache; then a way to bring the old gallery into the owner's folder.
 1. Owner: use the playground for a while, edits included; close `e6rx.14`,
    `wt50`, `m8xe`, `e6rx.11`/`.12`, and `e6rx.16`-`.19` if the edits hold up.
 1. H3 Image edit (`e6rx.20`): the VAE encoder and the DiT's reference

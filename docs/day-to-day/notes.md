@@ -806,3 +806,14 @@
   on a copy of the archive; `dashboard.py <path>` writes bare JSON for
   it. Headless screenshots need chromium with `--virtual-time-budget`;
   `firefox --screenshot` fires before Grafana has rendered.
+
+2026-12-09 — The playground's page and server changed together (`e6rx.25`):
+a `playground.py` started before the merge serves the new page from disk
+with the old server behind it, and the page fails at `/login`. Restart it.
+The new one needs `cryptography` in `max-venv`: installed by hand that day
+(`uv pip install`), and in `max-krea2/requirements.lock` for a rebuilt venv.
+
+2026-12-09 — Krea 2's first job from a second checkout (a git worktree)
+spent 3.5 min in "loading the model" where a warm start is ~30 s; the
+checkout's path being part of MAX's compile cache key is the likely
+reason, not checked.
