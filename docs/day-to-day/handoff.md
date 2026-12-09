@@ -3,7 +3,51 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-08): images as input on MAX, Qwen-Image 2.1 edits (`e6rx.16`-`.19`)
+## Last session (2026-12-08/09, the owner asleep for most of it): H3 Image edits, Krea 2 style reference, the video spike (`e6rx.20`, `.21`, `.23`)
+
+- **H3 Image edits a picture, end to end on MAX** (`e6rx.20`), in the
+  playground ("image…" on MiniMax H3 Image; name the picture `<Picture 1>`
+  in the prompt) and from `max-h3/generate.py --image`. Against ComfyUI at
+  1024² on the 2-step pDMD merge: final latent cosine 0.973, PSNR 22.0 dB;
+  ComfyUI with another attention kernel against itself: 0.962, 20.8 dB.
+  `max-h3/README.md`, "Edits".
+  - Sizes 1024² to 1536² (1248x1888 ran through the playground); 2048²
+    does not fit (its first forward wants 3.17 GiB, the DiT leaves 2.5).
+    ComfyUI's template edits at 4 MP; nothing that large was compared.
+  - The edit's DiT graph is **without the text refiner** (1.5 GiB of BF16
+    out of the graph, run once per prompt and picture), and the edit
+    process **takes the DiT off the card for every new prompt or picture**
+    and loads it again (5 to 6 s): the picture's ~1000 rows through the
+    vision and text towers do not fit beside it. A re-roll is 1 to 2 s.
+  - The pDMD merge does edit. The stock 6-step model makes the cleaner
+    picture of the same edit (ComfyUI only; not in the playground).
+- **MAX's float32 matmul is TF32** (7.7e-4 from a float64 product, no
+  opt-out). The Qwen3-VL vision tower was 0.7 to 2.1% from ComfyUI's
+  float32 because of it, not because "the tower amplifies rounding" as the
+  previous session concluded. Its linear layers now split the input
+  (`max-common/qwen3vl_vision.py` `linear`): 0.01% for the 8B and 32B
+  towers. Qwen-Image 2.1's edit re-measured with it: 0.9985 / 32.0 dB.
+- **Krea 2 takes a style reference** (`e6rx.21`): `max-krea2/generate.py
+  --image X --lora krea2_style_reference`, end to end on MAX. Against
+  ComfyUI (bypass LoRA loader): final latent cosine 0.980, PSNR 23.2 dB,
+  the same picture; ComfyUI's two LoRA loaders against each other: 0.952.
+  The LoRA's txtfusion keys are covered by the side path (checked: 256
+  modules, none unknown). `max-krea2/README.md`, "Style reference".
+  In the playground "image…" on Krea 2 is the style reference (the LoRA
+  joins by itself, size as selected, 1 MP at most): 14 s for 8 steps at
+  1024², 13 to 21 s more for a new prompt or picture.
+- **H3 video on MAX: no-go for the W6A8 checkpoint** (`e6rx.23`): 14.9 GiB
+  of weights and ~2.3 GiB of activations at 832x480x56 against a 16.3 GB
+  card and a 12.5 to 13.5 GiB pool. Details and the three ways out in the
+  issue's notes and `max-h3/README.md`, "H3 video: the spike".
+  VIDEO_REQUANT_STATE
+- The playground on :8190 was restarted 01:35 with the H3 edits (it was
+  idle, 50 done jobs in its list). PLAYGROUND_RESTART_2
+- Not run: the 4B tower before this session's Krea 2 work is now run (0.36%
+  as-it-runs); more than one picture for H3; plain img2img (`e6rx.22`),
+  untouched.
+
+## Session before (2026-12-08): images as input on MAX, Qwen-Image 2.1 edits (`e6rx.16`-`.19`)
 
 - **Qwen-Image 2.1 edits an image, end to end on MAX**, in the playground
   ("image…", paste, or "edit" on a gallery image) and from

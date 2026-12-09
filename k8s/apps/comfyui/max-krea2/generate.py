@@ -101,14 +101,13 @@ else:
     prompt = a.prompt or (str(ref["prompt"]) if ref is not None else None)
     if not prompt:
         raise SystemExit("need --prompt, --cond or --ref")
-    te = text_encoder.Krea2TextEncoder(Path(a.clip), dev)
-    t0 = time.monotonic()
     if a.image:
         vl_image, ref_image = ((ref["vl_image"], ref["ref_image"]) if a.image == "ref"
                                else text_encoder.style_images(Image.open(a.image)))
-        cond = te.encode_style(prompt, vl_image)
-    else:
-        cond = te.encode(prompt)
+        picture = text_encoder.picture_rows(Path(a.clip), dev, vl_image)
+    te = text_encoder.Krea2TextEncoder(Path(a.clip), dev)
+    t0 = time.monotonic()
+    cond = te.encode_style(prompt, picture) if a.image else te.encode(prompt)
     print(f"text encode {time.monotonic() - t0:.2f}s, {cond.shape[1]} tokens")
     del te
     gc.collect()  # frees its 3.5 GiB before the DiT loads

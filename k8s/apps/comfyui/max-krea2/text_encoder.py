@@ -95,6 +95,21 @@ def style_images(image) -> tuple[np.ndarray, np.ndarray]:
     return vl, vision.resize_area(x, round(h * scale / 16) * 16, round(w * scale / 16) * 16)
 
 
+def picture_rows(ckpt: Path, dev, image: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[int, int]]:
+    """A picture as the text encoder is to see it -> (its rows for the
+    language model [n, 2560], DeepStack's [3, n, 2560], the patch grid).
+    The vision tower (1.55 GB in FP32) is loaded for it and let go: beside
+    a resident DiT there is room for it or for the language model, not both."""
+    import gc
+
+    tower = vision.VisionTower(Path(ckpt), dev, "4b", out=HIDDEN)
+    out = tower.encode(image)
+    del tower
+    gc.collect()
+    dev.synchronize()
+    return out
+
+
 class Krea2TextEncoder:
     def __init__(self, ckpt: Path, dev, tokenizer_dir: Path = TOKENIZER_DIR) -> None:
         from max.pipelines.architectures.qwen3_modulev3.text_encoder.model import Qwen3TextEncoderModel
@@ -107,7 +122,7 @@ class Krea2TextEncoder:
         from transformers import Qwen2Tokenizer
 
         t0 = time.monotonic()
-        self.dev, self.ckpt, self.vision = dev, Path(ckpt), None
+        self.dev = dev
         self.tokenizer = Qwen2Tokenizer.from_pretrained(str(tokenizer_dir))
         self._bias = Qwen3TextEncoderModel.attention_bias_from_attention_mask_array
         layers = max(TAPS)  # the last tap is the input of layer 35: 35 blocks
@@ -201,23 +216,22 @@ class Krea2TextEncoder:
         tokens = self.tokenize(prompt)
         return self._run(self.embed_tokens(tokens), np.arange(len(tokens)))[:, template_end(tokens):]
 
-    def style_rows(self, prompt: str, image: np.ndarray):
-        """The language model's input for a prompt with a style reference:
-        (tokens with the pad token still in, rows, MRoPE positions, DeepStack
-        rows, the picture's first row, its row count)."""
-        if self.vision is None:
-            self.vision = vision.VisionTower(self.ckpt, self.dev, "4b", out=HIDDEN)
+    def style_rows(self, prompt: str, picture: tuple):
+        """The language model's input for a prompt with a style reference
+        (`picture`: its `picture_rows`): (tokens with the pad token still in,
+        rows, MRoPE positions, DeepStack rows, the picture's first row, its
+        row count)."""
         tokens = self.tokenizer(STYLE_TEMPLATE.format(prompt), add_special_tokens=False)["input_ids"]
         start = tokens.index(vision.IMAGE_PAD)
-        merged, deep, (gh, gw) = self.vision.encode(image)
+        merged, deep, (gh, gw) = picture
         rows = np.concatenate([self.embed_tokens(tokens[:start]), merged, self.embed_tokens(tokens[start + 1:])])
         deepstack = np.zeros((DEEPSTACK, len(rows), HIDDEN), dtype=np.float32)
         deepstack[:, start:start + len(merged)] = deep
         return tokens, rows, vision.mrope_position_ids(len(rows), start, gh, gw), deepstack, start, len(merged)
 
-    def encode_style(self, prompt: str, image: np.ndarray) -> np.ndarray:
-        """prompt and its style reference ([H, W, 3] float in [0, 1], as
+    def encode_style(self, prompt: str, picture: tuple) -> np.ndarray:
+        """prompt and its style reference (`picture_rows` of the picture as
         `style_images` sizes it for the text encoder) -> DiT conditioning
         [1, seq, 12 * 2560], the picture's rows in it."""
-        tokens, rows, positions, deepstack, _, _ = self.style_rows(prompt, image)
+        tokens, rows, positions, deepstack, _, _ = self.style_rows(prompt, picture)
         return self._run(rows, positions, deepstack)[:, template_end(tokens):]

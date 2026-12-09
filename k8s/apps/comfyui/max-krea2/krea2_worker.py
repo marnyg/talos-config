@@ -109,9 +109,10 @@ def style(job: dict) -> tuple[np.ndarray, np.ndarray]:
     if key not in cond_cache or job["image"] not in ref_cache:
         vl_image, ref_image = text_encoder.style_images(Image.open(Path(job["png"]).parent / job["image"]))
     if key not in cond_cache:
-        if te is None:
-            te = text_encoder.Krea2TextEncoder(Path(spec["te"]), dev)
-        cond_cache[key] = te.encode_style(job["prompt"], vl_image)
+        evict_te()  # the vision tower first, alone: there is no room for both beside the DiT
+        picture = text_encoder.picture_rows(Path(spec["te"]), dev, vl_image)
+        te = text_encoder.Krea2TextEncoder(Path(spec["te"]), dev)
+        cond_cache[key] = te.encode_style(job["prompt"], picture)
         if len(cond_cache) > 256:
             cond_cache.pop(next(iter(cond_cache)))
     while job["image"] not in ref_cache:

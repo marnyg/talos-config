@@ -733,3 +733,42 @@ Not done: more than one picture (`Picture 2: ` and on; the layout takes a
 list, the worker and the graph one), a reference at another size than the
 output, the 6-step stock model in the playground, edits at ComfyUI's 4 MP.
 
+## H3 video: the spike (`talos-config-e6rx.23`, 2026-12-09)
+
+The question: does `minimax_h3_fl2va_pruned_w6a8` (text, image and
+first/last frame to video with audio) run on MAX on the 16 GB card, without
+offloading. **No.** From the checkpoint's header and the image port's
+measured memory, no video code was run on MAX:
+
+| | |
+|---|---|
+| the checkpoint | the image DiT's architecture (50 blocks of 5376, qkv 21504, fc1 28672) plus an audio projection and head: 14.89 GiB, 14.11 of it the blocks as `w6a8_int8` (6-bit weights, group 32, ConvRot 256). `int8_convrot`: 19.53 GiB |
+| the card | 16.3 GB; the desktop holds 2.1 to 2.6, MAX's pool is 12.5 to 13.5 GiB |
+| bench.py's video, 832x480, 56 frames | 17 latent frames of 390 rows, 186 audio rows, the text: ~6900 rows |
+| the image DiT's activation arena | 1.38 GiB at 4616 rows, 3.17 at 9253: ~2.3 GiB at 6900 |
+| weights + arena | 17.2 GiB: more than the card has, before the desktop |
+| ComfyUI on this card | loads part of the model and streams the rest: peak 14.9 to 15.2 GB, 2.2 to 2.6 s a step, 23 s warm for 6 steps |
+
+Three ways it could run, none taken:
+
+1. **MAX offloads.** The owner's call (2026-12-06/07): wait for it.
+2. **The blocks as graph inputs, a block at a time**, as `stream.py` runs
+   the 12.8 GiB text tower (~17 GiB/s over PCIe: +0.85 s a step for
+   14.1 GiB). That is an offload mechanism of our own, which the owner
+   ruled out; it is here because the machinery exists and the cost can be
+   read off it.
+3. **A 4-bit checkpoint.** The image model in NVFP4 is 11.68 GiB, 10.3
+   without the text refiner in the graph (done for edits, above), and
+   leaves 2.25 to 2.5 GiB: room for ~6900 rows. Nobody publishes an NVFP4
+   video checkpoint. VIDEO_REQUANT_RESULT
+
+What a port needs beyond the image port, none of it started: the audio
+stream (its rows, modality tag 2, its own sigma shift and output head),
+latent frames (T > 1 in the layout, 1 + 4 + 4... pixel frames a latent
+frame) and keyframe segments, the `res_multistep` sampler, the video VAE
+(2.6 GiB `int8_convrot` or 4.85 GiB FP16; causal 3D convolutions, which
+`vae.py` runs as 2D for one frame only), the audio VAE (0.56 GiB) and
+muxing; W6A8 kernels only for way 2. The conditioning is there: `text.py`
+with `encode_edit`'s vision block is what image to video needs, with the
+label `<Picture 1>: `.
+

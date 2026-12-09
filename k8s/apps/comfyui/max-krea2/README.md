@@ -245,6 +245,80 @@ The MAX venv needs cuDNN for the VAE's convolutions (`nvidia-cudnn-cu13`,
 pinned; `run.sh` puts it on the library path). Seeds use NumPy's RNG, so a
 seed does not reproduce ComfyUI's image; `--ref` reuses its noise instead.
 
+### Style reference (`talos-config-e6rx.21`, 2026-12-09)
+
+```sh
+./run.sh generate.py --image style.png --lora krea2_style_reference \
+    --prompt "a white yeti with horns reading a book in a pine forest" --out /tmp/yeti.png
+```
+
+ComfyUI's `image_krea2_turbo_int8_image_style_reference` template on MAX:
+the `krea2_style_reference` LoRA at strength 1, `TextEncodeQwenImageEditPlus`
+with one picture, `FluxKontextMultiReferenceLatentMethod`
+`index_timestep_zero`, euler/simple, 8 steps. The picture goes two ways,
+both "area" scaled (`text_encoder.style_images`,
+`qwen3vl_vision.resize_area`: 3e-7 from torch's):
+
+- **into the prompt**, at 384² of area: the edit template with
+  `Picture 1: <|vision_start|><|image_pad|><|vision_end|>` in front of the
+  prompt, the pad token replaced by the 4B vision tower's rows (144 for a
+  square; [max-common](../max-common/README.md#vision-tower-e6rx16)), MRoPE
+  positions, DeepStack after the first three layers. The rows stay in the
+  conditioning. The text encoder's graph takes RoPE cos/sin and DeepStack
+  as inputs now, so text-only prompts use the same graph (plain positions,
+  zeros): their conditioning is where it was, cosine 0.99994.
+- **into the DiT's sequence**, at 1024² of area through the VAE encoder:
+  its tokens follow the image's (`Krea2DiT(refs=True)`, a graph of its
+  own), at RoPE positions (1, y, x), and every block modulates them with
+  the vector of t = 0 instead of the step's. The last layer runs on the
+  image's rows only.
+
+The LoRA is 256 modules of rank 64: all 28 blocks and the four text-fusion
+blocks, every one of them in the side path's layout (`lora.read` against
+`install_lora`: none unknown, no key skipped). At the playground's rank
+budget of 64 it is exact alone; with another LoRA beside it each layer
+gets the best rank-64 approximation of the sum.
+
+Against ComfyUI v0.45.5 (1024², a 1248² watercolor as the reference, seed
+42; `ref_pipeline.py --image ... --lora krea2_style_reference --lora-mode
+bypass`, then `generate.py --ref X --image ref`):
+
+| | |
+|---|---|
+| the two scaled pictures, patches, MRoPE ids, tokens | equal (3e-7) |
+| vision tower's rows / DeepStack | 0.36% / 0.02%, 0.9%, 0.5% against ComfyUI as it runs (its own TF32) |
+| conditioning (168 rows, 144 of them the picture) | cosine 0.99961 |
+| reference latent | cosine 0.999993 |
+| step 0 / final latent / image | cosine 0.9987 / 0.9803 / PSNR 23.2 dB: the same picture |
+| the DiT alone on ComfyUI's conditioning and latent (`--ref-latent`) | 0.9987 / 0.9804 / 23.3 dB |
+| ComfyUI's own two LoRA loaders against each other (merge, which requantizes the NVFP4 weights, and bypass) | 0.9958 / 0.9520 / 19.6 dB |
+| a step, BF16 attention | 2.0 s at 4096 + 4096 + 168 rows (text to image at 1024²: ~0.8 s) |
+
+Compare with `--lora-mode bypass`: ComfyUI's default LoRA loader is
+further from its own exact adapter than this port is.
+
+In the playground (`Krea2.edits`, `spec["refs"]`, `krea2_worker.py`):
+"image…" on Krea 2 is the style reference, the LoRA joins the job by
+itself, and the size stays the selected one, 1 MP at most. With INT8
+attention 8 steps at 1024² take 14.0 s (1.76 s a step; 1216x832: 13.8 s),
+a new prompt or picture 13 to 21 s on top: the vision tower (1.55 GB in
+FP32) and the language model (3.5 GiB) do not fit beside the DiT together,
+so the tower is loaded, run and let go first, and the language model and
+the VAE encoder leave again before sampling. A plain job after it, or the
+other way round, is a model load. Not measured: more than 1 MP, another
+LoRA beside the style one, a LoKr (refused), the merged-LoKr checkpoint
+with a reference.
+
+Not ComfyUI's: the reference's VAE copy has sides that are multiples of 16
+(the node: of 8, and the DiT pads an odd latent); the sampler's shift stays
+1.15 at every size (the template's ModelSamplingFlux moves it with the
+size; equal at 1024²). One picture, not the node's three. The graph's
+first execution allocates its arena twice, which at this sequence is 6 GB:
+`generate.py` and the worker run it once at 512² first. First compile of
+the graph with the LoRA side path: 8.7 min and 31 GiB of host memory, for
+BF16 and for INT8 attention each (26 to 28 minutes of wall time when the
+box was swapping).
+
 ## Reproduce
 
 Requirements: `uv`, an NVIDIA GPU supported by MAX 26.7, and the Krea

@@ -27,6 +27,10 @@ prompt = str(ref["prompt"])
 
 dev = Accelerator()
 print("device", dev.stats)
+if "vl_image" in ref:
+    t0 = time.monotonic()
+    picture = text_encoder.picture_rows(Path(a.ckpt), dev, ref["vl_image"])
+    print(f"vision tower, loaded, run and let go: {time.monotonic() - t0:.2f}s")
 te = text_encoder.Krea2TextEncoder(Path(a.ckpt), dev)
 print("after load", dev.stats)
 def rel(x, y):
@@ -34,7 +38,7 @@ def rel(x, y):
 
 
 if "vl_image" in ref:
-    tokens, rows, positions, deepstack, start, count = te.style_rows(prompt, ref["vl_image"])
+    tokens, rows, positions, deepstack, start, count = te.style_rows(prompt, picture)
     want, picture = ref["embeds"][0], slice(start, start + count)
     text_rows = np.r_[0:start, start + count:len(rows)]
     same = [t if t != text_encoder.vision.IMAGE_PAD else -1 for t in tokens] == ref["tokens"].tolist()
@@ -44,7 +48,7 @@ if "vl_image" in ref:
           f"MRoPE ids max abs diff {np.abs(positions - ref['position_ids']).max():.0f}")
     for i in range(3):
         t0 = time.monotonic()
-        cond = te.encode_style(prompt, ref["vl_image"])
+        cond = te.encode_style(prompt, picture)
         print(f"encode {i}: {time.monotonic() - t0:.3f}s {cond.shape}")
 else:
     tokens = te.tokenize(prompt)

@@ -152,11 +152,12 @@ it stands (2026-12-08):
 | Piece | |
 |---|---|
 | VAE encoders (`e6rx.17`) | done, below |
-| Qwen3-VL vision tower (`e6rx.16`) | done for the 8B encoder (Qwen-Image 2.1) and the 32B (H3 Image), below; the 4B encoder (Krea 2) has the tower's config but no caller yet |
+| Qwen3-VL vision tower (`e6rx.16`) | done for all three encoders (4B Krea 2, 8B Qwen-Image 2.1, 32B H3 Image), below |
 | Qwen-Image 2.1 edit (`e6rx.19`) | done: [max-qwen21](../max-qwen21/README.md#edits-a-reference-image-e6rx19) |
 | H3 Image edit (`e6rx.20`) | done: [max-h3](../max-h3/README.md#edits-a-picture-in-the-prompt-and-in-the-sequence-talos-config-e6rx20) |
-| playground: an image in the form (`e6rx.18`) | done for Qwen-Image 2.1 and H3 Image, below |
-| Krea 2 style reference (`e6rx.21`), plain img2img (`e6rx.22`) | open |
+| Krea 2 style reference (`e6rx.21`) | done: [max-krea2](../max-krea2/README.md#style-reference-talos-config-e6rx21-2026-12-09) |
+| playground: an image in the form (`e6rx.18`) | done for all three, below |
+| plain img2img (`e6rx.22`) | open |
 | H3 video on MAX (`e6rx.23`) | spike; a 16 GB DiT on a 16 GB card without offload. If memory blocks it, it waits for MAX to offload |
 
 ### In the playground (`e6rx.18`)
@@ -174,6 +175,12 @@ text-to-image jobs is a model load, and the other way round. H3 Image wants
 its picture named in the prompt (`<Picture 1>`), and its process puts the
 DiT aside for every new prompt or picture
 ([max-h3](../max-h3/README.md#memory-and-what-an-edit-costs)).
+
+On Krea 2 the image is not edited: it is a **style reference**
+(`Krea2.edit`, `image_title` for the form's tooltip). The job keeps the
+selected size (1 MP at most), the `krea2_style_reference` LoRA joins its
+selection by itself and is left out of what "reuse" shows, and "edit" on a
+gallery image while Krea 2 is selected makes that image the reference.
 
 ### Vision tower (`e6rx.16`)
 
@@ -201,6 +208,7 @@ Against ComfyUI, relative error of the merged rows and DeepStack's three:
 |---|---|---|---|
 | 32B, 1024² (1024 rows, 1.7 s) | 0.01%; 0.00%, 0.01%, 0.01% | 0.42% (ComfyUI's own two differ by that) | 0.95%; 0.33%, 0.78%, 0.99% |
 | 8B, 832x1248 (1014 rows, 1.7 s) | 0.01%; 0.00%, 0.01%, 0.01% | 1.16% (again ComfyUI's own two) | 2.1%; 0.4%, 0.9%, 1.5% |
+| 4B, 384² (144 rows) | not dumped | 0.36%; 0.02%, 0.9%, 0.5% | not run |
 
 Patches and MRoPE ids are equal. ComfyUI's patch embedding is a Conv3d,
 which cuDNN runs in TF32 unless told not to (`ref_pipeline.py --no-tf32`):
