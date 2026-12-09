@@ -102,8 +102,8 @@ What that fixes in place:
 - **The gallery is the page's work**: listing, tags (the page seals the
   JSON again), and the source of an edit or a "reuse" (the page opens it
   and sends it back with the request).
-- **The private key stays in the browser** (IndexedDB, not exportable)
-  until "lock".
+- **The private key stays in the browser** (IndexedDB; not exportable
+  where the browser has WebCrypto) until "lock".
 - **The signing message and both HKDF labels are frozen.** Another byte
   in any of them is another key for everyone, and what was sealed to the
   old one stays shut. A change needs a version beside the old one and a
@@ -137,8 +137,14 @@ What that fixes in place:
   on disk in the clear and shared (`e6rx.27`); fairness and quotas in
   the one queue (`e6rx.29`); the images made before this, which stay
   plain files and are not shown (`e6rx.28`).
-- The server needs `cryptography`; the page needs X25519 in WebCrypto
-  and a secure context (127.0.0.1, or HTTPS).
+- The server needs `cryptography`. The page uses WebCrypto (X25519,
+  HKDF, AES-GCM) where there is a secure context, and since 2026-12-09 a
+  bundled pure-JavaScript implementation of the same (`seal-soft.js`,
+  the noble libraries) where there is not: over the mesh a member's own
+  port is plain http, and the wallet app's browser on a phone would not
+  trust the device's TLS root (ADR-0033). Same key, same blobs; there
+  the private key is kept as bytes a page script could read, not as a
+  key that can only be used.
 
 ### Confirmation
 

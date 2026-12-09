@@ -522,8 +522,8 @@ class Handler(BaseHTTPRequestHandler):
             query = dict(urllib.parse.parse_qsl(query))
             if path == "/":
                 return self._send(200, (HERE / "playground.html").read_text(), "text/html; charset=utf-8")
-            if path == "/seal.js":
-                return self._send(200, (HERE / "seal.js").read_text(), "text/javascript; charset=utf-8")
+            if path in ("/seal.js", "/seal-soft.js"):
+                return self._send(200, (HERE / path[1:]).read_text(), "text/javascript; charset=utf-8")
             if path == "/models":
                 return self._send(200, [m.describe() for m in MODELS.values()])
             user = self._user()

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The playground's server and seal.js against each other, without a GPU, a wallet or a browser:
+// The playground's server and seal.js (with WebCrypto and without) against each other, without a GPU, a wallet
+// or a browser:
 // test_playground_stub.py is the server with a model that paints a colour, and "signatures" here are
 // made-up bytes. What the page does with all of this (playground.html) is not covered.
 //
@@ -13,7 +14,11 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const here = import.meta.dirname;
-const Seal = vm.runInThisContext(fs.readFileSync(path.join(here, 'seal.js'), 'utf8') + '\nSeal');
+const source = fs.readFileSync(path.join(here, 'seal.js'), 'utf8') + '\nreturn Seal';
+const Seal = new Function(source)();
+// seal.js as it runs where there is no WebCrypto: crypto without `subtle`, and seal-soft.js loaded
+vm.runInThisContext(fs.readFileSync(path.join(here, 'seal-soft.js'), 'utf8'));
+const Soft = new Function('crypto', source)({getRandomValues: a => crypto.getRandomValues(a)});
 const text = b => new TextDecoder().decode(b), bytes = s => new TextEncoder().encode(s);
 const PNG = '89504e470d0a1a0a';
 
@@ -34,18 +39,18 @@ async function until(what, f, seconds = 20) {
 const files = d => fs.readdirSync(d, {recursive: true, withFileTypes: true}).filter(e => e.isFile()).map(e => path.join(e.parentPath, e.name));
 
 class User {
-  static async of(byte) { const u = new User(); u.key = await Seal.keyFromSignature('0x' + byte.repeat(64) + '1b'); return u }
+  static async of(byte, S = Seal) { const u = new User(); u.S = S; u.key = await S.keyFromSignature('0x' + byte.repeat(64) + '1b'); return u }
   async login() {
     const r = await (await fetch(url('/login'), {method: 'POST', body: JSON.stringify({key: Seal.hex(this.key.pub)})})).json();
-    this.token = text(await Seal.unseal(this.key, Seal.unb64(r.sealed)));
+    this.token = text(await this.S.unseal(this.key, Seal.unb64(r.sealed)));
   }
   raw(p, body) {
     return fetch(url(p), {method: body === undefined ? 'GET' : 'POST', headers: {Authorization: 'Bearer ' + this.token},
       body: body === undefined ? undefined : JSON.stringify(body)});
   }
   async api(p, body) { return (await this.raw(p, body)).json() }
-  async open(blob) { return JSON.parse(text(await Seal.unseal(this.key, typeof blob === 'string' ? Seal.unb64(blob) : blob))) }
-  async image(p) { const r = await this.raw(p); assert.equal(r.status, 200, p); return Seal.unseal(this.key, await r.arrayBuffer()) }
+  async open(blob) { return JSON.parse(text(await this.S.unseal(this.key, typeof blob === 'string' ? Seal.unb64(blob) : blob))) }
+  async image(p) { const r = await this.raw(p); assert.equal(r.status, 200, p); return this.S.unseal(this.key, await r.arrayBuffer()) }
   async list() { return Promise.all((await this.api('/list')).map(async e => ({...e, meta: await this.open(e.sealed)}))) }
   job(id) { return until(`job ${id} to end`, async () => (await this.api('/queue')).jobs.find(j => j.id === id && j.sealed)) }
   async run(req) {  // one job, to its end: the queue's entry, with what it left opened
@@ -88,6 +93,18 @@ try {
     assert.ok(!data.includes('secret fox') && !data.includes(Buffer.from(PNG, 'hex')), f);
   }
   assert.ok(!log.includes('secret fox'), 'the prompt is not in the server\'s log');
+
+  // ---- without WebCrypto (plain http that is not localhost): the same key from the same signature, the same blobs
+  assert.deepEqual([Seal.webcrypto, Soft.webcrypto], [true, false]);
+  const plain = await User.of('aa', Soft);
+  assert.equal(Seal.hex(plain.key.pub), Seal.hex(a.key.pub));
+  assert.ok(plain.key.priv instanceof Uint8Array);
+  await plain.login();
+  assert.deepEqual((await plain.list()).map(e => e.meta.prompt), ['a secret fox']);
+  assert.equal(Seal.hex((await plain.image('/out/' + fox.file)).subarray(0, 8)), PNG);
+  assert.equal(text(await Seal.unseal(a.key, await Soft.seal(a.key.pub, bytes('soft to webcrypto')))), 'soft to webcrypto');
+  assert.equal(text(await Soft.unseal(plain.key, await Seal.seal(a.key.pub, bytes('webcrypto to soft')))), 'webcrypto to soft');
+  await assert.rejects(Soft.unseal(plain.key, await Seal.seal(b.key.pub, bytes('not for this key'))));
 
   // ---- someone else: not the list, not the file, not the settings
   assert.deepEqual(await b.list(), []);

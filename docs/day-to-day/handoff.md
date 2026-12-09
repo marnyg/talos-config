@@ -21,6 +21,11 @@
   page with their own wallet (not watched by the agent). Qwen-Image 2.1
   and H3 were not run by the agent.
 - A 🎲 beside the seed puts it back to -1.
+- **The page works without WebCrypto** (the phone: plain http over the
+  mesh is no secure context, `crypto.subtle` is undefined there):
+  `seal-soft.js`, the noble libraries bundled, gives the same key and the
+  same blobs. Checked in headless Firefox on a non-localhost http origin
+  and in `test_playground.mjs`; not on the phone itself by the agent.
 - **ADR-0053** (Proposed, for the owner to read and accept) records the
   decision and what it rules out. The page now escapes what it puts into
   `innerHTML` from an image's JSON (LoRA names, sizes, times).

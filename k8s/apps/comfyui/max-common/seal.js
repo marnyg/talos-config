@@ -6,6 +6,13 @@
 // labels are therefore frozen: another byte in any of them is another key, and what was sealed to the
 // old one stays shut.
 //
+// The primitives are WebCrypto's where the browser has it. It has it only in a secure context (https,
+// or http on localhost): on plain http, which is how the page arrives over the mesh and in a wallet
+// app's own browser, crypto.subtle is not there, and the same primitives come from seal-soft.js (the
+// noble libraries, bundled; loaded on first use). Both give the same key for the same signature and read
+// each other's blobs. Without WebCrypto a private key is its 32 bytes, not a CryptoKey that cannot be
+// exported.
+//
 // A classic script: the page loads it as /seal.js, test_playground.mjs runs it in node.
 'use strict';
 const Seal = (() => {
@@ -26,48 +33,65 @@ const Seal = (() => {
     for (const p of parts) { out.set(p, at); at += p.length }
     return out;
   }
+
+  let loading = null;
+  const soft = () => loading ||= globalThis.SealSoft ? Promise.resolve(globalThis.SealSoft) : new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = '/seal-soft.js';
+    s.onload = () => ok(globalThis.SealSoft);
+    s.onerror = () => { loading = null; no(new Error('seal-soft.js did not load')) };
+    document.head.append(s);
+  });
+
   async function hkdf(ikm, salt, info) {
+    if (!S) { const n = await soft(); return n.hkdf(n.sha256, ikm, salt, info, 32) }
     const k = await S.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
     return new Uint8Array(await S.deriveBits({name: 'HKDF', hash: 'SHA-256', salt, info}, k, 256));
   }
-  const x25519 = (bytes, format, extractable) =>
-    S.importKey(format, bytes, {name: 'X25519'}, extractable, format === 'raw' ? [] : ['deriveBits']);
-  async function shared(priv, pub) {
-    return new Uint8Array(await S.deriveBits({name: 'X25519', public: await x25519(pub, 'raw', true)}, priv, 256));
+  // 32 bytes -> the X25519 pair they are the private key of: {priv, pub}
+  async function pair(secret) {
+    if (!S) return {priv: secret, pub: (await soft()).x25519.getPublicKey(secret)};
+    const pkcs8 = cat(PKCS8, secret), alg = {name: 'X25519'};
+    const jwk = await S.exportKey('jwk', await S.importKey('pkcs8', pkcs8, alg, true, ['deriveBits']));  // the public half is its "x"
+    return {priv: await S.importKey('pkcs8', pkcs8, alg, false, ['deriveBits']), pub: unb64(jwk.x)};
   }
-  const aes = async (secret, ephemeral, pub, use) =>
-    S.importKey('raw', await hkdf(secret, cat(ephemeral, pub), INFO), 'AES-GCM', false, [use]);
+  async function shared(priv, pub) {
+    if (priv instanceof Uint8Array) return (await soft()).x25519.getSharedSecret(priv, pub);
+    const theirs = await S.importKey('raw', pub, {name: 'X25519'}, true, []);
+    return new Uint8Array(await S.deriveBits({name: 'X25519', public: theirs}, priv, 256));
+  }
+  // AES-256-GCM under the key of one blob: `secret` is X25519(ephemeral, pub) from either side
+  async function aes(open, secret, ephemeral, pub, nonce, data) {
+    const key = await hkdf(secret, cat(ephemeral, pub), INFO);
+    if (!S) { const c = (await soft()).gcm(key, nonce, MAGIC); return open ? c.decrypt(data) : c.encrypt(data) }
+    const k = await S.importKey('raw', key, 'AES-GCM', false, [open ? 'decrypt' : 'encrypt']);
+    return new Uint8Array(await S[open ? 'decrypt' : 'encrypt']({name: 'AES-GCM', iv: nonce, additionalData: MAGIC}, k, data));
+  }
 
   // The message as personal_sign takes it.
   const messageHex = () => '0x' + hex(te.encode(MESSAGE));
 
   // signature: personal_sign's "0x" r | s | v. Only r | s is used: wallets differ in how they write v.
-  // -> {priv: a CryptoKey that cannot be exported, pub: 32 bytes}
+  // -> {priv, pub: 32 bytes}; priv is a CryptoKey that cannot be exported, or without WebCrypto its 32 bytes
   async function keyFromSignature(signature) {
     const rs = unhex(signature.replace(/^0x/, '')).subarray(0, 64);
     if (rs.length !== 64) throw new Error('not a signature');
-    const pkcs8 = cat(PKCS8, await hkdf(rs, te.encode('max-playground'), te.encode('x25519 v1')));
-    const jwk = await S.exportKey('jwk', await x25519(pkcs8, 'pkcs8', true));  // the public half is its "x"
-    return {priv: await x25519(pkcs8, 'pkcs8', false), pub: unb64(jwk.x)};
+    return pair(await hkdf(rs, te.encode('max-playground'), te.encode('x25519 v1')));
   }
 
   async function seal(pub, data) {
-    const e = await S.generateKey({name: 'X25519'}, true, ['deriveBits']);
-    const ephemeral = new Uint8Array(await S.exportKey('raw', e.publicKey));
+    const e = await pair(crypto.getRandomValues(new Uint8Array(32)));
     const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const key = await aes(await shared(e.privateKey, pub), ephemeral, pub, 'encrypt');
-    return cat(MAGIC, ephemeral, nonce,
-      new Uint8Array(await S.encrypt({name: 'AES-GCM', iv: nonce, additionalData: MAGIC}, key, data)));
+    return cat(MAGIC, e.pub, nonce, await aes(false, await shared(e.priv, pub), e.pub, pub, nonce, data));
   }
 
   // key: what keyFromSignature returned. Throws when the blob is not sealed to it.
   async function unseal(key, blob) {
     blob = new Uint8Array(blob);
     if (blob.length < 64 || hex(blob.subarray(0, 4)) !== hex(MAGIC)) throw new Error('not sealed');
-    const ephemeral = blob.subarray(4, 36), nonce = blob.subarray(36, 48);
-    const k = await aes(await shared(key.priv, ephemeral), ephemeral, key.pub, 'decrypt');
-    return new Uint8Array(await S.decrypt({name: 'AES-GCM', iv: nonce, additionalData: MAGIC}, k, blob.subarray(48)));
+    const ephemeral = blob.subarray(4, 36);
+    return aes(true, await shared(key.priv, ephemeral), ephemeral, key.pub, blob.subarray(36, 48), blob.subarray(48));
   }
 
-  return {MESSAGE, messageHex, keyFromSignature, seal, unseal, hex, b64, unb64};
+  return {MESSAGE, messageHex, keyFromSignature, seal, unseal, hex, b64, unb64, webcrypto: !!S};
 })();

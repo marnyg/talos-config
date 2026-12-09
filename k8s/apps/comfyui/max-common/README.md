@@ -7,6 +7,7 @@
 | `worker.py` | the GPU processes' side of the protocol; `../max-*/*_worker.py` are the three |
 | `gallery.py` | images on disk, per user and sealed: listing, delete, the settings' blob |
 | `sealed.py`, `seal.js` | sealing to a user's key: the server's half (seals) and the page's (derives the key from a wallet signature, seals and opens) |
+| `seal-soft.js`, `seal-soft.entry.js` | what `seal.js` uses where the browser has no WebCrypto: the noble libraries, bundled (generated; the entry file says how) |
 | `test_playground.mjs`, `test_playground_stub.py` | the server and `seal.js` against each other, with a model that needs no GPU: `node test_playground.mjs` |
 | `adapters.py` | what a LoRA / LoKr file is, from its safetensors header (no MAX) |
 | `nvfp4.py` | NVFP4 weights for MAX; checkpoints stored nibble-swapped (`talos-config-m8xe`) |
@@ -58,6 +59,18 @@ half at `/login` and answers with a session token sealed to it: a session
 proves the private half, and the server checks no signature and never
 learns the address. The private key stays in the browser (IndexedDB, not
 exportable) until "lock" in the queue box.
+
+**On plain http that is not localhost** (2026-12-09) a browser has no
+WebCrypto: `crypto.subtle` is only there in a secure context. That is how
+the page arrives on a phone, at `http://<this machine>.mesh.internal:8190`
+over the mesh in a wallet app's own browser: the mesh's device TLS is for
+names behind the gateway, and a wallet app would not trust its root anyway
+(ADR-0033). `seal.js` then takes the same primitives from `seal-soft.js`
+(@noble/curves, hashes and ciphers, bundled), loaded on first use. The key
+is the same for the same signature and the blobs are the same, so what was
+made at the desktop opens on the phone. The difference: there the private
+key in IndexedDB is its 32 bytes, which a script on the page could read
+out, where a WebCrypto key can only be used.
 
 Whatever a job leaves is sealed to its user's key before it is written
 (`sealed.py`: an ephemeral X25519 key, HKDF, AES-256-GCM): the image, its
