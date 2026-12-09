@@ -97,6 +97,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <script>
 const $=id=>document.getElementById(id);
 const short=n=>n.replace('krea2_','');
+const esc=v=>String(v).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);  // a value out of a JSON or a file name, on its way into innerHTML
 const src=f=>'/out/'+f;
 const insrc=n=>'/in/'+n.slice(n.indexOf('/')+1);  // an edit's stored source, "inputs/<hash>.png"
 
@@ -168,11 +169,11 @@ async function editFrom(m){  // a gallery image as the source; a model that edit
 function card(m,top){
   const d=document.createElement('div');d.className='card';
   const t=m.times||{};
-  const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
+  const lo=esc((m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', '));
   // a failed job has its settings and the error, no image: it can be reused, queued again as it was, deleted
-  d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img style="aspect-ratio:${+m.width||1}/${+m.height||1}">`)+`<div class="meta"><b></b><br><span class="mdl">${label(m.model)}</span> · seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  d.innerHTML=(m.error?'<div class="failbox"><div>failed</div><span></span></div>':`<img style="aspect-ratio:${+m.width||1}/${+m.height||1}">`)+`<div class="meta"><b></b><br><span class="mdl">${esc(label(m.model))}</span> · seed ${esc(m.seed??'?')} · ${esc(m.width)}x${esc(m.height)} · ${esc(m.steps??'?')} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+
-    (t.sample!==undefined?` · text ${t.text}s, sample ${t.sample}s, vae ${t.vae}s`:'')+
+    (t.sample!==undefined?` · text ${esc(t.text)}s, sample ${esc(t.sample)}s, vae ${esc(t.vae)}s`:'')+
     (m.image?` · <a class="from" title="an edit: the image it was made from" style="margin-left:0">source</a>`:'')+
     `<a class="reuse">reuse</a>${m.error?'<a class="retry" title="queue it again as it was, same seed; this entry goes once that job has ended">retry</a>':'<a class="edit" title="edit this image: it becomes the form\'s image">edit</a>'}`+
     '<a class="del" title="move to the trash folder">delete</a><div class="tags"></div></div>';
@@ -263,8 +264,8 @@ function show(file){
   if(i<0)return closeViewer();
   viewing=file;const m=cs[i].meta;
   put($('bigimg'),src(file));
-  const lo=(m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', ');
-  $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${label(m.model)}</span> · seed ${m.seed??'?'} · ${m.width}x${m.height} · ${m.steps??'?'} steps`+
+  const lo=esc((m.loras||[]).map(([n,s])=>`${short(n)}:${s}`).join(', '));
+  $('bigcap').innerHTML=`${i+1} / ${cs.length} · <span class="mdl">${esc(label(m.model))}</span> · seed ${esc(m.seed??'?')} · ${esc(m.width)}x${esc(m.height)} · ${esc(m.steps??'?')} steps`+
     (lo?` · <span style="color:#d8a">${lo}</span>`:'')+' · <b></b><a class="reuse">reuse</a><a class="edit">edit</a>'+
     '<a class="del" title="move to the trash folder (Delete key)">delete</a>';
   $('bigcap').querySelector('b').textContent=m.prompt;$('bigcap').title=m.prompt;
