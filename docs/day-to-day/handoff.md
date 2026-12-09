@@ -57,14 +57,16 @@
   nearly without effect on Qwen-Image 2.1's 4, a narrow band (0.1 to 0.2)
   on H3's 2. Not in the playground, not compared with ComfyUI.
   `max-common/README.md`, "Plain img2img".
-- Not done: more than one picture for H3 or Krea 2. Krea 2 with a reference above 1 MP or with a second
-  LoRA. None of `e6rx.16` to `.23` is closed: the owner closes them.
+- Not done: more than one picture for H3 or Krea 2. Krea 2 with a
+  reference above 1 MP or with a second LoRA. None of `e6rx.16` to `.23`
+  is closed: the owner closes them.
 - Broken windows seen and left: `max-h3/comfy_inputs.py` and `ref_text.py`
   pass `--lowvram --reserve-vram 4` to ComfyUI through `sys.argv`, which
   ComfyUI ignores without `comfy.options.enable_args_parsing()` (with it,
-  `--lowvram` puts the text encoder on the CPU); H3 text to image still has
-  the text refiner in its per-step graph (1.5 GiB that would give 2048²
-  2.25 GiB of headroom instead of 0.75, see the loose thread below).
+  `--lowvram` puts the text encoder on the CPU). And one filed as
+  `e6rx.24`: H3 text to image still has the text refiner in its per-step
+  graph (1.5 GiB that would give 2048² 2.25 GiB of headroom instead of
+  0.75; the loose thread below about the 13.5 GiB pool is the same thing).
 
 ## Session before (2026-12-08): images as input on MAX, Qwen-Image 2.1 edits (`e6rx.16`-`.19`)
 
