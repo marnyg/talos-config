@@ -40,12 +40,27 @@
   of weights and ~2.3 GiB of activations at 832x480x56 against a 16.3 GB
   card and a 12.5 to 13.5 GiB pool. Details and the three ways out in the
   issue's notes and `max-h3/README.md`, "H3 video: the spike".
-  VIDEO_REQUANT_STATE
-- The playground on :8190 was restarted 01:35 with the H3 edits (it was
-  idle, 50 done jobs in its list). PLAYGROUND_RESTART_2
-- Not run: the 4B tower before this session's Krea 2 work is now run (0.36%
-  as-it-runs); more than one picture for H3; plain img2img (`e6rx.22`),
-  untouched.
+  One of the ways out was tried in ComfyUI: the video checkpoint
+  requantized to NVFP4 by plain rounding, turbo LoRA merged in first
+  (`max-h3/requant_nvfp4.py`, 10.95 GiB). It makes coherent videos (two,
+  judged by their frames only; not watched, audio not heard): on memory
+  that would fit MAX (12.5 GiB with the arena). **For the owner to look
+  at**: `output/bench/h3_t2v_00011_`/`_00012_` (W6A8) against `_00013_`/
+  `_00014_` (NVFP4) and say whether a port on that checkpoint is wanted.
+- The playground on :8190 was restarted twice with it, idle both times
+  (01:35, 50 done jobs in its list; 02:13, none). The page's changes (a
+  tooltip per model on "image…") were checked in headless Firefox: the
+  three models' image box, "edit" on a gallery image, "reuse" of a style
+  job.
+- Not done: plain img2img (`e6rx.22`), untouched. More than one picture
+  for H3 or Krea 2. Krea 2 with a reference above 1 MP or with a second
+  LoRA. None of `e6rx.16` to `.23` is closed: the owner closes them.
+- Broken windows seen and left: `max-h3/comfy_inputs.py` and `ref_text.py`
+  pass `--lowvram --reserve-vram 4` to ComfyUI through `sys.argv`, which
+  ComfyUI ignores without `comfy.options.enable_args_parsing()` (with it,
+  `--lowvram` puts the text encoder on the CPU); H3 text to image still has
+  the text refiner in its per-step graph (1.5 GiB that would give 2048²
+  2.25 GiB of headroom instead of 0.75, see the loose thread below).
 
 ## Session before (2026-12-08): images as input on MAX, Qwen-Image 2.1 edits (`e6rx.16`-`.19`)
 

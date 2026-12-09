@@ -21,7 +21,16 @@ No calibration: the published H3 *image* NVFP4 file moves codes beyond
 that (61-71% of its bytes equal RTN's), and this does not. Everything else
 (the text refiner, norms, AdaLN, heads) is copied as it is.
 
+--lora merges a LoRA into the block weights before they are quantized
+(W + strength * alpha / rank * B @ A, quantized once), which is what a MAX
+port would run: ComfyUI's LoRA loader on an NVFP4 file requantizes with a
+rounding noise of its own (merge_lora.py). The LoRA's other modules (the
+text refiner's) are written as a LoRA file of their own beside it in
+models/loras, `<out>.rest`, for ComfyUI's loader.
+
     requant_nvfp4.py --src minimax_h3_fl2va_pruned_w6a8 --out minimax_h3_fl2va_nvfp4_rtn
+    requant_nvfp4.py --src minimax_h3_fl2va_pruned_w6a8 --out minimax_h3_fl2va_turbo8_nvfp4_rtn \
+        --lora minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16
 """
 import argparse
 import json
@@ -34,6 +43,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--comfy", default=f"{AI}/ComfyUI")
 ap.add_argument("--src", required=True, help="name under models/diffusion_models, or a file")
 ap.add_argument("--out", required=True, help="name under models/diffusion_models, or a file")
+ap.add_argument("--lora", help="name under models/loras: merged into the block weights before quantizing")
+ap.add_argument("--strength", type=float, default=1.0)
 ap.add_argument("--limit", type=int, help="only the first N weights (smoke test)")
 a = ap.parse_args()
 sys.argv = sys.argv[:1]
@@ -90,9 +101,23 @@ formats = sorted({getattr(mod, "quant_format", "?") for _, mod in targets})
 print(f"{os.path.basename(src)}: {len(targets)} quantized block weights ({', '.join(formats)}), "
       f"loaded in {time.monotonic() - t0:.0f}s", flush=True)
 
+lora, merged, deltas = None, set(), []
+if a.lora:
+    lora = safe_open(f"{AI}/models/loras/{a.lora.removesuffix('.safetensors')}.safetensors", "pt", device=dev)
+    lora_keys = set(lora.keys())
+
 replace, errors = {}, []
 for i, (name, mod) in enumerate(targets[:a.limit]):
     w = mod.weight.data.to(dev).dequantize().float()
+    key = f"diffusion_model.{name}"
+    if lora is not None and f"{key}.lora_A.weight" in lora_keys:
+        down, up = lora.get_tensor(f"{key}.lora_A.weight").float(), lora.get_tensor(f"{key}.lora_B.weight").float()
+        alpha = float(lora.get_tensor(f"{key}.alpha")) if f"{key}.alpha" in lora_keys else down.shape[0]
+        delta = (up @ down) * (a.strength * alpha / down.shape[0])
+        deltas.append(float(delta.norm() / w.norm()))
+        w += delta
+        merged.add(key)
+        del down, up, delta
     if i == 0:
         # what dequantize() returns has to be the weight a plain matmul takes (ConvRot undone)
         x = torch.randn(64, w.shape[1], device=dev)
@@ -113,6 +138,16 @@ for i, (name, mod) in enumerate(targets[:a.limit]):
 err = torch.tensor(errors)
 print(f"NVFP4 against the dequantized source, relative to each weight's norm: mean {err.mean():.4f} "
       f"({err.min():.4f} .. {err.max():.4f})")
+if lora is not None:
+    rest = {k: lora.get_tensor(k).cpu() for k in lora_keys if k.rsplit(".", 2)[0] not in merged
+            and k.rsplit(".", 1)[0] not in merged}
+    rest_path = f"{AI}/models/loras/{os.path.basename(out_path).removesuffix('.safetensors')}.rest.safetensors"
+    save_file(rest, rest_path)
+    d = torch.tensor(deltas)
+    print(f"LoRA {a.lora}: merged into {len(merged)} block weights (delta {d.mean():.4f} of a weight's norm, "
+          f"{d.min():.4f} .. {d.max():.4f}); {len({k.rsplit('.lora_', 1)[0] for k in rest if '.lora_' in k})} "
+          f"other modules written to {rest_path}")
+    del lora, rest
 del patcher, dit, targets
 
 quant = torch.frombuffer(bytearray(json.dumps({"format": "nvfp4"}).encode()), dtype=torch.uint8)

@@ -760,7 +760,41 @@ Three ways it could run, none taken:
 3. **A 4-bit checkpoint.** The image model in NVFP4 is 11.68 GiB, 10.3
    without the text refiner in the graph (done for edits, above), and
    leaves 2.25 to 2.5 GiB: room for ~6900 rows. Nobody publishes an NVFP4
-   video checkpoint. VIDEO_REQUANT_RESULT
+   video checkpoint, so one was made and tried **in ComfyUI** (below).
+
+`requant_nvfp4.py` dequantizes the 200 W6A8 block weights with ComfyUI's
+own layout class and quantizes each once with plain NVFP4 round-to-nearest
+(the quantizer that reproduces Krea 2's published NVFP4 file), the 8-step
+turbo LoRA added to the weight first (0.02% of a weight's norm; ComfyUI's
+LoRA loader on an NVFP4 file would requantize with a noise of its own). No
+calibration. The result is 10.95 GiB, 9.4% from the dequantized source per
+weight (0.926 to 0.952). bench.py's `h3_t2v` on it and on the W6A8 file
+with the LoRA node, same prompts and seeds, 832x480, 56 frames, 6 steps:
+
+| | W6A8 + LoRA node | NVFP4 round-to-nearest, LoRA merged |
+|---|---|---|
+| file | 14.89 GiB | 10.95 GiB |
+| a step, ComfyUI | 2.08 s | 1.44 s |
+| warm total | 39.6 s | 20.4 s |
+| peak VRAM | 14.8 GB | 15.2 GB |
+| the two videos, by their frames | a lighthouse at dusk, a fox asleep in a log | the same subjects, another sample of each: sharp, coherent from first frame to last, the lighthouse's lamp comes on in both |
+| frame-to-frame mean abs difference, median | 1.26, 3.05 | 1.57, 4.71 |
+
+So four bits do not break the video model the way they could have: by
+single frames the NVFP4 videos are as good as the W6A8 ones. What the
+frames do not show was not judged: the videos were not watched as videos
+(the higher frame-to-frame difference is more motion or more flicker) and
+the audio was not listened to. They are in ComfyUI's output folder,
+`bench/h3_t2v_00011_` and `_00012_` (W6A8), `_00013_` and `_00014_`
+(NVFP4), and the checkpoint is `minimax_h3_fl2va_turbo8_nvfp4_rtn` with
+the LoRA's text-refiner part beside it in `models/loras` (`.rest`).
+
+**Go or no-go**: no-go for the checkpoint as published; a go on memory
+for way 3, if the owner finds those two videos good enough when played:
+10.2 GiB of NVFP4 blocks resident (the refiner run once, as for edits) and
+~2.3 GiB of arena is 12.5 GiB, inside a 13.0 GiB pool and at the edge of a
+12.5 one. That is arithmetic from the image port; no video graph was
+compiled.
 
 What a port needs beyond the image port, none of it started: the audio
 stream (its rows, modality tag 2, its own sigma shift and output head),
