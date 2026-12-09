@@ -10,6 +10,7 @@ button{background:#2b6;color:#000;border:0;border-radius:6px;padding:9px 18px;fo
 button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 #lorabox{display:contents}
 #loras{display:flex;gap:8px;flex-wrap:wrap}
+.seed{display:flex;gap:4px}.seed button{padding:4px 7px}
 #hint{font-size:12px;color:#888;width:100%}
 #imgbox{display:none;align-items:center;gap:6px}#srcimg{height:46px;border-radius:4px;display:none;cursor:pointer}
 .lrow{display:flex;gap:4px;align-items:flex-end;background:#1b1b1b;border-radius:6px;padding:4px 6px}
@@ -74,7 +75,7 @@ button.small{background:#333;color:#ddd;padding:7px 10px;font-weight:400}
 <label id="customw" style="display:none">width<input id="cw" type="number" value="1024"></label>
 <label id="customh" style="display:none">height<input id="ch" type="number" value="1024"></label>
 <label>steps<input id="steps" type="number" value="4" min="1"></label>
-<label>seed (-1 random)<input id="seed" type="number" value="-1"></label>
+<label>seed (-1 random)<span class="seed"><input id="seed" type="number" value="-1"><button class="small" id="random" title="back to -1: a random seed for every image">🎲</button></span></label>
 <label>count<input id="count" type="number" value="1" min="1" max="64"></label>
 <label title="comma separated, saved with each new image">tags<input id="tags" list="taglist" placeholder="a, b" style="width:150px"></label>
 <span id="imgbox" title="with an image the prompt edits it: the result takes the image's shape at about the selected size's pixel count. Also: paste an image, or &quot;edit&quot; on one in the gallery"><img id="srcimg" alt="" title="the image this job edits (click: open)"><button class="small" id="pick">image…</button><button class="small" id="noimg" style="display:none" title="no image: text to image">×</button><input type="file" id="file" accept="image/*" hidden></span>
@@ -456,7 +457,7 @@ async function go(){
   $('status').textContent=r.error?'error: '+r.error:`queued ${r.jobs.length} (#${r.jobs.join(', #')})`;
   poll();
 }
-$('go').onclick=go;
+$('go').onclick=go;$('random').onclick=()=>{$('seed').value=-1};
 $('pick').onclick=()=>$('file').click();$('file').onchange=e=>{if(e.target.files[0])readImage(e.target.files[0]);e.target.value=''};
 $('noimg').onclick=()=>setSource(null);$('srcimg').onclick=()=>openTab(fetch(source).then(r=>r.blob()).then(b=>URL.createObjectURL(b)));
 document.addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));
