@@ -118,12 +118,15 @@ class DiT:
         return step
 
     def sample(self, noise: np.ndarray, context: np.ndarray, sigmas: np.ndarray, tags=None,
-               callback=None, ref: np.ndarray | None = None, seed: int = 0, states: list | None = None) -> np.ndarray:
+               callback=None, ref: np.ndarray | None = None, seed: int = 0, states: list | None = None,
+               init: np.ndarray | None = None) -> np.ndarray:
         """k-diffusion sample_euler for a CONST model: [1,24,1,H,W] noise ->
         final latent. callback(i, model_output) after each forward; `states`
         collects (x, denoised) per step. `ref`: the reference latent
         [..., h, w] of a DiT compiled with `ref_hw`; `seed` draws the 0.1%
-        of noise ComfyUI mixes into its rows (the sampler's seed there)."""
+        of noise ComfyUI mixes into its rows (the sampler's seed there).
+        `init`: img2img, the latent the noise is mixed into at sigmas[0]
+        (CONST.noise_scaling), for a schedule that starts below 1."""
         if tuple(noise.shape[-2:]) != tuple(self.latent_hw):
             raise ValueError(f"compiled for latent {self.latent_hw}, got {noise.shape[-2:]}")
         if (None if ref is None else tuple(ref.shape[-2:])) != (None if self.ref_hw is None else tuple(self.ref_hw)):
@@ -137,6 +140,8 @@ class DiT:
                 seed & 0xFFFFFFFF, (ref.shape[-2] // 2 * (ref.shape[-1] // 2), h3.PATCH_DIM)))
         h, w = self.latent_hw
         x = noise * sigmas[0]
+        if init is not None:
+            x = x + (np.float32(1.0) - sigmas[0]) * np.asarray(init, dtype=np.float32).reshape(noise.shape)
         inputs = None
         self.times = []
         for i in range(len(sigmas) - 1):
@@ -254,6 +259,15 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
         del refiner
         gc.collect()
         dev.synchronize()
+    for job in jobs:  # img2img: "init_image" [H, W, 3] at the output's size -> "init", its latent
+        if "init_image" in job and "init" not in job:
+            from max.dtype import DType
+
+            encoder = vae.VAEEncoder(paths["vae"], dev, DType.float32)
+            job["init"] = encoder.encode(job["init_image"])
+            del encoder
+            gc.collect()
+            dev.synchronize()
     if any("ref" not in j for j in edits):
         from max.dtype import DType
 
@@ -281,7 +295,8 @@ def render(paths: dict[str, Path], dev, jobs: list[dict], width: int = 2048, hei
         t1 = time.monotonic()
         latents.append(dit.sample(noise, context, job.get("sigmas", flow_sigmas(steps, shift)), job.get("tags"),
                                   callback=lambda i, out: progress("sampling", i + 1),
-                                  ref=job.get("ref"), seed=job["seed"], states=job.get("states")))
+                                  ref=job.get("ref"), seed=job["seed"], states=job.get("states"),
+                                  init=job.get("init")))
         t_sample.append(time.monotonic() - t1)
         t_steps.append(dit.times)
         log(f"sample seed {job['seed']}: {t_sample[-1]:.2f}s ({steps} steps)")

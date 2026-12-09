@@ -39,6 +39,9 @@ ap.add_argument("--inputs", action="append", help="comfy_inputs.py .npz: its pro
 ap.add_argument("--image", help="the picture to edit")
 ap.add_argument("--ref", help="ref_pipeline.py .npz: its prompt, pictures, noise and sigmas, every stage compared")
 ap.add_argument("--ref-latent", action="store_true", help="with --ref: ComfyUI's conditioning and reference latent too")
+ap.add_argument("--init", help="img2img (talos-config-e6rx.22): start from this picture instead of from noise")
+ap.add_argument("--denoise", type=float, default=0.6,
+                help="with --init, ComfyUI's KSampler denoise: the last --steps of steps / denoise sigmas")
 ap.add_argument("--width", type=int, help="default 2048, or the picture's reference size")
 ap.add_argument("--height", type=int)
 ap.add_argument("--steps", type=int, default=2)
@@ -81,6 +84,13 @@ if ref is not None:
     a.height, a.width = ref["noise"].shape[-2] * 16, ref["noise"].shape[-1] * 16
     a.steps = len(ref["sigmas"]) - 1
 a.width, a.height = a.width or 2048, a.height or 2048
+if a.init:
+    init_image = np.asarray(Image.open(a.init).convert("RGB").resize((a.width, a.height), Image.LANCZOS),
+                            dtype=np.float32) / 255.0
+    sigmas = pipeline.flow_sigmas(int(a.steps / a.denoise), a.shift)[-(a.steps + 1):]
+    print(f"img2img: denoise {a.denoise}, sigmas {np.round(sigmas, 4).tolist()}")
+    for job in jobs:
+        job.update(init_image=init_image, sigmas=sigmas)
 comfy = {}
 for path in a.inputs or []:
     d = np.load(path)

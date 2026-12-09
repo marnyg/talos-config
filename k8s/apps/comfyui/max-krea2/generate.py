@@ -52,6 +52,9 @@ ap.add_argument("--vae-only", action="store_true", help="decode the reference's 
 ap.add_argument("--image", help="style reference picture (with --lora krea2_style_reference); `ref`: the --ref dump's")
 ap.add_argument("--ref-latent", action="store_true",
                 help="a style reference on the --ref dump's conditioning and reference latent (DiT parity)")
+ap.add_argument("--init", help="img2img (talos-config-e6rx.22): start from this picture instead of from noise")
+ap.add_argument("--denoise", type=float, default=0.6,
+                help="with --init, ComfyUI's KSampler denoise: the last --steps of steps / denoise sigmas")
 ap.add_argument("--out", required=True, help="output PNG")
 a = ap.parse_args()
 if not a.ckpt:
@@ -133,6 +136,15 @@ else:
 sigmas = pipeline.flux_sigmas(a.steps)
 if ref is not None:
     print("sigmas max|d| vs ComfyUI:", float(np.abs(sigmas - ref["sigmas"]).max()))
+init = None
+if a.init:
+    sigmas = pipeline.flux_sigmas(int(a.steps / a.denoise))[-(a.steps + 1):]
+    encoder = pipeline.VAEEncoder(Path(a.vae), dev)
+    picture = Image.open(a.init).convert("RGB").resize((a.width, a.height), Image.LANCZOS)
+    init = encoder.encode(np.asarray(picture, dtype=np.float32) / 255.0)
+    del encoder
+    gc.collect()
+    print(f"img2img: denoise {a.denoise}, sigmas {np.round(sigmas, 4).tolist()}")
 
 extra = ()
 if a.lora:
@@ -171,6 +183,8 @@ def report(i, x, denoised):
 
 # Noise scaling for CONST at sigma_0 = 1 on an empty latent: x = noise.
 x0 = noise.astype(np.float32) * sigmas[0]
+if init is not None:  # CONST.noise_scaling: sigma * noise + (1 - sigma) * latent
+    x0 = x0 + (np.float32(1.0) - sigmas[0]) * init
 velocity(x0, sigmas[0])  # warm-up: first execution of a fresh graph pays setup
 velocity.times.clear()
 t0 = time.monotonic()

@@ -157,7 +157,7 @@ it stands (2026-12-08):
 | H3 Image edit (`e6rx.20`) | done: [max-h3](../max-h3/README.md#edits-a-picture-in-the-prompt-and-in-the-sequence-talos-config-e6rx20) |
 | Krea 2 style reference (`e6rx.21`) | done: [max-krea2](../max-krea2/README.md#style-reference-talos-config-e6rx21-2026-12-09) |
 | playground: an image in the form (`e6rx.18`) | done for all three, below |
-| plain img2img (`e6rx.22`) | open |
+| plain img2img (`e6rx.22`) | in the three `generate.py` (`--init`, `--denoise`), below; not in the playground |
 | H3 video on MAX (`e6rx.23`) | spike; a 16 GB DiT on a 16 GB card without offload. If memory blocks it, it waits for MAX to offload |
 
 ### In the playground (`e6rx.18`)
@@ -181,6 +181,27 @@ On Krea 2 the image is not edited: it is a **style reference**
 selected size (1 MP at most), the `krea2_style_reference` LoRA joins its
 selection by itself and is left out of what "reuse" shows, and "edit" on a
 gallery image while Krea 2 is selected makes that image the reference.
+
+### Plain img2img (`e6rx.22`)
+
+`generate.py --init picture.png --denoise d` in all three ports: the
+picture VAE-encoded at the output's size, noise mixed in at the first sigma
+(`sigma * noise + (1 - sigma) * latent`), and ComfyUI's KSampler `denoise`
+for the schedule: the last `steps` of `steps / denoise` sigmas. No new
+graph, the text-to-image DiT as it is. Not compared with ComfyUI; one
+picture (a fox in snow, 1024²), one prompt asking for an oil painting, by
+eye:
+
+| | steps | denoise: first sigma | what comes out |
+|---|---|---|---|
+| Krea 2 | 8 | 0.3: 0.58, 0.5: 0.76, 0.7: 0.89 | works as img2img should: the oil paint gets thicker with the strength and the composition holds; at 0.7 the background is new |
+| Qwen-Image 2.1 (Turbo) | 4 | 0.3: 0.47, 0.5: 0.67, 0.7: 0.89 | the picture is kept at every strength and the prompt's style never arrives: a photo throughout, the background redrawn at 0.7 |
+| H3 Image (pDMD) | 2 | 0.1: 0.57, 0.2: 0.75, 0.3: 0.86, 0.5: 0.92 | shift 12 puts the schedule near pure noise, so only 0.1 and 0.2 keep the layout, with a painterly restyle and a regular texture over it (the LoRA's crosshatch, off the sigmas its heads were distilled for); from 0.3 on it is another picture of a fox. With 2 steps `denoise` also moves in jumps: 0.7 is 1.0 |
+
+So strength is usable on Krea 2's 8 steps, does little on Qwen-Image 2.1's
+4 (where the edit path is the tool anyway), and on H3's 2 steps it is a
+narrow band. Nothing of it is in the playground: the form has no strength,
+and on Krea 2 an image means a style reference.
 
 ### Vision tower (`e6rx.16`)
 

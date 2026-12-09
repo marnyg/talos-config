@@ -52,8 +52,12 @@
   tooltip per model on "image…") were checked in headless Firefox: the
   three models' image box, "edit" on a gallery image, "reuse" of a style
   job.
-- Not done: plain img2img (`e6rx.22`), untouched. More than one picture
-  for H3 or Krea 2. Krea 2 with a reference above 1 MP or with a second
+- **Plain img2img** (`e6rx.22`) is in the three `generate.py` (`--init`,
+  `--denoise`), tried on one picture by eye: usable on Krea 2's 8 steps,
+  nearly without effect on Qwen-Image 2.1's 4, a narrow band (0.1 to 0.2)
+  on H3's 2. Not in the playground, not compared with ComfyUI.
+  `max-common/README.md`, "Plain img2img".
+- Not done: more than one picture for H3 or Krea 2. Krea 2 with a reference above 1 MP or with a second
   LoRA. None of `e6rx.16` to `.23` is closed: the owner closes them.
 - Broken windows seen and left: `max-h3/comfy_inputs.py` and `ref_text.py`
   pass `--lowvram --reserve-vram 4` to ComfyUI through `sys.argv`, which
