@@ -48,8 +48,8 @@ that fails (out of memory) takes its job with it and the next job starts a
 fresh one; a cancel lands between sampling steps, or kills a process that
 is still loading.
 
-**Users, and what the server keeps of them** (`talos-config-e6rx.25`: a
-try-out, on the branch `playground-wallet`). A user is a key. The page has
+**Users, and what the server keeps of them** (2026-12-09,
+`talos-config-e6rx.25`). A user is a key. The page has
 the browser's wallet (MetaMask) sign one fixed message (`personal_sign`, no
 transaction) and derives an X25519 key pair from the signature (`seal.js`:
 HKDF-SHA256 of its `r | s`), so the same wallet is the same key in any
@@ -83,7 +83,7 @@ Not there: who may log in at all (any key gets a session and the card; it
 binds 127.0.0.1, and what is put in front of it decides), fairness between
 users in the queue, quotas, thumbnails (the gallery opens full images),
 and a way to bring in what was made before this: the plain files in the
-output folder and the tomb are not shown on this branch.
+output folder and the tomb are still there, and no longer shown.
 
 **A failed job keeps its settings** (2026-12-06). It leaves the JSON its
 image would have had, with `error` and no image, and the gallery shows it
