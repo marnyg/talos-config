@@ -65,6 +65,45 @@ duckdb -c "select strftime(date::date, '%Y') y, category, round(sum(amount)) kr
 `ledger.ndjson` is your bank statement in the clear. Keep it off disks
 that are synced or backed up in the clear.
 
+## Into Actual Budget
+
+`actual-push/` (CronJob `actual-push`, hourly) adds the ledger's booked
+rows to one budget file on the Actual server, through Actual's own
+library. What it does to the budget:
+
+- **Accounts**: one per bank account, created on first sight — current
+  account and credit card on budget, the rest off. Each starts with a
+  "Starting Balance" row the day before `SINCE` (2023-12-01), worked
+  out so the account's balance equals the bank's. That row is also how
+  the pusher finds the account again: rename accounts freely, do not
+  delete that row.
+- **Rows**: each booked row once, by the bank's reference. Payee is
+  the counterparty or the bank's cleaned text; the raw text is the
+  imported payee. Pending rows are not pushed.
+- **Categories**: a group "Bank" with the bank's own categories, set
+  on a row when it is first added. The bank's "Inntekter" goes to
+  Income, its "Ukategorisert" stays uncategorised. Your rules in Actual
+  run on import and win over the bank's category.
+- **Transfers**: money leaving one of your accounts and arriving in
+  another within three days (a card payment, a move to savings) is one
+  transfer, not an expense and an income. To or from an off-budget
+  account it gets the category Savings.
+- **Yours stays yours**: a row you recategorise, edit or delete in
+  Actual is never touched or added again. The only row the pusher
+  edits is the first half of a transfer whose second half arrived a
+  run later.
+
+Every run ends by comparing each account's balance in Actual with the
+bank's and logging how many agree (`balanced` / `unbalanced`, counts
+only): `kubectl -n finance logs job/<latest actual-push job>`. Not
+agreeing is not always a fault — a row you deleted, a row booked at
+the bank after the capturer's last run.
+
+The library is a copy of the app and must be the server's version:
+`actual-push/default.nix` says how to move both. In 26.10.0 its
+`updateTransaction` and `deleteTransaction` return before the change is
+made; `push.mjs` waits for the change to show (`settle`).
+
 ## What is known about the bank's API
 
 Measured 2026-12-13 with a real personal client (notes on spike
@@ -112,6 +151,14 @@ Measured 2026-12-13 with a real personal client (notes on spike
   Through Grafana's own query path every panel's query returns the
   fields it selects, the wide ones included. Whether the panels look
   right is the owner's eye, not the agent's: it did not look at rows.
+
+- **Into Actual** (same day): `node --test` runs the pusher against a
+  real copy of Actual on a scratch budget (first run, re-run, the
+  owner's edits and deletions, a transfer whose halves arrive a run
+  apart). Then the real ledger into the owner's new, empty budget from
+  a laptop: 4 accounts, 2494 rows, 43 transfers; a second run from a
+  fresh download of the budget, and a third with the nix-built binary,
+  added nothing. The agent did not look at the budget in the app.
 
 Not checked: a pending row turning booked, the second and later runs in
 the cluster, a rotation of the year-long login, and anything the bank

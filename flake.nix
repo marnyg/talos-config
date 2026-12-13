@@ -90,6 +90,9 @@
             packages.health-bin = health.bin;
             # nix build .#finance-bin    — bin/finance + the module's go test
             packages.finance-bin = finance.bin;
+            # nix build .#actual-push    — the ledger → Actual pusher + its
+            # tests (finance/actual-push/default.nix).
+            packages.actual-push = import ./finance/actual-push { inherit pkgs lib; };
 
             # sap's native pieces, re-exported for hand-run go builds and
             # scripts/test-iroh.sh:
@@ -454,6 +457,14 @@
               self = inputs.self;
               nix2container = inputs'.nix2container.packages.nix2container;
               finance = finance.static;
+            };
+            # nix build .#actual-push-image — its pod image
+            # (finance/actual-push/image.nix; driver: build.sh there).
+            packages.actual-push-image = import ./finance/actual-push/image.nix {
+              inherit pkgs lib;
+              self = inputs.self;
+              nix2container = inputs'.nix2container.packages.nix2container;
+              actualPush = import ./finance/actual-push { inherit pkgs lib; };
             };
             # The actors, network, agent-child and agent-parent images are
             # sap's (github.com/marnyg/sap: actors/build.sh,

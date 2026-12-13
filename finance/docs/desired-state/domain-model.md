@@ -26,6 +26,7 @@ SpareBank 1 personal API <──GET only── Capturer (every 6 h)
                           (same pod, in memory)        │ JSON / NDJSON, bearer token
                                                        ▼
                                           Grafana (datasource `Finance`), DuckDB
+                                          Pusher (hourly) ──> Actual Budget
 ```
 
 ## Glossary
@@ -86,6 +87,17 @@ SpareBank 1 personal API <──GET only── Capturer (every 6 h)
 - **Category** — the bank's classification of a row, taken from the
   classified endpoint: the bank's opinion, which it may change. Not a
   budget category.
+- **Pusher** — `actual-push`: a client of the Actual server that adds
+  the ledger's booked rows to one budget file, each once. A second
+  reading of the ledger, kept outside this scope's volume: the budget
+  is Actual's and the owner's, not a copy of the log.
+- **Marker** — the "Starting Balance" row the pusher puts in an Actual
+  account when it creates it, carrying the bank account's name as its
+  import id. It is how a bank account is tied to an Actual account.
+- **Transfer pair** — an outgoing row in one of the owner's accounts
+  and an incoming one of the same size in another, at most three days
+  apart, where the incoming one is what the bank calls a payment
+  received (credit card) or a transfer. Pushed as one transfer.
 - **Balance** — a reading of an account's balance at capture time. The
   bank reports the current one only, so the series starts with the
   first run.
@@ -120,6 +132,12 @@ SpareBank 1 personal API <──GET only── Capturer (every 6 h)
    the name the bank gives it, which for the credit card is its masked
    number (last four digits).
 
+9. The pusher adds; it does not correct. A row is pushed once, by the
+   bank's reference, and after that it is the owner's: never updated,
+   never re-added after a deletion. The one edit it makes is turning a
+   row into the first half of a transfer pair. It holds no bank
+   credential and writes nothing to this scope's volume.
+
 ## Known limits
 
 - The refresh token's replacement is not atomic with its saving. If the
@@ -129,6 +147,11 @@ SpareBank 1 personal API <──GET only── Capturer (every 6 h)
   tested.
 - A walk stops at the first empty 5-year request after the newest one;
   an account with a longer gap than that in its past is cut there.
+- A transfer pair is a guess from amounts, days and the bank's type
+  text. Two unrelated rows that fit are joined; the owner can undo it
+  in Actual and the pusher will not redo it. A row the bank changes
+  after it was pushed (rare for booked rows) stays as pushed, and the
+  run's balance check is what shows it.
 - Whether a reference survives a fresh login, or a row's move from
   pending to booked, is not measured. The ledger does not depend on
   either (it follows fetches, not references), the fallback for
