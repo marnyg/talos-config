@@ -169,6 +169,17 @@ data:
         interval: 60s
         conditions: ["[STATUS] == 200"]
         alerts: [{type: ntfy}]
+      # Not "is the pod up" but "does the capturer need the owner":
+      # 503 when the bank refused the refresh token, when the yearly
+      # BankID login has under 14 days left, or when no run completed in
+      # 13 h (finance/read.go, /capturez; what to do: finance/README.md).
+      # Slow on purpose: the state changes a few times a day at most.
+      - name: finance (bank capture)
+        group: apps
+        url: http://finance-read.finance.svc:8081/capturez
+        interval: 5m
+        conditions: ["[STATUS] == 200"]
+        alerts: [{type: ntfy}]
       - name: sillytavern
         group: apps
         url: http://sillytavern.ai.svc:8000/

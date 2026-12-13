@@ -116,7 +116,9 @@ SpareBank 1 personal API <──GET only── Capturer (every 6 h)
    pod's word for who it is (root ADR-0041: no NetworkPolicy on this
    CNI), so the ledger is readable by anything running in the cluster.
    The owner accepted that for this data on 2026-12-13. The read side
-   serves no account number and not the log itself.
+   serves no account number and not the log itself; an account goes by
+   the name the bank gives it, which for the credit card is its masked
+   number (last four digits).
 
 ## Known limits
 
