@@ -59,8 +59,9 @@
           # The VM power switch (f0jl): pure Go, stdlib only, no go.sum.
           # See vmpower/nix/default.nix.
           vmpower = import ./vmpower/nix { inherit pkgs lib; self = self'; };
-          # The health-data archive (spike ujfj, task 5kpj): pure Go,
-          # stdlib only, no go.sum. See health/nix/default.nix.
+          # The health-data archive (spike ujfj, tasks 5kpj, psv6): pure
+          # Go, one dependency (the FIT decoder its read side uses), so a
+          # go.sum and a vendorHash. See health/nix/default.nix.
           health = import ./health/nix { inherit pkgs lib; self = self'; };
           # The bank record (spike z7jp): pure Go, stdlib only, no go.sum.
           # See finance/nix/default.nix.
