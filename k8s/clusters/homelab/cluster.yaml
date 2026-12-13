@@ -142,6 +142,9 @@ spec:
           # Bank record (spike z7jp): the capturer and its read side.
           - {name: finance}
           - {name: sillytavern}
+          # Open WebUI (gsl4): chat.gw.mesh.internal, models through
+          # OpenRouter.
+          - {name: open-webui}
           - {name: nvidia-device-plugin}
           - {name: comfyui}
           - {name: nix-cache}

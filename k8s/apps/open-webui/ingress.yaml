@@ -1,0 +1,41 @@
+# chat.gw.mesh.internal, behind the group gate like Vaultwarden and the
+# *arr apps (k8s/apps/media/ingress.yaml explains the mechanism): a
+# device outside `admins` never reaches the login page. Open WebUI's
+# own account is the second gate (deployment.yaml).
+#
+# The page holds one long-lived WebSocket (socket.io on /ws) and model
+# replies stream for as long as the model writes; the read timeout
+# keeps nginx from cutting either at 60 s. The body cap covers
+# documents and images attached to a chat.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: open-webui
+  namespace: ai
+  annotations:
+    # Dashboard tile; https because the page wants a secure context
+    # (microphone, clipboard, install as an app).
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: Open WebUI
+    gethomepage.dev/group: Apps
+    gethomepage.dev/icon: open-webui.png
+    gethomepage.dev/description: LLM chat (OpenRouter)
+    gethomepage.dev/href: https://chat.gw.mesh.internal
+    gethomepage.dev/pod-selector: app=open-webui
+    gethomepage.dev/weight: "32"
+    nginx.ingress.kubernetes.io/proxy-body-size: 100m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: chat.gw.mesh.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: open-webui
+                port:
+                  number: 8080

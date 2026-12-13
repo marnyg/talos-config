@@ -1,0 +1,173 @@
+# Open WebUI: a chat front-end for LLMs (talos-config-gsl4). No model
+# runs here — every model is OpenRouter's, reached through its
+# OpenAI-compatible API with the key the `ai` namespace already holds
+# (Secret `openrouter`, sealed in k8s/apps/sandbox/sealed-secret.yaml).
+# One pod, one volume: the standard image with sqlite, the chroma vector
+# store and the CPU embedding model for document search all in the
+# process. The `-slim` image was not taken: it expects Postgres/pgvector
+# and an embedding service beside it.
+#
+# The key is shared with the sandboxed agent (k8s/apps/sandbox), so
+# chat spend counts against the same limit at OpenRouter. A data-plane
+# credential (domain model, "data-plane credential"): it authorises spend
+# at a vendor, never a user or member. For a budget of its own, seal a
+# second key as its own Secret and point OPENAI_API_KEY at it.
+#
+# Settings are the app's, not git's: Open WebUI seeds its config table
+# from these env vars on the FIRST start and reads the table after
+# that (ENABLE_PERSISTENT_CONFIG, its default), so what the owner sets
+# under Admin Settings survives a restart. The other side of that: the
+# OpenRouter key is copied into webui.db on first start, and a rotated
+# Secret is not picked up — after rotating, paste the new key under
+# Admin Settings → Connections as well. Data plane (invariant 2's
+# exception): chats, uploads, settings and the vector store live on the
+# volume, backed up nightly with every `longhorn-encrypted` volume.
+#
+# Identity: Open WebUI keeps its own accounts (WEBUI_AUTH, its default)
+# — the Vaultwarden/Actual posture: the group gate on the Ingress
+# (admins, ingress.yaml) decides who reaches the page, the account
+# decides who reads the chats. The first account created becomes the
+# admin; sign-up is closed after it (ENABLE_SIGNUP false does not stop
+# the first account, a second gets 403). No-login mode
+# (WEBUI_AUTH=False) was not taken: the Service is reachable from any
+# pod, the sandboxed agent in this namespace included, and an admin
+# session there reads every chat. OIDC against the SIWE bridge is
+# possible (OPENID_PROVIDER_URL) if it ever needs per-person accounts;
+# not wired.
+#
+# Non-root: the image is built for uid 0 and says other uids are
+# untested, so this is what was checked (2026-12-13, podman, uid 1000,
+# all capabilities dropped, empty data dir; the same env as below):
+# - /app is root-owned; only /app/backend/open_webui/static is
+#   group-0-writable (the image's OpenShift provision) and the app
+#   rewrites it at every start — hence supplementalGroups [0] and no
+#   readOnlyRootFilesystem.
+# - start.sh writes the session-signing key to ./.webui_secret_key,
+#   which uid 1000 cannot; WEBUI_SECRET_KEY_FILE moves it onto the
+#   volume, where it also outlives the pod (logins survive a restart).
+# - HOME is /root in the image; /tmp (emptyDir) here.
+# - the models baked into the image sit under /app/backend/data, which
+#   the volume covers: the embedding model is fetched from Hugging Face
+#   onto the volume on the first start instead (~90 s to /health on a
+#   desktop; 11 s on a restart).
+# Memory: 0.9 GiB resident when idle, 1.3 GiB peak during that first
+# start; the limit leaves room for embedding an uploaded document.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: open-webui
+  namespace: ai
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: open-webui
+  namespace: ai
+spec:
+  replicas: 1
+  # RWO volume + sqlite: no rolling update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: open-webui
+  template:
+    metadata:
+      labels:
+        app: open-webui
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        supplementalGroups: [0]
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: open-webui
+          # Pinned by digest; the v0.14.0 tag (== latest release)
+          # resolved on 2026-12-14.
+          image: ghcr.io/open-webui/open-webui:v0.14.0@sha256:91698f9fdb11b70a07db780f95a1d4dd06ffdfa36a0830424bb0ff4312e12c10
+          env:
+            - name: OPENAI_API_BASE_URL
+              value: https://openrouter.ai/api/v1
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: openrouter
+                  key: OPENROUTER_API_KEY
+            # No Ollama anywhere; without this the UI probes
+            # localhost:11434 and shows the connection as failing.
+            - name: ENABLE_OLLAMA_API
+              value: "false"
+            - name: ENABLE_SIGNUP
+              value: "false"
+            - name: WEBUI_URL
+              value: https://chat.gw.mesh.internal
+            # Both schemes: the gateway serves http beside https for
+            # devices without the mesh root (ADR-0033). The page's
+            # socket is WebSocket-only and refuses any other Origin
+            # with 403, so a new hostname goes here too.
+            - name: CORS_ALLOW_ORIGIN
+              value: https://chat.gw.mesh.internal;http://chat.gw.mesh.internal
+            - name: WEBUI_SECRET_KEY_FILE
+              value: /app/backend/data/.webui_secret_key
+            - name: HOME
+              value: /tmp
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+            - name: tmp
+              mountPath: /tmp
+          # The first start migrates the database and fetches the
+          # embedding model before it listens (10 min of grace).
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 1Gi
+            limits:
+              memory: 3Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: open-webui
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: open-webui
+  namespace: ai
+spec:
+  selector:
+    app: open-webui
+  ports:
+    - port: 8080
+      targetPort: 8080
