@@ -33,10 +33,6 @@ metadata:
   name: actual-push
   namespace: finance
 spec:
-  # Suspended until ghcr.io/marnyg/actual-push is public (a new package
-  # starts private and the cluster pulls anonymously): unsuspended, an
-  # hourly Job would hang on the pull and fail. Remove with the flip.
-  suspend: true
   schedule: "17 * * * *"
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 1800
