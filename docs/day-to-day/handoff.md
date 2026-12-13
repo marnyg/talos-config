@@ -27,12 +27,13 @@
   a full walk of the owner's four accounts from a laptop, matched
   against the bank's CSV export; the token store against the cluster's
   API server (`finance/README.md`, "How it was checked").
-- **Not running in the cluster yet**: `ghcr.io/marnyg/finance` was
-  created private and the pod sits in ImagePullBackOff (`vowl`). The
-  refresh token is seeded in `finance/sb1-token`; the first run starts
-  by itself once the image can be pulled. Dashboard "Finance / Bank"
-  (`k8s/apps/finance/dashboard.py`) is deployed and has not been seen
-  drawn (`tyot`).
+- **Running in the cluster since 2026-12-13** (`vowl`): first walk
+  complete, counts equal to the laptop's, the token Secret rotating
+  under the capturer. Dashboard "Finance / Bank"
+  (`k8s/apps/finance/dashboard.py`): its queries answer through
+  Grafana; the agent did not look at the drawn panels (they show the
+  owner's rows) — the owner's check (`tyot`). Gatus row "finance (bank
+  capture)" pages on `/capturez` (`uhwn`).
 
 ## Session before (2026-12-09): the playground's users are wallet keys, what they make is sealed (`e6rx.25`)
 
@@ -238,10 +239,9 @@
   is not amended — the owner's call. Invariant 8 likewise says nothing
   about cluster Secrets.
 - finance: once a year the capturer stops with `needs_login` until the
-  owner does a BankID login (`finance/README.md`). `/capturez` answers
-  503 for it (and 14 days before the login ends); the Gatus row that
-  would page on it is held back until the pod runs (`uhwn`), so today
-  only the dashboard shows it. Whether the bank honours the
+  owner does a BankID login (`finance/README.md`): 2027-12-13 for the
+  current one. `/capturez` answers 503 for it and from 14 days before,
+  and Gatus pages. Whether the bank honours the
   previous refresh token after a rotation is untested; a crash between
   a refresh and its save costs a login.
 - finance: no push into Actual yet (`ors6`); the ledger's categories

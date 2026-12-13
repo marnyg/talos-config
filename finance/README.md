@@ -104,13 +104,18 @@ Measured 2026-12-13 with a real personal client (notes on spike
 - **The token store against the cluster's API server**, from a laptop
   with a token for the workload's own ServiceAccount: load, patch,
   load; reading another Secret in the namespace is refused.
-- Every query of the dashboard against the read side over that log:
-  the fields each panel selects are there. The dashboard has not been
-  seen drawn.
 
-Not checked: a run in the cluster, a pending row turning booked, a
-rotation of the year-long login, and anything the bank does differently
-for another customer.
+- **The first run in the cluster** (same day): the same 20 659 log
+  lines, 10 311 observations and 10 313 rows as the laptop's; the
+  Secret's value changed under the capturer's own patch; `/capturez`
+  200 and the Gatus row green; the ledger refused without the token.
+  Through Grafana's own query path every panel's query returns the
+  fields it selects, the wide ones included. Whether the panels look
+  right is the owner's eye, not the agent's: it did not look at rows.
+
+Not checked: a pending row turning booked, the second and later runs in
+the cluster, a rotation of the year-long login, and anything the bank
+does differently for another customer.
 
 ## Tests
 
