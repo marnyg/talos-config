@@ -24,8 +24,15 @@
   over a volume. The ledger is readable through Grafana by any pod, as
   health's series are; the owner accepted that for this data.
 - Checked: `go test` against a fake bank with the measured behaviour;
-  a full walk of the owner's four accounts from a laptop (`finance/README.md`,
-  "How it was checked").
+  a full walk of the owner's four accounts from a laptop, matched
+  against the bank's CSV export; the token store against the cluster's
+  API server (`finance/README.md`, "How it was checked").
+- **Not running in the cluster yet**: `ghcr.io/marnyg/finance` was
+  created private and the pod sits in ImagePullBackOff (`vowl`). The
+  refresh token is seeded in `finance/sb1-token`; the first run starts
+  by itself once the image can be pulled. Dashboard "Finance / Bank"
+  (`k8s/apps/finance/dashboard.py`) is deployed and has not been seen
+  drawn (`tyot`).
 
 ## Session before (2026-12-09): the playground's users are wallet keys, what they make is sealed (`e6rx.25`)
 
@@ -231,12 +238,15 @@
   is not amended — the owner's call. Invariant 8 likewise says nothing
   about cluster Secrets.
 - finance: once a year the capturer stops with `needs_login` until the
-  owner does a BankID login (`finance/README.md`). Nothing alerts on it
-  yet (no Gatus check, no dashboard). Whether the bank honours the
+  owner does a BankID login (`finance/README.md`). `/capturez` answers
+  503 for it (and 14 days before the login ends); the Gatus row that
+  would page on it is held back until the pod runs (`uhwn`), so today
+  only the dashboard shows it. Whether the bank honours the
   previous refresh token after a rotation is untested; a crash between
   a refresh and its save costs a login.
-- finance: no dashboard and no push into Actual yet; the ledger's
-  categories are the bank's.
+- finance: no push into Actual yet (`ors6`); the ledger's categories
+  are the bank's, and nothing nets out transfers between the owner's
+  own accounts.
 
 - health: own pages (sleep stages, activity maps) are the second half
   of `psv6`'s ask — the JSON API is shaped for them; nothing built.

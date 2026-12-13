@@ -120,7 +120,7 @@ spec:
         - name: capture
           # finance/build.sh prints this line; bump it here (both
           # containers) after a rebuild.
-          image: ghcr.io/marnyg/finance:2b54da1@sha256:b0b627c777a6b29d18102e91bac293df96f0a91d75956a51648b6623507e9658
+          image: ghcr.io/marnyg/finance:4ad9aa9@sha256:96ae9404202355e47ce5fdb8ab50f2b1cad858e87c680e30b889412359eadbb6
           args:
             - capture
             - -data=/var/lib/finance
@@ -151,7 +151,7 @@ spec:
               # years of the busiest account is ~6 MiB of JSON.
               memory: 256Mi
         - name: read
-          image: ghcr.io/marnyg/finance:2b54da1@sha256:b0b627c777a6b29d18102e91bac293df96f0a91d75956a51648b6623507e9658
+          image: ghcr.io/marnyg/finance:4ad9aa9@sha256:96ae9404202355e47ce5fdb8ab50f2b1cad858e87c680e30b889412359eadbb6
           args:
             - read
             - -data=/var/lib/finance
