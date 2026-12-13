@@ -1,0 +1,115 @@
+# actual-push: the bank record's ledger into Actual Budget (task ors6,
+# finance/actual-push/). Hourly, it reads the booked rows since SINCE
+# from the read side next door and adds to one budget file on the
+# Actual server (k8s/apps/actual) what that file does not hold yet.
+# Idempotent: a row is known by the bank's reference, so a re-run adds
+# nothing, and what the owner changes or deletes in Actual stays so.
+#
+# It is a client of Actual like the browser is: it downloads the
+# budget, changes its copy and syncs. The owner editing at the same
+# moment is what Actual's sync is built for.
+#
+# TWO VERSIONS MUST AGREE. The pusher is built on @actual-app/api,
+# which is a copy of the app: it has to be the server's version. Bump
+# finance/actual-push/package.json together with the image in
+# k8s/apps/actual/deployment.yaml (26.10.0 today), rebuild, pin both.
+# A pusher older than the server refuses to open the budget; the Job
+# fails and nothing is written.
+#
+# What it holds: the read side's bearer token (the Secret the `read`
+# container itself uses) and Actual's server password
+# (actual-server.sealed.yaml). No bank credential, no ServiceAccount
+# token, no volume: the budget file it downloads lives in a memory
+# emptyDir for the minute the Job runs.
+#
+# SINCE and the Sync ID are the two settings. SINCE is where the
+# budget's history begins; each account's starting balance is dated
+# the day before it. Changing SINCE later moves nothing that is
+# already in the budget. The Sync ID names the budget file ("My
+# Finances"; Settings → Advanced in the app) and is not a secret.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: actual-push
+  namespace: finance
+spec:
+  # Suspended until ghcr.io/marnyg/actual-push is public (a new package
+  # starts private and the cluster pulls anonymously): unsuspended, an
+  # hourly Job would hang on the pull and fail. Remove with the flip.
+  suspend: true
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 600
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: actual-push
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: push
+              # finance/actual-push/build.sh prints this line.
+              image: ghcr.io/marnyg/actual-push:fc7d189@sha256:826c72b3a5501d704d153187a8acfdb23ea4249f04d4a9d86fdae42fca8cb113
+              env:
+                - name: SINCE
+                  value: "2023-12-01"
+                - name: ACTUAL_SYNC_ID
+                  value: af52cffa-43be-416b-b18d-6923bcfb639f
+                - name: ACTUAL_URL
+                  value: http://actual.actual.svc.cluster.local:5006
+                - name: ACTUAL_PASSWORD_FILE
+                  value: /run/secrets/actual-server/password
+                - name: FINANCE_URL
+                  value: http://finance-read.finance.svc.cluster.local:8081
+                - name: FINANCE_TOKEN_FILE
+                  value: /run/secrets/finance-read/token
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: read-token
+                  mountPath: /run/secrets/finance-read
+                  readOnly: true
+                - name: actual-server
+                  mountPath: /run/secrets/actual-server
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 256Mi
+                limits:
+                  # The app in a process: the budget in sqlite plus its
+                  # spreadsheet. 475 MiB resident on a run with nothing
+                  # to add, three years in the budget (2026-12-13).
+                  memory: 1536Mi
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 256Mi
+            - name: read-token
+              secret:
+                secretName: finance-read-token
+                defaultMode: 0440
+            - name: actual-server
+              secret:
+                secretName: actual-server
+                defaultMode: 0440

@@ -35,6 +35,15 @@
   owner's rows) — the owner's check (`tyot`). Gatus row "finance (bank
   capture)" pages on `/capturez` (`uhwn`).
 
+- **The ledger goes into Actual Budget** (`ors6`): `finance/actual-push/`
+  (JavaScript on `@actual-app/api`, pinned to the server's 26.10.0),
+  CronJob `actual-push` in `finance`. The owner's budget "My Finances"
+  was filled from a laptop on 2026-12-13: 4 accounts, 2494 rows from
+  2023-12-01, 43 own-account payments as transfers. **The CronJob is
+  suspended** until `ghcr.io/marnyg/actual-push` is made public; until
+  then the budget does not follow the bank. `finance/README.md`, "Into
+  Actual Budget".
+
 ## Session before (2026-12-09): the playground's users are wallet keys, what they make is sealed (`e6rx.25`)
 
 - **The MAX playground is per user, and stores only ciphertext.** The page
@@ -244,9 +253,12 @@
   and Gatus pages. Whether the bank honours the
   previous refresh token after a rotation is untested; a crash between
   a refresh and its save costs a login.
-- finance: no push into Actual yet (`ors6`); the ledger's categories
-  are the bank's, and nothing nets out transfers between the owner's
-  own accounts.
+- finance → Actual: the pusher and the Actual server must be the same
+  version (`finance/actual-push/default.nix`); a server bump without
+  the pusher fails the hourly Job. `@actual-app/api` 26.10.0 does not
+  await `updateTransaction`/`deleteTransaction` — `push.mjs` polls for
+  the change (`settle`); drop that when upstream awaits. The Grafana
+  dashboard still does not net out own-account transfers; Actual does.
 
 - health: own pages (sleep stages, activity maps) are the second half
   of `psv6`'s ask — the JSON API is shaped for them; nothing built.

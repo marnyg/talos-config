@@ -1,0 +1,24 @@
+# Actual's server password (k8s/apps/actual: ACTUAL_LOGIN_METHOD
+# password — the one the owner types in the app), for the actual-push
+# CronJob (actual-push.yaml), which logs in as a client. With it and
+# the mesh one can open and change the budgets; it is the same secret
+# the owner's browser holds.
+#
+# Rotate (after changing the password in the app):
+#   kubectl create secret generic actual-server -n finance \
+#     --from-file=password=FILE --dry-run=client -o yaml \
+#     | kubeseal --cert talos/clusters/homelab/sealed-secrets.crt -o yaml
+# paste below and push; the next hourly Job uses it.
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: actual-server
+  namespace: finance
+spec:
+  encryptedData:
+    password: AgAAs1IQNye2SMsmVYqNHvV48l7w/rdCa6fy1iXhrj/XnN+fPnzkFuJM+BloYxo8SACJvJXVJjAgROiNGRe/NJXDu9baB1FX0Ma6IcUfaRH7PRkB3xjJnWtEhPpCcaKA1vQ5z4BBKj/VmLmT7nJt7mB/KeBT5Swi4kXRE5uv+r615P3RjX9TUuuRH3pt8h4J+w5MevbYsMLmLUtkLJdoLNIYOG7jrSoiQBB9SHcjnzuVnOxx+KeFvcD3vSRX1+dpGFbnb79Egl4gH+p4bahKtSiYDecWTfAcyqHUXaKgRoX/4xQQkt3+VaXGRP8Y8edxwcRo4+mLasxrTh9qwbjLkEWpKUD9NfNrGsjtrIPiw3gZPlO/g/RqTepuhj7O1jNRltWVs89BB1aDJO9alvwP6b9/cmGDG5mme3yMmyGg+/hAUIKRyax3SqENQoUqDyqSzHRVR7FnAsAWck2WRLgPmPeQSIsnRqY7HWrOye0Ky0wQhIXGjaqd+zG7DzjlFf38aXwgsGyxKWmVOJBQt8Xs71nIjcj8TPM/tTjUnBNAC5dapgV+mwlwyP/zujVN1I2RVP8DZn95yDeaSIJlQRl4Vb/JDRfzY/4Kjtwnh5piP1xZ8fvQw9zkxdk1Cy0TU3SzDzeNL5TCPEkYEUsldRIdcolr5Sq75GLB28B+72g1bLFMic9jst0NoHBjscIf7r07QQL4Fw0Iac15C4zeJOER/0xW
+  template:
+    metadata:
+      name: actual-server
+      namespace: finance
