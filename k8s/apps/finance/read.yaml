@@ -1,0 +1,61 @@
+# The read side of the bank record (finance/read.go): the `read`
+# container in deployment.yaml follows log.jsonl, keeps the ledger in
+# memory and serves it as JSON on :8081. This file is its Service and
+# the Grafana datasource that queries it.
+#
+# What it serves: the ledger (every transaction: day, amount, text,
+# counterparty, the bank's category), monthly sums per category, the
+# accounts and their balances, and the capturer's status. What it does
+# not: the log itself, an account number, or anything that writes.
+#
+# Who can read it (the owner's decision of 2026-12-13): the Service
+# wants a bearer token (read-token.sealed.yaml) that only Grafana
+# holds, so reaching the port is not enough. But Grafana itself takes
+# any pod's word for who it is (auth.proxy trusts X-Mesh-Name from the
+# whole pod CIDR; kube-prometheus-stack.yaml explains why that cannot
+# be narrowed without NetworkPolicy), so through Grafana the ledger is
+# readable by anything that runs in the cluster. Accepted by the owner
+# for this data, knowingly; it closes when the CNI enforces
+# NetworkPolicy (thread on epic xhk3).
+#
+# To pull the ledger for analysis (DuckDB reads it as is):
+#   kubectl -n finance port-forward svc/finance-read 8081 &
+#   curl -sH "Authorization: Bearer $(kubectl -n finance get secret \
+#     finance-read-token -o jsonpath='{.data.token}' | base64 -d)" \
+#     'http://localhost:8081/v1/transactions?format=ndjson' > ledger.ndjson
+apiVersion: v1
+kind: Service
+metadata:
+  name: finance-read
+  namespace: finance
+spec:
+  selector:
+    app: finance
+  ports:
+    - name: http
+      port: 8081
+      targetPort: read
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasource-finance
+  namespace: finance
+  labels:
+    grafana_datasource: "1"
+data:
+  finance.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Finance
+        type: yesoreyeram-infinity-datasource
+        uid: finance
+        access: proxy
+        url: http://finance-read.finance.svc.cluster.local:8081
+        editable: false
+        jsonData:
+          auth_method: bearerToken
+          allowedHosts:
+            - http://finance-read.finance.svc.cluster.local:8081
+        secureJsonData:
+          bearerToken: $FINANCE_READ_TOKEN

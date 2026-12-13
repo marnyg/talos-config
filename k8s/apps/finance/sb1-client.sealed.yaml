@@ -1,0 +1,26 @@
+# The SpareBank 1 personal client's id and secret (developer.sparebank1.no,
+# registered by the owner with BankID, redirect URI https://localhost).
+# Static, so it is sealed in git. On its own it opens nothing: the bank
+# also wants a refresh token, which is the Secret `sb1-token` that is
+# NOT in git (deployment.yaml says why).
+#
+# Rotate (after replacing the client in the portal; a new client also
+# needs a new login):
+#   kubectl create secret generic sb1-client -n finance \
+#     --from-file=client_id=FILE --from-file=client_secret=FILE \
+#     --dry-run=client -o yaml \
+#     | kubeseal --cert talos/clusters/homelab/sealed-secrets.crt -o yaml
+# paste below, push, then restart deploy/finance.
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: sb1-client
+  namespace: finance
+spec:
+  encryptedData:
+    client_id: AgBAm2Yc34WcBQNk3IcSIflQ8wIUYyFc4LpBFoIVslWqilpIJ+URCgLVxwub0Yf7vV9PikhFfqCvOKjUkads5l9u6K6XeJxHnrh8JEz+LRJFC6ZVAyi5sNdE1rIwk8oVlF8kucyMGbsQyn3QXOBgPxm9MVHH7A4H+G7gcHQOIeat5jWNASbSMeIV0Qma67J1aIjjfu7Os8a7+dqBro8yZIwxcWx4Z/eyS3P5McwxcVxfSgRPivjk8MuqScTbzrQE1L9z6Zx4hX+HP0PJbvTxJWLKBVm4/4iCVCSKyEN2gSHxhidd3UbTmNOmRYiXRmI7kRc56Rci1Z9szevX/QdJJ+TKZ5m2ydhCTQ5oA2KfCCTAyIeakviLXC8gIwXklxMXBudchM1zTtc3Bkwv5/Y+Robu20mSxtTjzRlvmrdcR5UmKlq8j7Hdg91Rd3IbkU/SjLR423ouC/AjQnl600XUTIROXBuRuPQsHKWFjGrYs03zsyQ2im7u1dAWYUEd09DMa7cP4Dxz70M1XZZc7mEKMM2VcRorVKn6YAX4XhpXjGN1z/L8Vi8QbMaFn8sZPx8l+BoVCW9EDoib0sHPmn9mKZbwbKJJlrwWQOtotrUlw11mJOxOo0KjUYqYnn3U4b8PAHIC5tAhAQ/XzHd5AjYpWwmD+TX2WOMpJEaviKxZjFufc2ExxxB9FPGIAfPA1/5lMSOrHPThBM7nMyK1R589rzgNO7G2MfwCnPxI8QBuNHzfEhgtTDDv
+    client_secret: AgBaEZUG/yHPxeBPtg6ngBlTYDhrnyGlf2g+NPz0RH7snaxxfCX/oDk2ILtxayaM+Y0KbGqgTyzqWHUU8vbG8lpOL3LhFMvAJxAddTMS5wa+Db94Wnyzzy+trYNrJ90rboqcHVC5uRNermZtZAUCuJIzNm5JVAveHi21OfgFeCxkSIS2Td7UTzgHzh3tdGa5koULOsudhK0wNMPDN6fdJgi0ipEdhLyKOPobmFv1oUXxdxz3lXR1DIzhPVvt+URilOxS0AsKDhwyZ0ll7E1OU6bKhxUu4ZDtmVzpOjlMf41nLYixQ+0zl11PPWcZ6cXVA6CclfYSjU/iUnsPpcPUoM9J1AY+SYlu/iXeVBW7cJAWgNTT1+stbwlJxx6nlJe15gaEOzvkBGQMt0hDiGbf/tOsiE1Fc1kY9mgh8HnXNe2xCz/GO0g7RIDChcmKuWyqKskRv9a8W5LkJfLRr9iuFUBhrbHeigO4BnyEX8N9/6hu92+JSFHmc2YIRjjr2fAiTmrdeVB/hao8f01EGOd9Fb3VaKABLrPVfr+I54esWIed5GopkL0xpHp/dgY2Wl8AMiNaYFvpqp/rLPQNhlwA/4bUJxVcEUQTbry3GYQYUHaA8hh45CwWC1pNEIYZHMjXY5sh6IubmPwvrGW5+ZsDlWYhRVorLP5zvx0kBfVccyQaJjZTO1VyPO/L9kZ6SVGcECFiqUFEHUXbgH1vNJmjPxCp0VNoWCKYuSOxwmXqMl4i/gk=
+  template:
+    metadata:
+      name: sb1-client
+      namespace: finance

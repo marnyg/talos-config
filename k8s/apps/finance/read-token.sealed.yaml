@@ -1,0 +1,45 @@
+# The read side's bearer token (finance/read.go, read.yaml), sealed
+# twice because a Secret is namespaced and two pods need the same
+# value: the read container in `finance` checks it, Grafana in
+# `monitoring` sends it (FINANCE_READ_TOKEN in
+# k8s/apps/monitoring/kube-prometheus-stack.yaml → the `finance`
+# datasource in read.yaml).
+#
+# What it is for: any pod can open a connection to finance-read:8081
+# (no NetworkPolicy on this CNI), and this keeps that from being
+# enough. What it is not: a gate on Grafana — see read.yaml.
+#
+# Rotate (both halves, one value; a pod reads the token at start):
+#   tok=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+#   for ns in finance monitoring; do
+#     kubectl create secret generic finance-read-token -n $ns \
+#       --from-literal=token="$tok" --dry-run=client -o yaml \
+#       | kubeseal --cert talos/clusters/homelab/sealed-secrets.crt -o yaml
+#   done
+# paste both below, push, then restart deploy/finance (ns finance) and
+# deploy/grafana (ns monitoring).
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: finance-read-token
+  namespace: finance
+spec:
+  encryptedData:
+    token: AgBAPAtAXcFReoQPxYh3eIVJUiBq/AXhRZfphg3pZUrDa3PTUTgcrU3BnfYhOq7UUn14wVkGYGdvhTY2xuJhqhghEiss2HU2dgklASicmRXNwN66WKgfPFEBz/qXfMfj8sbeLjqRiMzs/em/v+0EpV5rXky/XfxHeC1EsHoFW8SYv+kvUYjzUtD+ZoI+SDkWJ7Y+qLrpmbSu4ZZrvJJdKTtnX/q+WE3sZVAfwsgcunsbgrKGFpgV3NAIiN39Rj03wLvflFlf0p3mv0sjeBgiODIHSxXwomUT8gC9Sd8Sd9pzQvRwMPhYt9IwLh4UYhFb5I0rP4i/SKl5OxFZXb2yRxMr46Uz9NCrnZohr5uTV5Zm7Od63rSWqa4rB7VBgF+i8SOmxDOKFwEVelWxPQBPATq0gdo7+g14ndYbrVUzgPUoON3yDQHp8cmMcX3jU040aP1z7IRoVO2/J/fMgapwA0IFIZSsGJ2tqZBXnPWd062Ib9djSca4UOlffFIt6KNMOQj1FnaENU14pB7RKcmCn8nWsq/mDO7Rqw0gTQxHzkiF4FH6KF5iepR1ihiFMu3/nHK6CpHuLRwZlOjqmvZoGS4V3ned2ryhEko4zn06fp1Jvuzofum3TUd1XBgOXPKNOCTFd/XuPP+akFH6X5nrjrexCJEa7uWE8NFhDHHx9FtcfX4IBFhXQLiEhdr2/S91qzEVP7sOF6EvpINEiZwEtggdqllvBx5g0VUE1pyvf+f19EqaJfwzK1yHtcwG0r+L7C2Pk36XL14eCKVJ0ddPErQC
+  template:
+    metadata:
+      name: finance-read-token
+      namespace: finance
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: finance-read-token
+  namespace: monitoring
+spec:
+  encryptedData:
+    token: AgBlbEr1Api9gzeGro2UWdMQaj5Z+Qrk/7Bw7kHg/JlXOfCRvGYvlA69qw0Q6OsxB6tcviWl5e+KPcLa9eV/38HoUZzHEs7Qz+WF9D6L1asGU9+cz7lr+NUekAhZvPxs6SY6CImBRA8J5liQkkGoSp8sqie/hkQI8UtXNEHwbfPq9ePmhCRC+5GWtGYOwUB4XLx/sZg6uK9p/9cW1mQxQndAf0i6HpZN3qOOCyPE5sYsVi0L1+auwjGnoIlfwKWk/0xdMP7CaV511JbzpnQFZst0VElxOqJ5KB9XpmwoJAOGKOeArnyxW5UXfb/u6Sj8SHRt4hbV3E96MP58kPWwmao0O3pEGkMj3EzpObK/vfVciZfx4xANSTyC4paPI0WDNEGkEFaGNkYOMD5zcH1IwJVGkFBXsKp6gsL72Ul0H+A+eTO7pncJ2PvL7gxKnXZlgJQHY70cAG8B82PkKnGmxD7/zFd5TWXN77D4uYXmAhugiGqdpz2yLimbkE9SpocKk6O9CFAGNohTZpQyIpMIz7jEMTuVeTJIN8ioYJ2xR506/dipXe08PVj9AEPXzQcHx/0wcESny9eCDPxzAX1nzSCCpHs7Wl7V5s6OWC9gd9mteNLJTWXQGpBOk7WhGlrY6yMziya7BZZuaCZIRYMnchhOe1LM4eBvAAJhyjRugJdkLw4o9Eeksb+yvE5SLQUudZrA7YQV3Tdg2j37u3KGEDvJy6YXX8atzFWNQQLeRLx0FCC0Esmxofe25CydqsXHpeQAEgHNvJv22PsMWemohzEK
+  template:
+    metadata:
+      name: finance-read-token
+      namespace: monitoring

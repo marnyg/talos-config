@@ -354,6 +354,13 @@ spec:
                 name: health-read-token
                 key: token
                 optional: true
+            # The same for the bank record's read side
+            # (k8s/apps/finance/read.yaml).
+            FINANCE_READ_TOKEN:
+              secretKeyRef:
+                name: finance-read-token
+                key: token
+                optional: true
           persistence:
             enabled: true
             type: pvc

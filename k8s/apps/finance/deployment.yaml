@@ -1,0 +1,212 @@
+# Finance: the append-only record of what SpareBank 1 reports about the
+# owner's accounts (finance/, spike z7jp), and the ledger read from it.
+# One static Go binary in two modes, one small volume. Data-plane state
+# under invariant 2's exception: payload, backed up with the volume,
+# nothing the control plane depends on.
+#
+# How a row gets here: every 6 hours the `capture` container trades
+# the refresh token for an access token, GETs the accounts and their
+# transactions from api.sparebank1.no, and appends what it has not
+# seen to /var/lib/finance/log.jsonl. The bank is the only peer; this
+# is the one workload here that holds a bank credential.
+#
+# The credential is two things, kept apart:
+#   sb1-client   the personal client's id and secret. Static, sealed in
+#                git (sb1-client.sealed.yaml).
+#   sb1-token    the current refresh token. The bank replaces it on
+#                every use, so it CANNOT be sealed in git: it is a
+#                plain Secret the owner creates after a BankID login
+#                (README: "Login") and `capture` rewrites through the
+#                API on every run. ArgoCD does not know it exists.
+#                The Role below is the whole of that authority: get and
+#                patch on this one Secret.
+# What the token can do is more than this workload does with it: the
+# bank has no read-only grant, and the same token could move money
+# between the owner's own accounts. The binary has no code that sends
+# anything but a GET to the banking API (finance/sb1.go). Kill switch:
+# delete the personal client at developer.sparebank1.no.
+#
+# Once a year the login expires whatever happens (the bank's 365 days),
+# and capture stops with "needs_login" in /v1/status until the owner
+# logs in again.
+#
+# Reading is the second container, `read` (read.yaml): the same image
+# in another mode, the volume mounted read-only, no bank credential and
+# no ServiceAccount token — the token volume is mounted into `capture`
+# alone. A sidecar rather than its own Deployment because the volume is
+# RWO, as in k8s/apps/health.
+#
+# The volume is `longhorn-encrypted`, so it is in the nightly Tigris
+# backup. Prune=false,Delete=false: the log is the record. 14 years of
+# one person's accounts measured 27 MB, so 1Gi is decades; grow it by
+# raising the request (up only).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: finance
+  namespace: finance
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: finance
+  namespace: finance
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: finance-token
+  namespace: finance
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["sb1-token"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: finance-token
+  namespace: finance
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: finance-token
+subjects:
+  - kind: ServiceAccount
+    name: finance
+    namespace: finance
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: finance
+  namespace: finance
+spec:
+  replicas: 1
+  # RWO volume, one writer of log.jsonl, and one holder of a refresh
+  # token that only works once: no rolling update, never two.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: finance
+  template:
+    metadata:
+      labels:
+        app: finance
+    spec:
+      serviceAccountName: finance
+      # The API token goes to `capture` only, through the projected
+      # volume below.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: capture
+          # finance/build.sh prints this line; bump it here (both
+          # containers) after a rebuild.
+          image: ghcr.io/marnyg/finance:2b54da1@sha256:b0b627c777a6b29d18102e91bac293df96f0a91d75956a51648b6623507e9658
+          args:
+            - capture
+            - -data=/var/lib/finance
+            - -client-id-file=/run/secrets/sb1-client/client_id
+            - -client-secret-file=/run/secrets/sb1-client/client_secret
+            - -token-secret=finance/sb1-token
+            - -every=6h
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/finance
+            - name: sb1-client
+              mountPath: /run/secrets/sb1-client
+              readOnly: true
+            - name: kube-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              # One response is held in memory while it is hashed: 5
+              # years of the busiest account is ~6 MiB of JSON.
+              memory: 256Mi
+        - name: read
+          image: ghcr.io/marnyg/finance:2b54da1@sha256:b0b627c777a6b29d18102e91bac293df96f0a91d75956a51648b6623507e9658
+          args:
+            - read
+            - -data=/var/lib/finance
+            - -listen=:8081
+            - -token-file=/run/secrets/finance-read/token
+          ports:
+            - name: read
+              containerPort: 8081
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/finance
+              readOnly: true
+            - name: read-token
+              mountPath: /run/secrets/finance-read
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              # The whole ledger is held in memory, and a second copy
+              # while a snapshot is built.
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: finance
+        - name: sb1-client
+          secret:
+            secretName: sb1-client
+            # uid 65534 reads it through the fsGroup.
+            defaultMode: 0440
+        - name: read-token
+          secret:
+            secretName: finance-read-token
+            defaultMode: 0440
+        - name: kube-api
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt

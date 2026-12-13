@@ -1,0 +1,6 @@
+# `finance`: the owner's bank record (spike talos-config-z7jp, finance/).
+# Inherits the cluster-wide PSS restricted default.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: finance
