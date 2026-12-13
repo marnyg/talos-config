@@ -97,6 +97,11 @@ personal API into an append-only log (`finance/`) with a read side for
 Grafana and DuckDB. Dashboard and a push into Actual remain. A personal
 workload riding the cluster, not a goal.
 
+**Detour 2026-12-13, done:** Open WebUI (`gsl4`) at
+`chat.gw.mesh.internal` — LLM chat with OpenRouter's models on the
+agents' key, Vaultwarden posture. The first account remains. A
+personal workload riding the cluster, not a goal.
+
 **Detour 2026-12-05, done:** the health archive (spike `ujfj`) — the
 Garmin watch's FIT files via Gadgetbridge + Syncthing into an
 append-only archive (`health/`), and its read side with a Grafana

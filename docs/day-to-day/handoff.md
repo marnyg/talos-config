@@ -3,7 +3,30 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-13): the bank record — `finance/` (spike `z7jp`)
+## Last session (2026-12-13, evening): Open WebUI at `chat.gw.mesh.internal` (`gsl4`)
+
+- **A chat front-end for LLMs, every model through OpenRouter.**
+  `k8s/apps/open-webui/` in namespace `ai`: the standard image
+  (v0.14.0) as uid 1000, one `longhorn-encrypted` volume, the admins
+  gate on the Ingress and the app's own account behind it. The key is
+  the `ai/openrouter` Secret the sandboxed agent already uses — no new
+  secret was sealed. `deployment.yaml`'s header has what was decided
+  and what was checked.
+- Checked by the agent: the pod Ready on w2 as uid 1000; `/health` over
+  http and https through the gateway; the page's WebSocket upgrade
+  through gateway + nginx (101 for both hostnames' origins, 403 for
+  another); the key accepted by OpenRouter from inside the pod; the
+  volume in Longhorn's `backup` group; the Gatus row green. With a
+  dummy key in podman: the first account becomes admin, a second gets
+  403, the model list comes from OpenRouter (466 models).
+- **Not checked: a chat.** The agent did not create the account in the
+  cluster — the first one is the admin and it is the owner's.
+- **The key reports no spend limit at OpenRouter** (`limit: null`),
+  while `k8s/apps/sandbox/agent.yaml` and `sealed-secret.yaml` call the
+  key's limit the only budget an agent has. Chat and agents now draw on
+  the same key; the account's credit balance is the only bound.
+
+## Same day, earlier: the bank record — `finance/` (spike `z7jp`)
 
 - **A new personal workload: the owner's bank data, captured from
   SpareBank 1's personal API.** `finance/` is health's shape with a
@@ -306,6 +329,10 @@
 
 ## Suggested next steps
 
+0. Owner: open `https://chat.gw.mesh.internal` and create the account
+   (the first one is the admin); then pick which of OpenRouter's models
+   the selector shows (Admin Settings → Connections), and decide on a
+   limit for the key or a second key for chat (`gsl4`).
 1. Playground, before anyone else uses it: who may log in, and H3's prompt
    cache; then a way to bring the old gallery into the owner's folder.
 1. Owner: use the playground for a while, edits included; close `e6rx.14`,
