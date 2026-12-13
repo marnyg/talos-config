@@ -62,7 +62,6 @@ spec:
         # a mouthful in every kubectl line and Grafana URL.
         fullnameOverride: kps
         cleanPrometheusOperatorObjectNames: true
-
         defaultRules:
           create: true
           rules:
@@ -82,28 +81,22 @@ spec:
             # real p01 sat at 180 d. Known chart false positive on
             # clusters that mint short-lived credentials.
             KubeClientCertificateExpiration: true
-
         kubeEtcd:
           enabled: true
           service:
             enabled: false
           serviceMonitor:
             enabled: false
-
         kubeProxy:
           enabled: true
-
         kubeControllerManager:
           enabled: true
-
         kubeScheduler:
           enabled: true
-
         # Talos exposes no CoreDNS metrics change; defaults scrape the
         # kube-dns Service on :9153.
         coreDns:
           enabled: true
-
         nodeExporter:
           enabled: true
           operatingSystems:
@@ -127,7 +120,6 @@ spec:
               memory: 32Mi
             limits:
               memory: 128Mi
-
         kube-state-metrics:
           resources:
             requests:
@@ -200,7 +192,6 @@ spec:
                           type: Gauge
                           gauge:
                             path: [status, lastSyncedAt]
-
         prometheusOperator:
           resources:
             requests:
@@ -213,7 +204,6 @@ spec:
           # nothing else trusts it.
           admissionWebhooks:
             enabled: true
-
         prometheus:
           prometheusSpec:
             retention: 15d
@@ -255,7 +245,6 @@ spec:
                         - key: kubernetes.io/hostname
                           operator: NotIn
                           values: [nas1]
-
         alertmanager:
           alertmanagerSpec:
             storage:
@@ -321,7 +310,6 @@ spec:
               - source_matchers: [alertname = InfoInhibitor]
                 target_matchers: [severity = info]
                 equal: [namespace]
-
         grafana:
           enabled: true
           # Subchart, so the parent's override does not reach it; the
