@@ -1,0 +1,1304 @@
+# Grafana "Finance / Bank": what the owner's bank reported, read from
+# the bank record's read side (read.yaml, finance/read.go) through the
+# Infinity datasource `finance`. On top whether the capturer is well
+# and what the accounts hold, then where the money went by the bank's
+# own categories, the ledger itself, and the balances since capture
+# began.
+#
+# Every panel is one GET against /v1/... with the dashboard's time
+# range as ?from=&to= (epoch ms; the read side turns them into days in
+# its own zone). The sums are done there, in øre.
+#
+# Read it for what it is: the categories are the bank's opinion, and a
+# transfer between the owner's own accounts is money out of one and
+# into the other — nothing here nets those out.
+#
+# The JSON is generated — edit dashboard.py next to this file and
+# re-run `python3 dashboard.py`; the Grafana UI is for trying things,
+# not for saving. Sidecar convention: k8s/apps/monitoring/
+# dashboard-topology.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-finance
+  namespace: finance
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: Finance
+data:
+  finance-bank.json: |
+    {
+      "uid": "finance-bank",
+      "title": "Finance / Bank",
+      "tags": [
+        "finance"
+      ],
+      "timezone": "browser",
+      "editable": true,
+      "graphTooltip": 1,
+      "refresh": "",
+      "schemaVersion": 39,
+      "time": {
+        "from": "now-1y",
+        "to": "now"
+      },
+      "timepicker": {
+        "quick_ranges": []
+      },
+      "templating": {
+        "list": []
+      },
+      "panels": [
+        {
+          "type": "row",
+          "title": "Now",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
+          "id": 1
+        },
+        {
+          "type": "stat",
+          "title": "Since the last complete run",
+          "description": "The capturer reads the bank every 6 hours. -1: no complete run yet.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/status",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": []
+              },
+              "columns": [
+                {
+                  "selector": "last_ok_age_hours",
+                  "text": "Hours",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "h",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#73bf69",
+                    "value": null
+                  },
+                  {
+                    "color": "#ff9830",
+                    "value": 7
+                  },
+                  {
+                    "color": "#e24d42",
+                    "value": 13
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 4,
+            "x": 0,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 2
+        },
+        {
+          "type": "stat",
+          "title": "Bank login, days left",
+          "description": "The BankID login behind the capturer ends 365 days after it was made. Log in again before it does: finance/README.md.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/status",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": []
+              },
+              "columns": [
+                {
+                  "selector": "login_days_left",
+                  "text": "Days",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#e24d42",
+                    "value": null
+                  },
+                  {
+                    "color": "#ff9830",
+                    "value": 14
+                  },
+                  {
+                    "color": "#73bf69",
+                    "value": 30
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 4,
+            "x": 4,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 3
+        },
+        {
+          "type": "stat",
+          "title": "Needs a login",
+          "description": "1: the bank refused the refresh token; nothing is captured until the owner logs in.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/status",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": []
+              },
+              "columns": [
+                {
+                  "selector": "needs_login",
+                  "text": "Needs login",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#73bf69",
+                    "value": null
+                  },
+                  {
+                    "color": "#e24d42",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 3,
+            "x": 8,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 4
+        },
+        {
+          "type": "stat",
+          "title": "Rows",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/status",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": []
+              },
+              "columns": [
+                {
+                  "selector": "transactions",
+                  "text": "Rows",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#5794f2",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 3,
+            "x": 11,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 5
+        },
+        {
+          "type": "stat",
+          "title": "Pending",
+          "description": "Rows the bank has not booked yet. They are replaced on every run.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/status",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": []
+              },
+              "columns": [
+                {
+                  "selector": "pending",
+                  "text": "Pending",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "color": {
+                "mode": "thresholds"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "#5794f2",
+                    "value": null
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none",
+            "textMode": "value",
+            "justifyMode": "center"
+          },
+          "gridPos": {
+            "h": 5,
+            "w": 2,
+            "x": 14,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 6
+        },
+        {
+          "type": "table",
+          "title": "Accounts",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/accounts",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": []
+              },
+              "columns": [
+                {
+                  "selector": "account",
+                  "text": "Account",
+                  "type": "string"
+                },
+                {
+                  "selector": "type",
+                  "text": "Type",
+                  "type": "string"
+                },
+                {
+                  "selector": "balance",
+                  "text": "Balance",
+                  "type": "number"
+                },
+                {
+                  "selector": "available",
+                  "text": "Available",
+                  "type": "number"
+                },
+                {
+                  "selector": "as_of",
+                  "text": "As of",
+                  "type": "timestamp"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "filterable": false
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Balance"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "currencyNOK"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Available"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "currencyNOK"
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "sortBy": []
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Account": 0,
+                  "Type": 1,
+                  "Balance": 2,
+                  "Available": 3,
+                  "As of": 4
+                }
+              }
+            }
+          ],
+          "gridPos": {
+            "h": 5,
+            "w": 8,
+            "x": 16,
+            "y": 1
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 7
+        },
+        {
+          "type": "row",
+          "title": "Where it went",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 6
+          },
+          "id": 8
+        },
+        {
+          "type": "timeseries",
+          "title": "Out per month, by the bank's category",
+          "description": "Money leaving the accounts, summed per calendar month. A transfer to the owner's own savings is money out here too.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/months",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "wide",
+                    "value": "out"
+                  },
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": []
+            }
+          ],
+          "transformations": [
+            {
+              "id": "convertFieldType",
+              "options": {
+                "fields": {},
+                "conversions": [
+                  {
+                    "targetField": "t",
+                    "destinationType": "time"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "month": true
+                },
+                "renameByName": {
+                  "t": "Time"
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyNOK",
+              "decimals": 0,
+              "custom": {
+                "drawStyle": "bars",
+                "lineWidth": 1,
+                "fillOpacity": 80,
+                "showPoints": "never",
+                "spanNulls": true,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "right",
+              "showLegend": true,
+              "calcs": [
+                "sum"
+              ],
+              "sortBy": "Total",
+              "sortDesc": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "gridPos": {
+            "h": 11,
+            "w": 16,
+            "x": 0,
+            "y": 7
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 9
+        },
+        {
+          "type": "table",
+          "title": "By category, in the range",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/categories",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "category",
+                  "text": "Category",
+                  "type": "string"
+                },
+                {
+                  "selector": "out",
+                  "text": "Out",
+                  "type": "number"
+                },
+                {
+                  "selector": "in",
+                  "text": "In",
+                  "type": "number"
+                },
+                {
+                  "selector": "net",
+                  "text": "Net",
+                  "type": "number"
+                },
+                {
+                  "selector": "count",
+                  "text": "Rows",
+                  "type": "number"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "filterable": false
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Out"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "currencyNOK"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "gauge",
+                      "mode": "basic",
+                      "valueDisplayMode": "text"
+                    }
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "#ff9830"
+                    }
+                  },
+                  {
+                    "id": "min",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "In"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "currencyNOK"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Net"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "currencyNOK"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "sortBy": [
+              {
+                "displayName": "Out",
+                "desc": true
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Category": 0,
+                  "Out": 1,
+                  "In": 2,
+                  "Net": 3,
+                  "Rows": 4
+                }
+              }
+            }
+          ],
+          "gridPos": {
+            "h": 11,
+            "w": 8,
+            "x": 16,
+            "y": 7
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 10
+        },
+        {
+          "type": "timeseries",
+          "title": "In per month, by the bank's category",
+          "description": "",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/months",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "wide",
+                    "value": "in"
+                  },
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": []
+            }
+          ],
+          "transformations": [
+            {
+              "id": "convertFieldType",
+              "options": {
+                "fields": {},
+                "conversions": [
+                  {
+                    "targetField": "t",
+                    "destinationType": "time"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "month": true
+                },
+                "renameByName": {
+                  "t": "Time"
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyNOK",
+              "decimals": 0,
+              "custom": {
+                "drawStyle": "bars",
+                "lineWidth": 1,
+                "fillOpacity": 80,
+                "showPoints": "never",
+                "spanNulls": true,
+                "lineInterpolation": "linear",
+                "stacking": {
+                  "mode": "normal",
+                  "group": "A"
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "right",
+              "showLegend": true,
+              "calcs": [
+                "sum"
+              ],
+              "sortBy": "Total",
+              "sortDesc": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 18
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 11
+        },
+        {
+          "type": "row",
+          "title": "Ledger",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 26
+          },
+          "id": 12
+        },
+        {
+          "type": "table",
+          "title": "Transactions",
+          "description": "Every row the bank reports for the range, newest first. The column headers filter.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/transactions",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "from",
+                    "value": "${__from}"
+                  },
+                  {
+                    "key": "to",
+                    "value": "${__to}"
+                  }
+                ]
+              },
+              "columns": [
+                {
+                  "selector": "date",
+                  "text": "Day",
+                  "type": "string"
+                },
+                {
+                  "selector": "account",
+                  "text": "Account",
+                  "type": "string"
+                },
+                {
+                  "selector": "text",
+                  "text": "Text",
+                  "type": "string"
+                },
+                {
+                  "selector": "amount",
+                  "text": "Amount",
+                  "type": "number"
+                },
+                {
+                  "selector": "category",
+                  "text": "Category",
+                  "type": "string"
+                },
+                {
+                  "selector": "subcategory",
+                  "text": "Subcategory",
+                  "type": "string"
+                },
+                {
+                  "selector": "type",
+                  "text": "Type",
+                  "type": "string"
+                },
+                {
+                  "selector": "counterparty",
+                  "text": "Counterparty",
+                  "type": "string"
+                },
+                {
+                  "selector": "message",
+                  "text": "Message",
+                  "type": "string"
+                },
+                {
+                  "selector": "status",
+                  "text": "Status",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "align": "auto",
+                "filterable": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Amount"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "currencyNOK"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "thresholds"
+                    }
+                  },
+                  {
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "#e24d42",
+                          "value": null
+                        },
+                        {
+                          "color": "#73bf69",
+                          "value": 0
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Text"
+                },
+                "properties": [
+                  {
+                    "id": "custom.minWidth",
+                    "value": 260
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "sortBy": [
+              {
+                "displayName": "Day",
+                "desc": true
+              }
+            ]
+          },
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "Day": 0,
+                  "Account": 1,
+                  "Text": 2,
+                  "Amount": 3,
+                  "Category": 4,
+                  "Subcategory": 5,
+                  "Type": 6,
+                  "Counterparty": 7,
+                  "Message": 8,
+                  "Status": 9
+                }
+              }
+            }
+          ],
+          "gridPos": {
+            "h": 16,
+            "w": 24,
+            "x": 0,
+            "y": 27
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 13
+        },
+        {
+          "type": "row",
+          "title": "Balances",
+          "collapsed": false,
+          "gridPos": {
+            "h": 1,
+            "w": 24,
+            "x": 0,
+            "y": 43
+          },
+          "id": 14
+        },
+        {
+          "type": "timeseries",
+          "title": "Balance per account",
+          "description": "The bank reports the current balance only, so this begins with the first capture: one reading per run in which a balance moved.",
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "yesoreyeram-infinity-datasource",
+                "uid": "finance"
+              },
+              "type": "json",
+              "source": "url",
+              "format": "table",
+              "parser": "backend",
+              "url": "/v1/balances",
+              "root_selector": "",
+              "url_options": {
+                "method": "GET",
+                "data": "",
+                "params": [
+                  {
+                    "key": "wide",
+                    "value": "1"
+                  }
+                ]
+              },
+              "columns": []
+            }
+          ],
+          "transformations": [
+            {
+              "id": "convertFieldType",
+              "options": {
+                "fields": {},
+                "conversions": [
+                  {
+                    "targetField": "t",
+                    "destinationType": "time"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "month": true
+                },
+                "renameByName": {
+                  "t": "Time"
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "currencyNOK",
+              "decimals": 0,
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 0,
+                "showPoints": "never",
+                "spanNulls": true,
+                "lineInterpolation": "stepAfter",
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "right",
+              "showLegend": true,
+              "calcs": [
+                "lastNotNull"
+              ],
+              "sortBy": "Last *",
+              "sortDesc": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 44
+          },
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finance"
+          },
+          "id": 15
+        }
+      ]
+    }

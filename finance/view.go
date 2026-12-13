@@ -20,6 +20,7 @@ type Tx struct {
 	ID           string   `json:"id"`  // short hash of the observation this row comes from
 	Ref          string   `json:"ref"` // the bank's nonUniqueId; empty on a pending row
 	Date         string   `json:"date"`
+	T            int64    `json:"t"` // Date's midnight, epoch ms: what a chart wants
 	Account      string   `json:"account"`
 	AccountType  string   `json:"account_type"`
 	Amount       float64  `json:"amount"`
@@ -63,6 +64,7 @@ type Account struct {
 // current one only, so this series starts with the first capture.
 type Balance struct {
 	Time      string   `json:"time"`
+	T         int64    `json:"t"`
 	Account   string   `json:"account"`
 	Balance   *float64 `json:"balance"`
 	Available *float64 `json:"available"`
@@ -150,7 +152,7 @@ func (v *view) apply(r Record) {
 		}
 		v.accounts[r.Account] = acct
 		v.bySum[short(r.SHA256)] = r.Account
-		v.balances = append(v.balances, Balance{Time: at, Account: a.Name, Balance: acct.Balance, Available: acct.Available})
+		v.balances = append(v.balances, Balance{Time: at, T: r.At.UnixMilli(), Account: a.Name, Balance: acct.Balance, Available: acct.Available})
 	case kindTransaction:
 		if t := v.parse(r.Raw); t != nil {
 			t.ID, t.account, t.FirstSeen = short(r.SHA256), r.Account, r.At.Format(time.RFC3339)
@@ -216,7 +218,7 @@ func (v *view) parse(raw json.RawMessage) *Tx {
 		return nil
 	}
 	tx := &Tx{
-		Date:     time.UnixMilli(*t.Date).In(v.loc).Format(dateLayout),
+		Date: time.UnixMilli(*t.Date).In(v.loc).Format(dateLayout), T: *t.Date,
 		Currency: t.CurrencyCode, Status: "booked", Text: t.CleanedDescription, Description: t.Description,
 		Type: t.TypeText, TypeCode: t.TypeCode, Counterparty: t.RemoteAccountName, Message: t.KidOrMessage,
 		Foreign: number(t.CurrencyAmount), MCC: t.Mcc,

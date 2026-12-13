@@ -26,9 +26,9 @@ files on tmpfs (they are in the bank's developer portal):
 d=$XDG_RUNTIME_DIR/sb1; mkdir -p -m 700 $d      # tmpfs: gone at logout
 go run ./finance login -client-id-file $d/client_id \
   -client-secret-file $d/client_secret -token-file $d/refresh_token
+kubectl -n finance delete secret sb1-token --ignore-not-found
 kubectl -n finance create secret generic sb1-token \
-  --from-file=refresh_token=$d/refresh_token --dry-run=client -o yaml \
-  | kubectl apply -f -
+  --from-file=refresh_token=$d/refresh_token        # not `apply`: it would keep a copy in an annotation
 rm $d/refresh_token                               # the cluster's copy is the only one now
 kubectl -n finance rollout restart deploy/finance # run now, not in up to 15 min
 ```
@@ -38,7 +38,8 @@ dead — and using a copy elsewhere kills the capturer's.
 
 ## Looking at it
 
-Grafana: datasource `Finance` (Infinity), paths below. From a laptop:
+Grafana: dashboard "Finance / Bank" (`k8s/apps/finance/dashboard.py`),
+datasource `Finance` (Infinity), paths below. From a laptop:
 
 ```sh
 kubectl -n finance port-forward svc/finance-read 8081 &
@@ -52,10 +53,14 @@ duckdb -c "select strftime(date::date, '%Y') y, category, round(sum(amount)) kr
 | path | what |
 |---|---|
 | `/v1/transactions?from=&to=&account=&status=&format=ndjson` | the ledger, newest first; days are `YYYY-MM-DD`, `account` is the account's name |
-| `/v1/months?from=&to=&account=` | per calendar month and bank category: `out`, `in`, `net`, `count` |
+| `/v1/months?from=&to=&account=` | per calendar month and bank category: `out`, `in`, `net`, `count`; `&wide=out\|in\|net` gives one object per month with a field per category |
+| `/v1/categories?from=&to=&account=` | the same per category over the whole range |
 | `/v1/accounts` | accounts as last listed, with balance |
-| `/v1/balances?account=` | every balance reading since the first run |
+| `/v1/balances?account=` | every balance reading since the first run (`&wide=1`: a field per account) |
 | `/v1/status` | the capturer's last run, `needs_login`, `login_until`; ledger counts |
+| `/capturez` | no token: 200 `ok`, or 503 and why the capturer needs the owner (login refused or about to expire, no complete run in 13 h). Says nothing of the ledger |
+
+`from` and `to` are days or epoch milliseconds (Grafana's `${__from}`).
 
 `ledger.ndjson` is your bank statement in the clear. Keep it off disks
 that are synced or backed up in the clear.
@@ -96,9 +101,16 @@ Measured 2026-12-13 with a real personal client (notes on spike
 - The ledger had no reference twice, 13 pending rows (two of them
   identical: two rows), and a bank category on every row.
 
-Not checked: a run in the cluster (the Secret store against a real API
-server), a pending row turning booked, a rotation of the year-long
-login, and anything the bank does differently for another customer.
+- **The token store against the cluster's API server**, from a laptop
+  with a token for the workload's own ServiceAccount: load, patch,
+  load; reading another Secret in the namespace is refused.
+- Every query of the dashboard against the read side over that log:
+  the fields each panel selects are there. The dashboard has not been
+  seen drawn.
+
+Not checked: a run in the cluster, a pending row turning booked, a
+rotation of the year-long login, and anything the bank does differently
+for another customer.
 
 ## Tests
 

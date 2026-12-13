@@ -563,6 +563,30 @@ func TestKubeStoreReadsAndPatchesOneSecret(t *testing.T) {
 	}
 }
 
+func TestCaptureHealthSaysWhenTheOwnerIsNeeded(t *testing.T) {
+	now := testNow
+	ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
+	in := func(d time.Duration) *time.Time { t := now.Add(d); return &t }
+	for _, c := range []struct {
+		st   Status
+		ok   bool
+		want string
+	}{
+		{Status{}, true, "no run"},
+		{Status{LastRun: ago(time.Hour), LastOK: ago(time.Hour), LoginUntil: in(300 * 24 * time.Hour)}, true, "ok"},
+		{Status{LastRun: ago(time.Hour), Error: "x"}, false, "no complete run"},
+		{Status{LastRun: ago(time.Hour), LastOK: ago(14 * time.Hour)}, false, "no complete run"},
+		{Status{LastRun: ago(time.Hour), LastOK: ago(20 * time.Hour), NeedsLogin: true}, false, "BankID"},
+		{Status{LastRun: ago(time.Hour), LastOK: ago(time.Hour), TokenUnsaved: true}, false, "not saved"},
+		{Status{LastRun: ago(time.Hour), LastOK: ago(time.Hour), LoginUntil: in(10*24*time.Hour + time.Hour)}, false, "expires in 10 days"},
+	} {
+		ok, why := captureHealth(c.st, now, 13*time.Hour, 14*24*time.Hour)
+		if ok != c.ok || !strings.Contains(why, c.want) {
+			t.Errorf("%+v: %v %q, want %v %q", c.st, ok, why, c.ok, c.want)
+		}
+	}
+}
+
 func TestFileStoreIsPrivateAndAtomic(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "token")
 	s := fileStore{p}
@@ -595,7 +619,7 @@ func TestReadSideWantsTheTokenAndSumsMonths(t *testing.T) {
 	if err := rd.refresh(); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(rd.handler("s3cret"))
+	srv := httptest.NewServer(rd.handler("s3cret", 13*time.Hour, 14*24*time.Hour))
 	defer srv.Close()
 	get := func(path, token string) (int, string) {
 		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
@@ -622,10 +646,29 @@ func TestReadSideWantsTheTokenAndSumsMonths(t *testing.T) {
 		}
 	}
 	_, body := get("/v1/months?from=2026-11-01&to=2026-11-30", "s3cret")
-	var ms []Month
-	json.Unmarshal([]byte(body), &ms)
-	if len(ms) != 1 || ms[0].Month != "2026-11" || ms[0].Out != 0.3 || ms[0].In != 30000 || ms[0].Net != 29999.7 || ms[0].Count != 3 {
+	var mo []Month
+	json.Unmarshal([]byte(body), &mo)
+	if len(mo) != 1 || mo[0].Month != "2026-11" || mo[0].Out != 0.3 || mo[0].In != 30000 || mo[0].Net != 29999.7 || mo[0].Count != 3 || mo[0].T != ms("2026-11-01") {
 		t.Errorf("months: %s", body)
+	}
+	// Grafana sends its time range as epoch milliseconds.
+	_, body = get(fmt.Sprintf("/v1/months?wide=out&from=%d&to=%d", ms("2026-11-01"), ms("2026-12-13")+3600_000), "s3cret")
+	var w []map[string]any
+	json.Unmarshal([]byte(body), &w)
+	if len(w) != 2 || w[0]["Dagligvarer"] != 0.3 || w[1]["Dagligvarer"] != 165.5 || w[0]["t"] != float64(ms("2026-11-01")) {
+		t.Errorf("wide months: %s", body)
+	}
+	_, body = get("/v1/categories", "s3cret")
+	if !strings.Contains(body, `"out":165.8`) || strings.Count(body, "month") != 1 {
+		t.Errorf("categories: %s", body)
+	}
+	_, body = get("/v1/balances?wide=1", "s3cret")
+	if !strings.Contains(body, `"Brukskonto":1000.5`) {
+		t.Errorf("wide balances: %s", body)
+	}
+	// The status page's check: no token, and nothing of the ledger.
+	if code, body := get("/capturez", ""); code != 503 || !strings.Contains(body, "BankID") || strings.Contains(body, "KIWI") {
+		t.Errorf("capturez with a refused token: %d %q", code, body)
 	}
 	_, body = get("/v1/transactions?status=pending&format=ndjson", "s3cret")
 	if strings.Count(body, "\n") != 1 || !strings.Contains(body, `"text":"Kaffe"`) || !strings.Contains(body, `"account":"Brukskonto"`) {

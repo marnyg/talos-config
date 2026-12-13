@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -66,6 +69,7 @@ func (r *reader) refresh() error {
 // Month is one category's sums in one calendar month.
 type Month struct {
 	Month        string  `json:"month"`
+	T            int64   `json:"t"` // the month's first midnight, epoch ms
 	Category     string  `json:"category"`
 	CategoryCode string  `json:"category_code"`
 	Out          float64 `json:"out"` // money leaving, as a positive number
@@ -74,16 +78,25 @@ type Month struct {
 	Count        int     `json:"count"`
 }
 
+// dayOf reads a from/to parameter: a day, or epoch milliseconds (what
+// Grafana's ${__from} is), which is the day it falls on.
+func dayOf(s string, loc *time.Location) string {
+	if ms, err := strconv.ParseInt(s, 10, 64); err == nil && len(s) > 8 {
+		return time.UnixMilli(ms).In(loc).Format(dateLayout)
+	}
+	return s
+}
+
 // filter picks the rows a request asks for: from/to (days, included),
 // account (its name) and status.
-func filter(txs []Tx, q map[string][]string) []Tx {
+func filter(txs []Tx, q map[string][]string, loc *time.Location) []Tx {
 	get := func(k string) string {
 		if v := q[k]; len(v) > 0 {
 			return v[0]
 		}
 		return ""
 	}
-	from, to, account, status := get("from"), get("to"), get("account"), get("status")
+	from, to, account, status := dayOf(get("from"), loc), dayOf(get("to"), loc), get("account"), get("status")
 	out := make([]Tx, 0, len(txs))
 	for _, t := range txs {
 		if (from != "" && t.Date < from) || (to != "" && t.Date > to) ||
@@ -95,7 +108,12 @@ func filter(txs []Tx, q map[string][]string) []Tx {
 	return out
 }
 
-func months(txs []Tx) []Month {
+// noCategory is what a row the bank did not classify is filed under.
+const noCategory = "(ingen kategori)"
+
+// months sums the rows per calendar month and bank category; with
+// byMonth false, per category over all of them.
+func months(txs []Tx, loc *time.Location, byMonth bool) []Month {
 	type key struct{ month, code string }
 	type sum struct {
 		label          string
@@ -104,9 +122,15 @@ func months(txs []Tx) []Month {
 	sums := map[key]*sum{}
 	for _, t := range txs {
 		k := key{t.Date[:7], t.CategoryCode}
+		if !byMonth {
+			k.month = ""
+		}
 		s := sums[k]
 		if s == nil {
 			s = &sum{label: t.Category}
+			if s.label == "" {
+				s.label = noCategory
+			}
 			sums[k] = s
 		}
 		if t.ore < 0 {
@@ -118,21 +142,98 @@ func months(txs []Tx) []Month {
 	}
 	out := make([]Month, 0, len(sums))
 	for k, s := range sums {
+		var t int64
+		if first, err := time.ParseInLocation("2006-01", k.month, loc); err == nil {
+			t = first.UnixMilli()
+		}
 		out = append(out, Month{
-			Month: k.month, Category: s.label, CategoryCode: k.code,
+			Month: k.month, T: t, Category: s.label, CategoryCode: k.code,
 			Out: float64(s.out) / 100, In: float64(s.in) / 100, Net: float64(s.in-s.out) / 100, Count: int(s.count),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Month != out[j].Month {
+		switch {
+		case out[i].Month != out[j].Month:
 			return out[i].Month < out[j].Month
+		case !byMonth && out[i].Out != out[j].Out:
+			return out[i].Out > out[j].Out
 		}
 		return out[i].CategoryCode < out[j].CategoryCode
 	})
 	return out
 }
 
-func (r *reader) handler(token string) http.Handler {
+// wide turns the months into one object per month with a field per
+// category — every category in every month, so a chart can stack them
+// without being told their names. which is out, in or net.
+func wide(ms []Month, which string) []map[string]any {
+	names := map[string]bool{}
+	for _, m := range ms {
+		names[m.Category] = true
+	}
+	var out []map[string]any
+	for _, m := range ms {
+		if len(out) == 0 || out[len(out)-1]["month"] != m.Month {
+			row := map[string]any{"month": m.Month, "t": m.T}
+			for n := range names {
+				row[n] = 0.0
+			}
+			out = append(out, row)
+		}
+		v := m.Out
+		switch which {
+		case "in":
+			v = m.In
+		case "net":
+			v = m.Net
+		}
+		out[len(out)-1][m.Category] = v
+	}
+	return out
+}
+
+// wideBalances is the balance readings as one object per reading time
+// with a field per account, each carrying its last known balance.
+func wideBalances(bs []Balance) []map[string]any {
+	last := map[string]float64{}
+	var out []map[string]any
+	for _, b := range bs {
+		if b.Balance == nil {
+			continue
+		}
+		last[b.Account] = *b.Balance
+		if len(out) == 0 || out[len(out)-1]["t"] != b.T {
+			out = append(out, map[string]any{"t": b.T})
+		}
+		for k, v := range last {
+			out[len(out)-1][k] = v
+		}
+	}
+	return out
+}
+
+// captureHealth says whether the capturer needs the owner: in words,
+// with nothing of the ledger in them. It is what /capturez answers,
+// without a token, for the status page.
+func captureHealth(st Status, now time.Time, stale, warn time.Duration) (bool, string) {
+	switch {
+	case st.NeedsLogin:
+		return false, "the bank refused the refresh token: a BankID login is needed (finance/README.md)"
+	case st.TokenUnsaved:
+		return false, "the current refresh token is not saved: do not restart the pod, fix the Secret store"
+	case st.LastRun == nil:
+		// The first walk takes a quarter of an hour and is not a fault.
+		return true, "no run has finished yet"
+	case st.LastOK == nil || now.Sub(*st.LastOK) > stale:
+		return false, "no complete run for more than " + stale.String()
+	case st.LoginUntil != nil && st.LoginUntil.Sub(now) < warn:
+		return false, fmt.Sprintf("the bank login expires in %d days: log in again (finance/README.md)", int(st.LoginUntil.Sub(now).Hours()/24))
+	}
+	return true, "ok"
+}
+
+func (r *reader) handler(token string, stale, warn time.Duration) http.Handler {
+	loc := r.v.loc
 	mux := http.NewServeMux()
 	write := func(w http.ResponseWriter, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -148,13 +249,32 @@ func (r *reader) handler(token string) http.Handler {
 				pending++
 			}
 		}
+		st := readStatus(r.dir)
+		// The same as numbers, for a panel: -1 where there is none.
+		age, left, login := -1.0, -1.0, 0
+		if st.LastOK != nil {
+			age = math.Round(time.Since(*st.LastOK).Hours()*10) / 10
+		}
+		if st.LoginUntil != nil {
+			left = math.Floor(time.Until(*st.LoginUntil).Hours() / 24)
+		}
+		if st.NeedsLogin {
+			login = 1
+		}
 		write(w, map[string]any{
-			"capture":      readStatus(r.dir),
+			"capture": st, "last_ok_age_hours": age, "login_days_left": left, "needs_login": login,
 			"transactions": len(s.Txs), "pending": pending, "accounts": len(s.Accounts),
 			"observations": s.Observed, "log_lines": s.Lines, "last_complete_read": s.LastTx, "built": s.Built.UTC().Truncate(time.Second),
 		})
 	})
 	mux.HandleFunc("GET /v1/accounts", func(w http.ResponseWriter, _ *http.Request) { write(w, r.cur.Load().Accounts) })
+	mux.HandleFunc("GET /capturez", func(w http.ResponseWriter, _ *http.Request) {
+		ok, why := captureHealth(readStatus(r.dir), time.Now(), stale, warn)
+		if !ok {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		w.Write([]byte(why + "\n"))
+	})
 	mux.HandleFunc("GET /v1/balances", func(w http.ResponseWriter, req *http.Request) {
 		account := req.URL.Query().Get("account")
 		out := []Balance{}
@@ -163,13 +283,17 @@ func (r *reader) handler(token string) http.Handler {
 				out = append(out, b)
 			}
 		}
+		if req.URL.Query().Get("wide") != "" {
+			write(w, wideBalances(out))
+			return
+		}
 		write(w, out)
 	})
 	// The ledger. ?format=ndjson gives one row a line, which is what
 	// DuckDB and jq want; the default is one array, which is what
 	// Grafana's Infinity wants.
 	mux.HandleFunc("GET /v1/transactions", func(w http.ResponseWriter, req *http.Request) {
-		txs := filter(r.cur.Load().Txs, req.URL.Query())
+		txs := filter(r.cur.Load().Txs, req.URL.Query(), loc)
 		if req.URL.Query().Get("format") != "ndjson" {
 			write(w, txs)
 			return
@@ -181,8 +305,17 @@ func (r *reader) handler(token string) http.Handler {
 			enc.Encode(t)
 		}
 	})
+	// ?wide=out|in|net: one object per month, a field per category.
 	mux.HandleFunc("GET /v1/months", func(w http.ResponseWriter, req *http.Request) {
-		write(w, months(filter(r.cur.Load().Txs, req.URL.Query())))
+		ms := months(filter(r.cur.Load().Txs, req.URL.Query(), loc), loc, true)
+		if which := req.URL.Query().Get("wide"); which != "" {
+			write(w, wide(ms, which))
+			return
+		}
+		write(w, ms)
+	})
+	mux.HandleFunc("GET /v1/categories", func(w http.ResponseWriter, req *http.Request) {
+		write(w, months(filter(r.cur.Load().Txs, req.URL.Query(), loc), loc, false))
 	})
 	if token == "" {
 		return mux
@@ -209,6 +342,8 @@ func readCmd(args []string) error {
 	tokenFile := fs.String("token-file", "", "file holding the bearer token every /v1 request must carry")
 	open := fs.Bool("open", false, "serve without a token (local use)")
 	poll := fs.Duration("poll", 30*time.Second, "how often to look for new lines")
+	stale := fs.Duration("stale", 13*time.Hour, "/capturez fails when the last complete run is older than this")
+	warn := fs.Duration("login-warn", 14*24*time.Hour, "/capturez fails when the bank login has less than this left")
 	fs.Parse(args)
 	if *data == "" {
 		return errors.New("read: -data is required")
@@ -232,7 +367,7 @@ func readCmd(args []string) error {
 	if err := r.refresh(); err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: *listen, Handler: r.handler(token), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *listen, Handler: r.handler(token, *stale, *warn), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go func() {
