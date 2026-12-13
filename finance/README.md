@@ -158,7 +158,9 @@ Measured 2026-12-13 with a real personal client (notes on spike
   apart). Then the real ledger into the owner's new, empty budget from
   a laptop: 4 accounts, 2494 rows, 43 transfers; a second run from a
   fresh download of the budget, and a third with the nix-built binary,
-  added nothing. The agent did not look at the budget in the app.
+  added nothing. A Job made from the CronJob in the cluster then did
+  the same: nothing to add, 4 of 4 balances equal to the bank's. The
+  agent did not look at the budget in the app.
 
 Not checked: a pending row turning booked, the second and later runs in
 the cluster, a rotation of the year-long login, and anything the bank

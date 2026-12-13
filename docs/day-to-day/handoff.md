@@ -39,10 +39,10 @@
   (JavaScript on `@actual-app/api`, pinned to the server's 26.10.0),
   CronJob `actual-push` in `finance`. The owner's budget "My Finances"
   was filled from a laptop on 2026-12-13: 4 accounts, 2494 rows from
-  2023-12-01, 43 own-account payments as transfers. **The CronJob is
-  suspended** until `ghcr.io/marnyg/actual-push` is made public; until
-  then the budget does not follow the bank. `finance/README.md`, "Into
-  Actual Budget".
+  2023-12-01, 43 own-account payments as transfers. The CronJob runs
+  hourly since the same day (a first Job in the cluster added nothing
+  and found 4 of 4 balances equal). The owner has not yet said how the
+  budget looks in the app. `finance/README.md`, "Into Actual Budget".
 
 ## Session before (2026-12-09): the playground's users are wallet keys, what they make is sealed (`e6rx.25`)
 
