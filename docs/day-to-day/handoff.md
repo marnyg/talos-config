@@ -3,7 +3,31 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-09): the playground's users are wallet keys, what they make is sealed (`e6rx.25`)
+## Last session (2026-12-13): the bank record — `finance/` (spike `z7jp`)
+
+- **A new personal workload: the owner's bank data, captured from
+  SpareBank 1's personal API.** `finance/` is health's shape with a
+  credential: `capture` (every 6 h, GET only) appends what the bank
+  returns to an append-only `log.jsonl`; `read` beside it serves the
+  ledger to Grafana (datasource `Finance`) and as NDJSON. Scope docs:
+  `finance/docs/desired-state/domain-model.md`, its ADR-0001,
+  `finance/README.md` (login, pulling the ledger, what is known about
+  the bank's API). Manifests: `k8s/apps/finance/`.
+- **The bank's API was measured with a real client before anything was
+  built** (notes on `z7jp`): the refresh token rotates on every use (60 d
+  idle, 365 d absolute, no scopes — it could move money between the
+  owner's accounts); a transaction's `id` changes on every call while
+  `nonUniqueId` is stable; 5 years a request, ~14 years of history;
+  20 calls then one a minute.
+- **The refresh token is a Secret the capturer rewrites**
+  (`finance/sb1-token`, not in git, not ArgoCD's) — the owner's choice
+  over a volume. The ledger is readable through Grafana by any pod, as
+  health's series are; the owner accepted that for this data.
+- Checked: `go test` against a fake bank with the measured behaviour;
+  a full walk of the owner's four accounts from a laptop (`finance/README.md`,
+  "How it was checked").
+
+## Session before (2026-12-09): the playground's users are wallet keys, what they make is sealed (`e6rx.25`)
 
 - **The MAX playground is per user, and stores only ciphertext.** The page
   has MetaMask sign one fixed message and derives an X25519 key from the
@@ -199,6 +223,20 @@
   are not served.
 
 ## Loose threads
+
+- **finance: root invariant 2 asks that a second API-state carve-out be
+  argued, not copied** (the first is `vmpower`'s `runStrategy`).
+  `sb1-token` is one: state a workload writes into the kube API that git
+  cannot restore. Argued in finance ADR-0001; the root invariant's text
+  is not amended — the owner's call. Invariant 8 likewise says nothing
+  about cluster Secrets.
+- finance: once a year the capturer stops with `needs_login` until the
+  owner does a BankID login (`finance/README.md`). Nothing alerts on it
+  yet (no Gatus check, no dashboard). Whether the bank honours the
+  previous refresh token after a rotation is untested; a crash between
+  a refresh and its save costs a login.
+- finance: no dashboard and no push into Actual yet; the ledger's
+  categories are the bank's.
 
 - health: own pages (sleep stages, activity maps) are the second half
   of `psv6`'s ask — the JSON API is shaped for them; nothing built.

@@ -1,0 +1,108 @@
+# finance
+
+The owner's bank record: what SpareBank 1's personal API reports about
+the owner's accounts, kept append-only, and the ledger read from it.
+What the words mean and what must hold: `docs/desired-state/domain-model.md`.
+Why the credential lives where it does: `docs/technical/adrs/0001-…`.
+Deployed from `k8s/apps/finance/`.
+
+```
+finance capture   the bank → log.jsonl          (holds the credential, GET only)
+finance read      log.jsonl → the ledger, JSON  (no credential, read-only volume)
+finance login     BankID → a refresh token      (the owner, once a year)
+```
+
+## Login (once a year, and whenever /v1/status says `needs_login`)
+
+The bank's login expires 365 days after it was made, and the refresh
+token dies if it goes 60 days unused. Either way the capturer stops and
+says so; nothing is lost: the first run after a login reads back over
+the whole outage (up to the 5 years one request can span).
+
+On a machine with a browser, with the client's id and secret in two
+files on tmpfs (they are in the bank's developer portal):
+
+```sh
+d=$XDG_RUNTIME_DIR/sb1; mkdir -p -m 700 $d      # tmpfs: gone at logout
+go run ./finance login -client-id-file $d/client_id \
+  -client-secret-file $d/client_secret -token-file $d/refresh_token
+kubectl -n finance create secret generic sb1-token \
+  --from-file=refresh_token=$d/refresh_token --dry-run=client -o yaml \
+  | kubectl apply -f -
+rm $d/refresh_token                               # the cluster's copy is the only one now
+kubectl -n finance rollout restart deploy/finance # run now, not in up to 15 min
+```
+
+The token works once. After the capturer has used it, any other copy is
+dead — and using a copy elsewhere kills the capturer's.
+
+## Looking at it
+
+Grafana: datasource `Finance` (Infinity), paths below. From a laptop:
+
+```sh
+kubectl -n finance port-forward svc/finance-read 8081 &
+tok=$(kubectl -n finance get secret finance-read-token -o jsonpath='{.data.token}' | base64 -d)
+curl -sH "Authorization: Bearer $tok" localhost:8081/v1/status
+curl -sH "Authorization: Bearer $tok" 'localhost:8081/v1/transactions?format=ndjson' > ledger.ndjson
+duckdb -c "select strftime(date::date, '%Y') y, category, round(sum(amount)) kr
+           from 'ledger.ndjson' where amount < 0 group by all order by y, kr"
+```
+
+| path | what |
+|---|---|
+| `/v1/transactions?from=&to=&account=&status=&format=ndjson` | the ledger, newest first; days are `YYYY-MM-DD`, `account` is the account's name |
+| `/v1/months?from=&to=&account=` | per calendar month and bank category: `out`, `in`, `net`, `count` |
+| `/v1/accounts` | accounts as last listed, with balance |
+| `/v1/balances?account=` | every balance reading since the first run |
+| `/v1/status` | the capturer's last run, `needs_login`, `login_until`; ledger counts |
+
+`ledger.ndjson` is your bank statement in the clear. Keep it off disks
+that are synced or backed up in the clear.
+
+## What is known about the bank's API
+
+Measured 2026-12-13 with a real personal client (notes on spike
+`talos-config-z7jp`); `sb1.go` relies on all of it.
+
+- Access token 10 minutes. Refresh token: replaced on every refresh, 60
+  days idle, 365 days absolute. No scopes.
+- A request spans at most 5 years; history goes back about 14.
+- `id`, `detailsUrl` and `classificationInput.id` are new on every
+  call. `nonUniqueId` is distinct per booked row and stable; every
+  pending row carries the same one.
+- The credit card's rows come through `/transactions` with the card
+  account's key (`/accounts?includeCreditCardAccounts=true`), although
+  the credit API itself answers 403.
+- `/transactions*`: a burst of 20 calls, then about one a minute. The
+  first run therefore takes a quarter of an hour; a normal one makes
+  two calls per account.
+- A 200 can be partial: check `errors`.
+
+## How it was checked
+
+2026-12-13, from a laptop with the owner's real client, the log on tmpfs:
+
+- **The first run** walked four accounts (current, BSU, savings, credit
+  card) in 26 requests and about 16 minutes: 10 311 transaction
+  observations back to 2013-01-01, 26.5 MB of log.
+- **A second run** right after added 9 fetch lines and no observation:
+  the volatile fields are the only thing that differs between calls,
+  on every account type and on the classified rows.
+- **Against the bank's own CSV export** of the current account for the
+  last five years (`/transactions/export`, a different endpoint and
+  format): 3809 records there, 3809 booked rows in the ledger for the
+  same days, every (day, amount) pair matched one to one, sums equal.
+- The ledger had no reference twice, 13 pending rows (two of them
+  identical: two rows), and a bank category on every row.
+
+Not checked: a run in the cluster (the Secret store against a real API
+server), a pending row turning booked, a rotation of the year-long
+login, and anything the bank does differently for another customer.
+
+## Tests
+
+`go test ./...` (also `nix build .#finance-bin`): a fake bank with the
+measured behaviour — rotating refresh tokens, ids that change per call,
+the date filter, partial answers, 429s — and a fake kube API for the
+token Secret.

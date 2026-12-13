@@ -92,6 +92,11 @@ speed (`e6rx.10`: NVFP4, 2-step pDMD, INT8 attention; `max-h3/README.md`).
 playground (`e6rx.16`-`.19`); H3 Image edit, Krea 2 style reference and
 the H3 video spike are open (`e6rx.20`, `.21`, `.23`).
 
+**Detour 2026-12-13:** the bank record (spike `z7jp`) — SpareBank 1's
+personal API into an append-only log (`finance/`) with a read side for
+Grafana and DuckDB. Dashboard and a push into Actual remain. A personal
+workload riding the cluster, not a goal.
+
 **Detour 2026-12-05, done:** the health archive (spike `ujfj`) — the
 Garmin watch's FIT files via Gadgetbridge + Syncthing into an
 append-only archive (`health/`), and its read side with a Grafana

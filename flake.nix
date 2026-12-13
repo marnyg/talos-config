@@ -62,6 +62,9 @@
           # The health-data archive (spike ujfj, task 5kpj): pure Go,
           # stdlib only, no go.sum. See health/nix/default.nix.
           health = import ./health/nix { inherit pkgs lib; self = self'; };
+          # The bank record (spike z7jp): pure Go, stdlib only, no go.sum.
+          # See finance/nix/default.nix.
+          finance = import ./finance/nix { inherit pkgs lib; self = self'; };
         in
         lib.mkMerge [
           {
@@ -85,6 +88,8 @@
             packages.vmpower-bin = vmpower.bin;
             # nix build .#health-bin     — bin/health + the module's go test
             packages.health-bin = health.bin;
+            # nix build .#finance-bin    — bin/finance + the module's go test
+            packages.finance-bin = finance.bin;
 
             # sap's native pieces, re-exported for hand-run go builds and
             # scripts/test-iroh.sh:
@@ -440,6 +445,15 @@
               self = inputs.self;
               nix2container = inputs'.nix2container.packages.nix2container;
               health = health.static;
+            };
+            packages.finance-static = finance.static;
+            # nix build .#finance-image — the capturer's and the read
+            # side's pod image (finance/image.nix; driver: finance/build.sh).
+            packages.finance-image = import ./finance/image.nix {
+              inherit pkgs lib;
+              self = inputs.self;
+              nix2container = inputs'.nix2container.packages.nix2container;
+              finance = finance.static;
             };
             # The actors, network, agent-child and agent-parent images are
             # sap's (github.com/marnyg/sap: actors/build.sh,

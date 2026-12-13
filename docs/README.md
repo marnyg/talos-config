@@ -64,4 +64,16 @@ In monorepos, services/apps/packages may have their own `docs/` mirroring this l
   the read side serves and who can read it). Deployed from
   `k8s/apps/health/`; no Ingress.
 
+- [**finance**](../finance/docs/) — the owner's bank record (spike
+  `talos-config-z7jp`): what SpareBank 1's personal API reports about
+  the owner's accounts, each element kept as the bank sent it in an
+  append-only log on a backed-up volume. A capturer reads the bank
+  every 6 hours (GET only) with a refresh token the owner mints by
+  BankID once a year; a read side beside it serves the ledger to
+  Grafana (datasource `Finance`) and as NDJSON.
+  [`desired-state/domain-model.md`](../finance/docs/desired-state/domain-model.md)
+  and one decision, its ADR-0001 (`finance/docs/technical/adrs/`: where
+  the bank credential lives and who can read the ledger). Deployed from
+  `k8s/apps/finance/`; no Ingress. Operating it: `finance/README.md`.
+
 <!-- e.g. - [config-server](../config-server/docs/) -->
