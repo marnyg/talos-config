@@ -60,7 +60,7 @@ func TestRequest(t *testing.T) {
 		t.Errorf("%s %s, want GET from ten days back", r.Method, r.URL.Path)
 	}
 	q := r.URL.Query()
-	if q.Get("filter_entity_id") != "vacuum.robot" || !q.Has("minimal_response") || !q.Has("no_attributes") {
+	if q.Get("filter_entity_id") != "vacuum.robot" || q.Get("end_time") != "2026-12-15T12:00:00Z" || !q.Has("minimal_response") || !q.Has("no_attributes") {
 		t.Errorf("query %q", r.URL.RawQuery)
 	}
 	if a := r.Header.Get("Authorization"); a != "Bearer tok" {

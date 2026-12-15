@@ -83,6 +83,9 @@ spec:
             - $(HOMEOSTAT_LON)
             - -account
             - $(HOMEOSTAT_ACCOUNT)
+            # The robot vacuum as Home Assistant names it: the floors loop.
+            - -vacuum
+            - vacuum.q8_max
           env:
             - name: HOMEOSTAT_LAT
               valueFrom: {secretKeyRef: {name: homeostat-owner, key: LAT}}

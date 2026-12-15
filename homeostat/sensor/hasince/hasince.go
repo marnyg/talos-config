@@ -10,7 +10,7 @@
 //
 // One GET per read:
 //
-//	GET <base>/api/history/period/<now-window>?filter_entity_id=<entity>&minimal_response&no_attributes
+//	GET <base>/api/history/period/<now-window>?filter_entity_id=<entity>&end_time=<now>&minimal_response&no_attributes
 //
 // answers [[{"state","last_changed"}, ...]] oldest first. A stretch is a
 // run of consecutive entries in the state; it ends at the next entry's
@@ -134,8 +134,12 @@ func (s *Sensor) read(ctx context.Context, p map[string]string, sec model.Secret
 	}
 	t := now()
 	start := t.Add(-window).UTC().Format("2006-01-02T15:04:05Z")
+	// end_time is required: without it Home Assistant answers for ONE
+	// day from start, which for a ten-day window is ten days ago and
+	// empty (seen against the live instance, 2026-12-16).
 	u := s.Base + "/api/history/period/" + start + "?" +
-		url.Values{"filter_entity_id": {entity}}.Encode() + "&minimal_response&no_attributes"
+		url.Values{"filter_entity_id": {entity}, "end_time": {t.UTC().Format("2006-01-02T15:04:05Z")}}.Encode() +
+		"&minimal_response&no_attributes"
 	body, err := httpjson.Fetch(ctx, s.Client, httpjson.Request{URL: u, Secret: secret}, sec)
 	if err != nil {
 		return 0, err
