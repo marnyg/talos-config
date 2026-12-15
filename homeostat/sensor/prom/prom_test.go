@@ -15,7 +15,10 @@ import (
 	"testing"
 
 	"github.com/marnyg/talos-config/homeostat/model"
+	"github.com/marnyg/talos-config/homeostat/sensor"
 )
+
+var _ sensor.Sensor = (*Sensor)(nil)
 
 const canary = "CANARY-5ec7e7"
 

@@ -21,7 +21,10 @@ import (
 	"time"
 
 	"github.com/marnyg/talos-config/homeostat/model"
+	"github.com/marnyg/talos-config/homeostat/sensor"
 )
+
+var _ sensor.Sensor = (*Sensor)(nil)
 
 var now = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
