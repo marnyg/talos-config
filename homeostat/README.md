@@ -46,6 +46,7 @@ The design is in [`docs/desired-state/`](docs/desired-state/): the invariants, t
 | `-lat`, `-lon` | `0`, `0` | seed: where the snow forecast is for (0,0 means it is not offered) |
 | `-account` | empty | seed: the bank account the cash buffer is, as finance-read names it (empty means it is not offered) |
 | `-vacuum` | empty | seed: the robot vacuum's Home Assistant entity id, `vacuum.<name>` (empty means the `floors` loop is not offered) |
+| `-repo` | `marnyg/talos-config` | seed: the code domain's GitHub repository, `owner/name`, read without a token (empty means `main-deployable` and `lock-age` are not offered) |
 
 No flag makes a person without the bridge. `authz.Bridge` is the only non-test way to make a Human (invariant 2).
 
@@ -58,7 +59,7 @@ The Secret `homeostat-secrets` is mounted at `-secrets`. Each key is a file, and
 | `openrouter` | the OpenRouter API key: the chat's model calls and the `tokens` and `credit` loops |
 | `finance-read` | bearer for `finance-read.finance.svc` (same value as `finance-read-token` in ns `finance`): `bank-login`, `cash-buffer` |
 | `health-read` | bearer for `health-read.health.svc` (same as `health-read-token`): `steps`, `sleep` |
-| `parent-token` | bearer for `sap-parent.sap.svc`: the `agent` effector (no seed loop uses it) |
+| `parent-token` | bearer for `sap-parent.sap.svc`: the `agent` effector — agents on demand (`spawn-agent` cards) and the propose-tier grants of `main-deployable` and `lock-age`; without it those acts fail with a plain reason |
 | `ha-token` | a Home Assistant long-lived access token (profile → Security): the `ha-since` sensor and the `ha-service` effector, which may call only `vacuum.start`/`return_to_base`/`pause`/`stop`, `light.turn_on`/`turn_off` and `switch.turn_on`/`turn_off` (the list is code): `floors` |
 
 Adding a key widens what the homeostat can touch. That is a git change and is reviewed like one.

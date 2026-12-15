@@ -38,6 +38,9 @@ type Config struct {
 	// (vacuum.<name>), as the owner reads it in Home Assistant: the
 	// floors loop (floors.go).
 	Vacuum string
+	// Repo is the code domain's repository on GitHub, "owner/name":
+	// the main-deployable and lock-age loops (code.go).
+	Repo string
 }
 
 // The services of this cluster the seed binds to.
@@ -273,6 +276,9 @@ func Proposals(cfg Config) []model.Proposal {
 	}
 
 	out = append(out, floors(cfg)...)
+
+	// ---- code: GitHub, and an agent on demand (code.go) ---------------
+	out = append(out, codeProposals(cfg)...)
 
 	// ---- cluster -----------------------------------------------------
 	out = append(out, loopProposal("Watch days left on the bank login?", model.Loop{
