@@ -28,13 +28,20 @@
   mounted, 16 seed proposals waiting, nothing decided, every loop
   would start in shadow. Checked: `GET /` over the gateway is 200; a
   POST to `/decisions/*` or `/chat/send` from the pod network is 401.
-- **Also changed, tested, NOT redeployed:** `tasks/` (an `inbox`
-  system: `POST /inbox`, provenance as `inbox.Source`) and `workouts/`
-  (`GET /api/summary`) — `geon.20`.
-- **Home Assistant was reset to onboarding** at the owner's word (the
-  login was lost, nothing was configured): `.storage/*` except `http`
-  moved to `/config/pre-reset-2026-12-16/` on its volume, pod
-  restarted, `/api/onboarding` shows every step open.
+- **`tasks/` and `workouts/` redeployed 2026-12-16** (`geon.20`,
+  a723f5b): tasks has the `inbox` system (`POST /inbox`, provenance
+  as `inbox.Source`), workouts has `GET /api/summary`; the `training`
+  loop's sensor went from 404 to ok on the next tick.
+- **The owner approved all 16 seed proposals** (21 loops, all in
+  shadow) and the chat made its first real model calls. The owner
+  also fixed the decision buttons in between (80f71ca).
+- **Home Assistant was reset and re-onboarded** (the login was lost,
+  nothing was configured): the old `.storage/*` except `http` is in
+  `/config/pre-reset-2026-12-16/` on its volume. The owner added the
+  vacuum (`vacuum.q8_max`) and minted a token; it is sealed as
+  `ha-token`, `-vacuum` is set, and `seed-floors` is offered.
+  `ha-since` needed `end_time` — Home Assistant's history answers for
+  one day from the start otherwise (c3e4c69).
 - **Not checked: a real model call, the chat in a browser session, a
   real notification on the phone, anything against Home Assistant or
   the parent actor.**
@@ -46,16 +53,15 @@
   desktop sends such requests. The agent that built this only ever
   sent GETs. Raising decisions to the person gate (a wallet signature)
   is the stated limit in `homeostat/docs/desired-state/invariants.md`.
-- Home Assistant sits at its onboarding screen: whoever reaches it
-  first (admin devices, any pod) creates the owner account.
 - finance-read and health-read take ONE bearer each, so the homeostat
   holds Grafana's tokens, resealed.
 - The forecast's coordinates are sealed (`owner.sealed.yaml`) and
   rounded to two decimals: the repo is public, and loop metadata is
   shown to hosted models.
 - Not mounted yet: `parent-token` (agent sessions fail plainly without
-  it; the chat refuses to offer a spawn) and `ha-token`; `-vacuum` is
-  not set, so `floors` is not offered.
+  it; the chat refuses to offer a spawn).
+- `floors` will read 240 h (its whole window) until Home Assistant
+  has recorded a cleaning run: the vacuum was added to it today.
 - Who signs an agent's merge (`geon.18`); a nudge hour needs a
   `Grant.After` field (h-selfdebug's report); worker reports with all
   open questions and broken windows are in `/tmp/swarm/h-*.md` (not
@@ -63,13 +69,12 @@
 
 ### Suggested next steps
 
-1. Owner, in the UI: approve the budgets first, then the loops wanted;
-   watch them in shadow; take them out one by one. Ask the chat
-   something (the first real model call).
-2. Owner: onboard Home Assistant, add the vacuum, mint a long-lived
-   token; mint a parent token at `agents.gw/cli/authorize`. Then seal
-   both into `homeostat-secrets` and set `-vacuum`.
-3. `geon.20`: rebuild and repin `tasks` and `workouts`.
+1. Owner, in the UI: decide `seed-floors`; watch the loops in shadow
+   and take them out one by one.
+2. Owner: mint a parent token at `agents.gw/cli/authorize`; seal it
+   as `parent-token` (the command is in `secrets.sealed.yaml`).
+3. `geon.18` (who signs an agent's merge) before the code loops' agent
+   grants are raised past `propose`.
 
 ## 2026-12-13, evening: Open WebUI at `chat.gw.mesh.internal` (`gsl4`)
 
