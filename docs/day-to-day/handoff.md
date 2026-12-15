@@ -3,60 +3,73 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-15): the homeostat — from a design to a built, undeployed app (`geon`)
+## Last session (2026-12-15/16): the homeostat — designed, built by a swarm, deployed in shadow (`geon`)
 
-- **A new personal workload: `homeostat/`**, a regulator for household,
-  cluster and code. Loops hold one variable inside a band; the owner
-  decides in a ledger, above commits; models only propose. Scope docs:
+- **A new personal workload: `homeostat/`**, live at
+  `homeostat.gw.mesh.internal`. A regulator for household, cluster and
+  code: loops hold one variable inside a band; the owner decides in a
+  ledger, above commits; models only propose. Scope docs:
   `homeostat/docs/desired-state/{domain-model,invariants}.md`, its
-  ADR-0001 (Proposed), `homeostat/README.md` (flags, secrets, first
-  deploy, local run with `cmd/devbridge`).
-- **Built by a swarm** (13 fresh Opus 5.5 workers, four waves, one bead
-  each under epic `geon`) against a contract written first
+  ADR-0001 (Proposed), `homeostat/README.md` (flags, secrets, local
+  run with `cmd/devbridge`).
+- **Built by a swarm**: 16 fresh Opus 5.5 workers in five waves, one
+  bead each under epic `geon`, against a contract written first
   (`homeostat/{model,authz,sensor,effector}`). The Quint model
   (`verification/quint/homeostat.qnt`, in `check.sh`) found four places
-  the contract was wrong; they were ruled and fixed (`geon.19`).
-- **Also changed, tested, not redeployed:** `tasks/` (a new `inbox`
+  the contract was wrong; ruled and fixed (`geon.19`).
+- **What it has:** the tick, a SQLite ledger, sensors (http-json,
+  prometheus, internal, ha-since), effectors (notify, task, agent,
+  ha-service), an OpenRouter client with two roles, the web UI with a
+  decision inbox, a chat panel, self-health loops, an hourly adapt
+  level (tunes two parameters, proposes the rest), agents on demand
+  (`agent.once`), and seed proposals for self, household, cluster and
+  code.
+- **In the cluster** (image b0bc12d): the pod is Ready, 3 secrets
+  mounted, 16 seed proposals waiting, nothing decided, every loop
+  would start in shadow. Checked: `GET /` over the gateway is 200; a
+  POST to `/decisions/*` or `/chat/send` from the pod network is 401.
+- **Also changed, tested, NOT redeployed:** `tasks/` (an `inbox`
   system: `POST /inbox`, provenance as `inbox.Source`) and `workouts/`
-  (`GET /api/summary`). Their images are not rebuilt or repinned.
-  `flake.nix`, `.githooks/pre-push` and `verify.yml` know the module.
-- Checked by the agent: `go test ./...` in `homeostat/` including the
-  end-to-end story (`homeostat/e2e`), `nix build .#homeostat-bin`, the
-  Quint run, and a local run behind `devbridge` whose pages were
-  rendered in headless Firefox (vitals, decisions, a loop, integrity;
-  the chat panel loads).
-- **Not checked: a real model call, the chat in a browser session,
-  anything in the cluster.**
+  (`GET /api/summary`) — `geon.20`.
+- **Home Assistant was reset to onboarding** at the owner's word (the
+  login was lost, nothing was configured): `.storage/*` except `http`
+  moved to `/config/pre-reset-2026-12-16/` on its volume, pod
+  restarted, `/api/onboarding` shows every step open.
+- **Not checked: a real model call, the chat in a browser session, a
+  real notification on the phone, anything against Home Assistant or
+  the parent actor.**
 
 ### Loose threads
 
-- **Not deployed.** The image is pushed
-  (`ghcr.io/marnyg/homeostat@sha256:91ba1182…`, 98f0f9e) and pinned,
-  the Secret is sealed (`k8s/apps/homeostat/secrets.sealed.yaml`), but
-  the ghcr package is private (anonymous pull is 401; `tasks` is 200),
-  so the directory is deliberately not in
-  `k8s/clusters/homelab/cluster.yaml` and has no Gatus row.
+- **An agent on an admin device can decide.** The human is "a request
+  the bridge accepted for `admins`", and a coding agent on the owner's
+  desktop sends such requests. The agent that built this only ever
+  sent GETs. Raising decisions to the person gate (a wallet signature)
+  is the stated limit in `homeostat/docs/desired-state/invariants.md`.
+- Home Assistant sits at its onboarding screen: whoever reaches it
+  first (admin devices, any pod) creates the owner account.
 - finance-read and health-read take ONE bearer each, so the homeostat
-  holds Grafana's tokens, resealed — not tokens of its own.
-- Owner-only values the seed needs: `-lat`/`-lon` (snow forecast and
-  the car loop) and `-account` (cash buffer). Without them those two
-  proposals are not offered.
-- Who signs an agent's merge (`geon.18`): the owner wants to decide
-  above the PR, ADR-0030 wants the owner's key on the tip. Until a
-  root ADR, the code domain stops at "PR ready".
-- Worker reports with open questions and broken windows:
-  `/tmp/swarm/h-*.md` (not in git).
+  holds Grafana's tokens, resealed.
+- The forecast's coordinates are sealed (`owner.sealed.yaml`) and
+  rounded to two decimals: the repo is public, and loop metadata is
+  shown to hosted models.
+- Not mounted yet: `parent-token` (agent sessions fail plainly without
+  it; the chat refuses to offer a spawn) and `ha-token`; `-vacuum` is
+  not set, so `floors` is not offered.
+- Who signs an agent's merge (`geon.18`); a nudge hour needs a
+  `Grant.After` field (h-selfdebug's report); worker reports with all
+  open questions and broken windows are in `/tmp/swarm/h-*.md` (not
+  in git).
 
 ### Suggested next steps
 
-1. Owner: make the ghcr package `homeostat` public; then one commit
-   adds `- {name: homeostat}` to `cluster.yaml` and a Gatus row, and
-   the first boot shows the seed proposals, every loop in shadow.
-2. Rebuild and repin `tasks` and `workouts` (the `task` effector and
-   the `training` loop need them).
-3. `geon.14` (code domain, needs a parent token), `geon.15` (Home
-   Assistant effector and the vacuum, needs an HA token), `geon.16`
-   (self-debugging and tuning).
+1. Owner, in the UI: approve the budgets first, then the loops wanted;
+   watch them in shadow; take them out one by one. Ask the chat
+   something (the first real model call).
+2. Owner: onboard Home Assistant, add the vacuum, mint a long-lived
+   token; mint a parent token at `agents.gw/cli/authorize`. Then seal
+   both into `homeostat-secrets` and set `-vacuum`.
+3. `geon.20`: rebuild and repin `tasks` and `workouts`.
 
 ## 2026-12-13, evening: Open WebUI at `chat.gw.mesh.internal` (`gsl4`)
 
