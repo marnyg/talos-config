@@ -287,7 +287,7 @@ var bindings = map[model.LoopID]binding{
 	// partial one included; older days and days without steps are not.
 	"steps": {fixture: "health-daily.json", path: "/v1/daily", secret: SecretHealth, want: 7000},
 	// Last night, in hours: 6 h 45 m asleep.
-	"sleep": {fixture: "health-sleep.json", path: "/v1/sleep", secret: SecretHealth, want: 6.75},
+	"sleep":    {fixture: "health-sleep.json", path: "/v1/sleep", secret: SecretHealth, want: 6.75},
 	"training": {fixture: "workouts-summary.json", path: "/api/summary", want: 4},
 	// The latest Buffer row, not the latest row and not Brukskonto.
 	"cash-buffer": {fixture: "finance-balances.json", path: "/v1/balances", query: map[string]string{"account": "Buffer"},
