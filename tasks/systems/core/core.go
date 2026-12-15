@@ -5,6 +5,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -55,6 +56,12 @@ type (
 		Title string   `json:"title"`
 		Body  string   `json:"body,omitempty"`
 		Tags  []string `json:"tags,omitempty"` // so "create in scope" is one event
+		// Source is where a task that did not come from this app's own
+		// forms came from. Opaque to core: carried so "create with
+		// provenance" is one event (invariant 2), never read here.
+		// Whichever system reduces core.Created into its own kind owns
+		// its shape. Absent on every user-created task.
+		Source json.RawMessage `json:"source,omitempty"`
 	}
 	// Edited is per field so the narrative can say "renamed" vs "rewrote".
 	Edited struct {

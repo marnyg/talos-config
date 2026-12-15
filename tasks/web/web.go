@@ -67,14 +67,33 @@ var chromes []Chrome
 // RegisterChrome adds a chrome contributor; call from Mount.
 func RegisterChrome(c Chrome) { chromes = append(chromes, c) }
 
-// Tell runs the narrators over ev; falls back to the raw event name.
+// Gloss adds a clause to the story of an event another system owns,
+// for a system that reduces that event into its own kinds: inbox says
+// "from homeostat" of a core.Created without core knowing inbox
+// exists. ok=false when the system has nothing to add.
+type Gloss func(ev ecs.Event, r ecs.Reader) (clause string, ok bool)
+
+var glosses []Gloss
+
+// RegisterGloss adds a gloss; call from Mount.
+func RegisterGloss(g Gloss) { glosses = append(glosses, g) }
+
+// Tell runs the narrators over ev (falling back to the raw event
+// name), then appends every gloss's clause.
 func Tell(ev ecs.Event, r ecs.Reader) Story {
+	s := Story{Text: ev.Name(), Entities: []ecs.EntityID{ev.Entity}}
 	for _, n := range narrators {
-		if s, ok := n(ev, r); ok {
-			return s
+		if told, ok := n(ev, r); ok {
+			s = told
+			break
 		}
 	}
-	return Story{Text: ev.Name(), Entities: []ecs.EntityID{ev.Entity}}
+	for _, g := range glosses {
+		if c, ok := g(ev, r); ok {
+			s.Text += " — " + c
+		}
+	}
+	return s
 }
 
 // Funcs are available to every page.

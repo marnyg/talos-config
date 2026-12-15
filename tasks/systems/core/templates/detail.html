@@ -52,8 +52,8 @@
   {{end}}
 </div>
 
-{{range .Panels}}
+{{range .Panels}}{{if .HTML}}
 <h2>{{.Name}}</h2>
 {{.HTML}}
-{{end}}
+{{end}}{{end}}
 {{end}}
