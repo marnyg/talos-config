@@ -344,3 +344,60 @@ func TestReduce(t *testing.T) {
 		t.Error("median: no error")
 	}
 }
+
+// minus: a variable an API gives only as two parts of one document.
+func TestMinus(t *testing.T) {
+	type P = map[string]string
+	credits := serve(t, 200, fixture(t, "openrouter-credits.json"))
+	balances := serve(t, 200, fixture(t, "finance-balances.json"))
+	cases := []struct {
+		srv    *served
+		params P
+		want   float64
+	}{
+		{credits, P{"path": "data.total_credits", "minus": "data.total_usage"}, 37.75},
+		// Subtracted before scale: (50 - 12.25) * 100.
+		{credits, P{"path": "data.total_credits", "minus": "data.total_usage", "scale": "100"}, 3775},
+		{credits, P{"path": "data.total_usage", "minus": "data.total_credits"}, -37.75},
+		// The same reduce and limit apply to both sides.
+		{balances, P{"path": "*.balance", "minus": "[account=savings].balance", "reduce": "sum"}, 16900},
+		{balances, P{"path": "*.balance", "minus": "*.balance", "limit": "1", "reduce": "sum"}, 0},
+		{balances, P{"path": "*", "minus": "[currency=NOK]", "reduce": "count"}, 0},
+		// A miss of path with empty set is the empty value; minus is not read.
+		{balances, P{"path": "[account=nobody].balance", "minus": "[account=nobody].balance", "empty": "7"}, 7},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprint(c.params), func(t *testing.T) {
+			got, err := read(t, c.srv.URL, c.params, nil)
+			if err != nil {
+				t.Fatalf("err %v", err)
+			}
+			if math.Abs(got-c.want) > 1e-9 {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+
+	errs := []struct {
+		params P
+		want   string
+	}{
+		{P{"path": "data.total_credits", "minus": "data.nope"}, `minus "data.nope": no match`},
+		// empty covers path only: a minus that misses is still an error.
+		{P{"path": "data.total_credits", "minus": "data.nope", "empty": "0"}, "no match"},
+		{P{"path": "data.total_credits", "minus": ""}, "minus: empty"},
+		{P{"path": "data.total_credits", "minus": "data..x"}, "minus: path"},
+		{P{"path": "data.total_credits", "minus": "data"}, `minus "data": match 0: value is an object`},
+	}
+	for _, c := range errs {
+		t.Run(fmt.Sprint(c.params), func(t *testing.T) {
+			_, err := read(t, credits.URL, c.params, nil)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err %v, want it to contain %q", err, c.want)
+			}
+		})
+	}
+	if _, err := read(t, credits.URL, P{"path": "data.total_credits", "minus": "data.nope"}, nil); !errors.Is(err, ErrNoMatch) {
+		t.Fatalf("minus miss: %v, want ErrNoMatch", err)
+	}
+}
