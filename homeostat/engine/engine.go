@@ -63,6 +63,9 @@ type Report struct {
 	Held   []Held
 	// Escalated are the loops that escalated in this tick.
 	Escalated []model.LoopID
+	// Agents are the approved agent sessions this tick dealt with
+	// (agents.go).
+	Agents []AgentAct
 }
 
 // Sensed is one sensor read; Err is set when it failed.
@@ -127,6 +130,11 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) (Report, error) {
 		return rep, err
 	}
 	if err := r.bands(&rep); err != nil {
+		return rep, err
+	}
+	// Approved sessions go before any loop acts, once the budgets are
+	// this tick's own estimates.
+	if err := r.agents(&rep); err != nil {
 		return rep, err
 	}
 	cands, held := r.candidates()

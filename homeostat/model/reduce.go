@@ -369,6 +369,11 @@ func (s *State) Apply(e Event) error {
 
 	case EvMetered:
 		// A fact for readers of the ledger; no state.
+
+	case EvAgentOnce, EvAgentStarted, EvAgentOpened, EvAgentFailed:
+		if err := s.applyAgent(e, get); err != nil {
+			return err
+		}
 	}
 	if e.Seq > s.Seq {
 		s.Seq = e.Seq

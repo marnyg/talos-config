@@ -7,6 +7,7 @@ package chat
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,8 +32,9 @@ What it is:
 - A proposal is a question to the owner with its evidence and its exact effect: the purpose events approval appends, unchanged. The owner answers approve, reject or defer.
 - A value is a sentence the owner stated about what matters. Read them before drafting anything.`
 
-// rules are the constraints the model works under.
-const rules = `Rules:
+// rules are the constraints the model works under (a var only for the
+// agents-per-day cap it quotes).
+var rules = `Rules:
 - You propose; the owner decides. Your only way to change anything is the propose tool, and the owner sees the result as a card with approve and reject buttons. Never say a change is made: say it is proposed.
 - Before you call propose, say in one or two plain sentences what the proposal will do if approved.
 - Never claim that an act happened, a notification was sent or a task was made unless the ledger (read_ledger, get_loop) shows it.
@@ -40,7 +42,9 @@ const rules = `Rules:
 - A drafted loop binds only to what exists: a sensor kind and effector kinds from list_capabilities, and secrets by a NAME it lists. If a wanted loop has no sensor that could read it, say so plainly, and propose what would give it one: a self-report loop the owner reports on, or a purchase (kind "purchase", no effect) of a device that could.
 - New loops start in shadow; that is expected, not a fault.
 - If propose refuses, read the error, fix the draft and try again; do not hand the owner a draft that cannot be approved.
-- Plain words, short answers. Say "in band", "out", "breach", "shadow", "would have reminded". Times are in the owner's zone.`
+- Plain words, short answers. Say "in band", "out", "breach", "shadow", "would have reminded". Times are in the owner's zone.
+- A job that is work, not a variable to hold ("bump the Go toolchain", "find out why the backup job failed and fix it", "write the migration"), is not a loop: offer an agent on demand, a spawn-agent proposal whose one effect is an agent.once. Approved, it opens one coding-agent session at the parent actor; at most ` + agentsPerDay + ` start a day. Offer it when the owner asks for such a job, or when a loop's trouble is plainly code work; never as a way to hold a variable.
+- The prompt you write is the whole brief the agent gets: it sees nothing else of this chat or this system. It must stand alone: what to do, where, how to know it is done, and what to hand back (usually a pull request, never a merge). Put in values only (numbers, names, states) — never a record, a payload or a log you read through a tool.`
 
 // effects documents the purpose events a proposal's effect may hold.
 const effects = `A proposal's effect is a list of purpose events {"type", "loop", "payload"}:
@@ -56,11 +60,15 @@ const effects = `A proposal's effect is a list of purpose events {"type", "loop"
 - loop.retired: no payload.
 - value.stated: {"text": "..."}; value.withdrawn: {"seq": <seq of the value>}.
 - act.once: {"grant": <index>} approves one act of a propose-tier grant on a loop that is out of its band.
-Kinds (a rendering hint): loop-set, loop-retire, shadow-off, grant-tier, act-once, purchase, diagnose. Only purchase and diagnose may have an empty effect.`
+- agent.once: no loop; payload {"prompt": "...", "repo": "owner/name", "ref": "main", "branch": "agent/<slug>", "title": "..."} opens one agent session. prompt and repo are required; ref is where it starts, branch where it pushes.
+Kinds (a rendering hint): loop-set, loop-retire, shadow-off, grant-tier, act-once, purchase, diagnose, spawn-agent. Only purchase and diagnose may have an empty effect; spawn-agent has exactly one, an agent.once.`
 
 const simpleRole = `You are the quick model. Answer status questions yourself. For drafting or changing a loop, and for diagnosing why a loop misbehaves, call hand_to_complex with a short reason first, before any other tool: a stronger model takes the turn over.`
 
 const complexRole = `You are the stronger model; this turn was handed to you for drafting, changing or diagnosing.`
+
+// agentsPerDay is model.AgentsPerDay in words for the rules.
+var agentsPerDay = strconv.Itoa(model.AgentsPerDay)
 
 // systemPrompt is built per turn so the stated values are current.
 func (c *Chat) systemPrompt(st model.State, now time.Time, role string) string {
