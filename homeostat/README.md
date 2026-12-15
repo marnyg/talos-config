@@ -43,6 +43,7 @@ The design is in [`docs/desired-state/`](docs/desired-state/): the invariants, t
 | `-model-simple` | `deepseek/deepseek-v4.1-flash-1214` | model id for the simple role |
 | `-model-complex` | `anthropic/claude-fable-5.2` | model id for the complex role |
 | `-chat` | `true` | serve `/chat/…` and show the chat panel on every page |
+| `-adapt` | `true` | run the adapt level hourly: tune drift rates and grant effects within caps, propose the rest (invariant 3) |
 | `-lat`, `-lon` | `0`, `0` | seed: where the snow forecast is for (0,0 means it is not offered) |
 | `-account` | empty | seed: the bank account the cash buffer is, as finance-read names it (empty means it is not offered) |
 | `-vacuum` | empty | seed: the robot vacuum's Home Assistant entity id, `vacuum.<name>` (empty means the `floors` loop is not offered) |
