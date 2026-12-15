@@ -101,7 +101,14 @@ func New(o Options) *Web {
 // Mount registers every route on mux.
 func (w *Web) Mount(mux *http.ServeMux) {
 	static, _ := fs.Sub(staticFS, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	// no-cache: the files are embedded (no modification time, no ETag),
+	// and a deploy must reach the browser on the next load — a stale
+	// app.js once kept a fixed bug alive in the owner's tab.
+	files := http.StripPrefix("/static/", http.FileServerFS(static))
+	mux.Handle("GET /static/", http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(rw, r)
+	}))
 
 	mux.HandleFunc("GET /{$}", w.vitals)
 	mux.HandleFunc("GET /decisions", w.decisions)

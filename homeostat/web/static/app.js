@@ -31,13 +31,17 @@ document.addEventListener("submit", async (e) => {
       window.alert(msg);
     }
   };
+  // The body is read BEFORE the buttons are disabled: a disabled
+  // submitter is left out of FormData, and the button IS the answer
+  // (name="choice"). Disabling first sent every decision with no choice.
+  const body = new URLSearchParams(new FormData(form, e.submitter));
   const buttons = form.querySelectorAll("button");
   buttons.forEach((b) => (b.disabled = true));
   let res;
   try {
     res = await fetch(form.action, {
       method: "POST",
-      body: new URLSearchParams(new FormData(form, e.submitter)),
+      body,
       headers: { "HX-Request": "true" },
       credentials: "same-origin",
     });
