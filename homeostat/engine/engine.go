@@ -117,6 +117,9 @@ func (e *Engine) Tick(ctx context.Context, now time.Time) (Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	if err := r.expireStale(); err != nil {
+		return rep, err
+	}
 	if err := r.sense(&rep); err != nil {
 		return rep, err
 	}
@@ -221,7 +224,7 @@ func (e *Engine) Outcome(ctx context.Context, who authz.Human, act int64, result
 	}
 	var reading *model.Observation
 	if result == "done" && l.Sensor.Kind == sensor.SelfReport {
-		v, err := doneValue(l)
+		v, err := DoneValue(l)
 		if err != nil {
 			return err
 		}
@@ -239,7 +242,9 @@ func (e *Engine) Outcome(ctx context.Context, who authz.Human, act int64, result
 	return nil
 }
 
-func doneValue(l model.Loop) (float64, error) {
+// DoneValue is the reading a "done" puts on a self-report loop: the
+// sensor's done_value param, 0 when it has none.
+func DoneValue(l model.Loop) (float64, error) {
 	s, ok := l.Sensor.Params["done_value"]
 	if !ok || s == "" {
 		return 0, nil
@@ -405,6 +410,23 @@ func (r *run) expireActOnce(id model.LoopID) error {
 	for _, pid := range ps {
 		if _, err := r.emit(model.EvProposalExpired, id, model.Ref{ID: pid}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// expireStale (R13): an act-once question asked before the loop's
+// shadow last changed is about the other side of that change; it
+// expires at the first tick after it, in sorted order.
+func (r *run) expireStale() error {
+	for _, id := range r.ids {
+		for _, pid := range slices.Clone(r.st.Runtime[id].Stale) {
+			if p := r.st.Proposals[pid]; p.Status != "open" && p.Status != "deferred" {
+				continue
+			}
+			if _, err := r.emit(model.EvProposalExpired, id, model.Ref{ID: pid}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

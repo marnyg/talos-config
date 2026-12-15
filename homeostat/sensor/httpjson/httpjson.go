@@ -21,6 +21,7 @@
 //	            total_credits − total_usage). It must match: "empty" is
 //	            the value when path matches nothing, not when minus does
 //	limit       keep the first N matches
+//	tail        keep the last N matches ("the last 7 days"); not with limit
 //	reduce      first|last|min|max|sum|avg|count (default first)
 //	as          number|bool|age_hours|age_days|equals:<text> (default number)
 //	scale       multiply the result
@@ -44,6 +45,25 @@ import (
 
 // Kind is the name a binding uses for this sensor.
 const Kind = "http-json"
+
+// Doc is this kind as the chat and the Integrity page describe it.
+var Doc = model.KindDoc{
+	Name: Kind,
+	Doc:  "GET a JSON API and pick one number out of the answer with a small path language",
+	Params: map[string]string{
+		"url":        "what to GET (required)",
+		"secret":     "NAME of a mounted secret, sent as a bearer token to that host only",
+		"user_agent": "User-Agent header (met.no requires one)",
+		"path":       "which values: dot-separated keys, * for every element, [key=value] to filter, N or -N to index; empty is the whole document",
+		"minus":      "a second path into the same document, subtracted before scale",
+		"limit":      "keep the first N matches",
+		"tail":       "keep the last N matches (not with limit)",
+		"reduce":     "first|last|min|max|sum|avg|count (default first)",
+		"as":         "number|bool|age_hours|age_days|equals:<text> (default number)",
+		"scale":      "multiply the result",
+		"empty":      "the value when nothing matches (default: an error)",
+	},
+}
 
 const (
 	// Timeout bounds one read, connect to last byte.
@@ -109,6 +129,13 @@ func (s *Sensor) read(ctx context.Context, p map[string]string, sec model.Secret
 	if err != nil {
 		return 0, err
 	}
+	tail, err := optInt(p, "tail")
+	if err != nil {
+		return 0, err
+	}
+	if limit > 0 && tail > 0 {
+		return 0, errors.New("limit and tail: choose one")
+	}
 	scale, err := optFloat(p, "scale", 1)
 	if err != nil {
 		return 0, err
@@ -136,6 +163,9 @@ func (s *Sensor) read(ctx context.Context, p map[string]string, sec model.Secret
 		ms := x.eval(doc)
 		if limit > 0 && len(ms) > limit {
 			ms = ms[:limit]
+		}
+		if tail > 0 && len(ms) > tail {
+			ms = ms[len(ms)-tail:]
 		}
 		if how == "count" {
 			return float64(len(ms)), len(ms), nil

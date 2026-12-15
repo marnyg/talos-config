@@ -165,21 +165,27 @@ unobserved or in breach (invariant 8).
 
 ## First loops (shipped as proposals, none active until decided)
 
-| Loop | Domain | Sensor | First grant |
-|---|---|---|---|
-| `tokens` | self | OpenRouter key usage + own metering | — (budget) |
-| `attention` | self | internal: notifications today | — (budget) |
-| `cash-buffer` | household | `finance-read` balances | notify |
-| `sleep` | household | `health-read` series | notify |
-| `training` | household | `workouts` (needs a read endpoint) | notify |
-| `haircut`, `laundry` | household | self-report, linear drift | notify |
-| `snow-forecast` | household | met.no forecast (signal) | — |
-| `car-parked-for-snow` | household | self-report, active while `snow-forecast` | notify |
-| `floors` | household | Home Assistant vacuum state | notify, later `ha-service` |
-| `bank-login` | cluster | `finance-read` status | notify |
-| `disk-headroom`, `backup-age` | cluster | Prometheus | notify |
-| `alerts-unresolved` | cluster | Alertmanager | agent (diagnose) |
-| `main-deployable` | code | Forgejo CI status | agent |
+What `seed` raises on first boot (`seed.Proposals`). Approving a card
+creates its loops in shadow; every grant is one remind-tier `notify`
+costing 1 attention, so the budgets are approved first.
+
+| Loop | Domain | Sensor | Band (comfort / viable) | First grant |
+|---|---|---|---|---|
+| `attention` | self | internal: notifications today | 4 / 8 nudges | — (budget) |
+| `tokens` | self | OpenRouter `/key` `data.usage_daily` | 1 / 3 USD | — (budget) |
+| `credit` | self | OpenRouter `/credits`: total credits − total usage | 10 / 2 USD | notify, daily |
+| `haircut`, `laundry` | household | self-report, linear drift | 35 / 56, 5 / 9 days | notify, daily |
+| `steps` | household | `health-read` `/v1/daily`: mean of the last 7 days with steps (`tail=7`, `avg`) | 7000 / 3000 steps/day | notify, daily |
+| `sleep` | household | `health-read` `/v1/sleep`: last night's `asleep_s`, in hours | 7 / 5.5 hours | notify, daily |
+| `training` | household | `workouts` `/api/summary` `days_since_last` | 3 / 7 days | notify, daily |
+| `cash-buffer` | household | `finance-read` `/v1/balances?account=…`, latest row (only with `-account`) | 20000 / 5000 kr | notify, daily |
+| `snow-forecast` + `car-parked-for-snow` | household | met.no: coldest of the next 24 h (a signal, no band); the car is a yes/no self-report, active while the forecast is below 1 °C (one card, only with `-lat`/`-lon`) | car: 1 / 0 (parked / not) | car: notify, 12 h |
+| `bank-login` | cluster | `finance-read` `/v1/status` `login_days_left` | 14 / 3 days | notify, daily |
+| `disk-headroom`, `backup-age` | cluster | Prometheus | 20 / 10 % free, 30 / 48 hours | notify, daily |
+| `alerts-firing` | cluster | Alertmanager: active, unsilenced, not severity `none` | 0 / 3 alerts | notify, 6 h |
+
+Not seeded yet: `floors` (needs a Home Assistant binding and the
+`ha-service` effector) and `main-deployable` (the code domain).
 
 Not loops: fixing the car and installing a fridge camera are one-off
 work. The system's part is to notice a loop that lacks a sensor

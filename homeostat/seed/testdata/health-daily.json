@@ -1,6 +1,13 @@
 [
-{"t":1797030000000,"mid":1797073200000,"date":"2026-12-12","hr_min":48,"hr_max":131,"hr_avg":67.2,"resting_hr":51,"stress_avg":31.4,"stress_max":88,"body_battery_min":12,"body_battery_max":86,"steps":9120,"distance":6830.5,"active_kcal":512},
-{"t":1797116400000,"mid":1797159600000,"date":"2026-12-13","hr_min":50,"hr_max":118,"hr_avg":69.9,"resting_hr":52,"body_battery_min":20,"body_battery_max":79,"steps":11873,"distance":8911.2,"active_kcal":640},
-{"t":1797202800000,"mid":1797246000000,"date":"2026-12-14","hr_min":49,"hr_max":104,"hr_avg":66.1,"spo2_avg":96.2,"spo2_min":91},
-{"t":1797289200000,"mid":1797332400000,"date":"2026-12-15","hr_min":52,"hr_max":97,"hr_avg":70.3,"resting_hr":53,"steps":2431,"distance":1802.7,"active_kcal":96}
+{"t":1796425200000,"mid":1796468400000,"date":"2026-12-05","hr_min":48,"hr_max":100,"hr_avg":66.0,"resting_hr":51,"steps":20000,"distance":15000.0,"active_kcal":1111},
+{"t":1796511600000,"mid":1796554800000,"date":"2026-12-06","hr_min":49,"hr_max":103,"hr_avg":66.7,"resting_hr":52,"steps":15000,"distance":11250.0,"active_kcal":833},
+{"t":1796598000000,"mid":1796641200000,"date":"2026-12-07","hr_min":50,"hr_max":106,"hr_avg":67.4,"spo2_avg":96.2,"spo2_min":91},
+{"t":1796684400000,"mid":1796727600000,"date":"2026-12-08","hr_min":51,"hr_max":109,"hr_avg":68.1,"resting_hr":51,"steps":8000,"distance":6000.0,"active_kcal":444},
+{"t":1796770800000,"mid":1796814000000,"date":"2026-12-09","hr_min":52,"hr_max":112,"hr_avg":68.8,"resting_hr":52,"steps":6500,"distance":4875.0,"active_kcal":361},
+{"t":1796857200000,"mid":1796900400000,"date":"2026-12-10","hr_min":48,"hr_max":115,"hr_avg":69.5,"resting_hr":53,"steps":7200,"distance":5400.0,"active_kcal":400},
+{"t":1796943600000,"mid":1796986800000,"date":"2026-12-11","hr_min":49,"hr_max":118,"hr_avg":70.2,"resting_hr":51,"steps":9120,"distance":6840.0,"active_kcal":506},
+{"t":1797030000000,"mid":1797073200000,"date":"2026-12-12","hr_min":50,"hr_max":121,"hr_avg":70.9,"resting_hr":52,"steps":11873,"distance":8904.8,"active_kcal":659},
+{"t":1797116400000,"mid":1797159600000,"date":"2026-12-13","hr_min":51,"hr_max":124,"hr_avg":71.6,"resting_hr":53,"steps":3876,"distance":2907.0,"active_kcal":215},
+{"t":1797202800000,"mid":1797246000000,"date":"2026-12-14","hr_min":52,"hr_max":127,"hr_avg":72.3,"spo2_avg":96.2,"spo2_min":91},
+{"t":1797289200000,"mid":1797332400000,"date":"2026-12-15","hr_min":48,"hr_max":130,"hr_avg":73.0,"resting_hr":52,"steps":2431,"distance":1823.2,"active_kcal":135}
 ]

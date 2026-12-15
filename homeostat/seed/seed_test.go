@@ -124,7 +124,7 @@ func TestProposalsAreWellFormed(t *testing.T) {
 		}
 	}
 	ls := loops(t, ps)
-	want := []model.LoopID{"attention", "tokens", "credit", "haircut", "laundry", "steps", "training", "cash-buffer",
+	want := []model.LoopID{"attention", "tokens", "credit", "haircut", "laundry", "steps", "sleep", "training", "cash-buffer",
 		"snow-forecast", "car-parked-for-snow", "bank-login", "disk-headroom", "backup-age", "alerts-firing"}
 	for _, id := range want {
 		if _, ok := ls[id]; !ok {
@@ -283,8 +283,11 @@ type binding struct {
 var bindings = map[model.LoopID]binding{
 	"tokens": {fixture: "openrouter-key.json", path: "/api/v1/key", secret: SecretOpenRouter, want: 0.75},
 	"credit": {fixture: "openrouter-credits.json", path: "/api/v1/credits", secret: SecretOpenRouter, want: 38.5},
-	// The last day with a step count: today.
-	"steps":    {fixture: "health-daily.json", path: "/v1/daily", secret: SecretHealth, want: 2431},
+	// The mean of the last seven days that have a step count, today's
+	// partial one included; older days and days without steps are not.
+	"steps": {fixture: "health-daily.json", path: "/v1/daily", secret: SecretHealth, want: 7000},
+	// Last night, in hours: 6 h 45 m asleep.
+	"sleep":    {fixture: "health-sleep.json", path: "/v1/sleep", secret: SecretHealth, want: 6.75},
 	"training": {fixture: "workouts-summary.json", path: "/api/summary", want: 4},
 	// The latest Buffer row, not the latest row and not Brukskonto.
 	"cash-buffer": {fixture: "finance-balances.json", path: "/v1/balances", query: map[string]string{"account": "Buffer"},

@@ -33,11 +33,15 @@ type TierUse struct {
 	Grants []string
 }
 
-// KindUse is a kind and whether it is built into this binary.
+// KindUse is a kind, what its package says it does, whether it is
+// built into this binary, and how many loops or grants use it.
 type KindUse struct {
-	Name    string
-	BuiltIn bool
-	Used    int
+	Name     string
+	Doc      string
+	Params   map[string]string
+	Actuates bool
+	BuiltIn  bool
+	Used     int
 }
 
 // SpendRow is model spend by model and role.
@@ -55,7 +59,6 @@ type integrityPage struct {
 	Level, Actor, Loop string
 	Before             int64
 	Next               int64 // cursor for the older page; 0 when none
-	Total              int
 	LoopIDs            []model.LoopID
 	// Footprint.
 	Secrets        []SecretUse
@@ -98,25 +101,17 @@ func (w *Web) integrity(rw http.ResponseWriter, r *http.Request) {
 	p.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
 	p.LoopIDs = slices.Sorted(maps.Keys(st.Loops))
 
-	// The ledger. EventFilter has no actor and no upper bound, so the
-	// filter on actor kind and the page are applied here.
-	evs, err := w.o.Store.Events(ctx, model.EventFilter{Level: model.Level(p.Level), Loop: model.LoopID(p.Loop), Desc: true})
+	// The ledger, newest first, one page (plus one to know if there is
+	// an older page) filtered and bounded in the store.
+	evs, err := w.o.Store.Events(ctx, model.EventFilter{
+		Level: model.Level(p.Level), Loop: model.LoopID(p.Loop), ActorKind: p.Actor,
+		BeforeSeq: p.Before, Desc: true, Limit: pageSize + 1,
+	})
 	if err != nil {
 		w.broken(rw, r, err)
 		return
 	}
-	var kept []model.Event
 	for _, ev := range evs {
-		if p.Actor != "" && ev.Actor.Kind != p.Actor {
-			continue
-		}
-		kept = append(kept, ev)
-	}
-	p.Total = len(kept)
-	for _, ev := range kept {
-		if p.Before > 0 && ev.Seq >= p.Before {
-			continue
-		}
 		if len(p.Events) == pageSize {
 			p.Next = p.Events[len(p.Events)-1].Seq
 			break
@@ -199,13 +194,15 @@ func (w *Web) footprint(p *integrityPage, st model.State) {
 
 // kindUses lists every kind built in, then any a loop names that is
 // not (it can never work: invariant 4).
-func kindUses(built []string, used map[string]int) []KindUse {
+func kindUses(built []model.KindDoc, used map[string]int) []KindUse {
 	var out []KindUse
-	for _, k := range slices.Sorted(slices.Values(built)) {
-		out = append(out, KindUse{Name: k, BuiltIn: true, Used: used[k]})
+	sorted := slices.SortedFunc(slices.Values(built), func(a, b model.KindDoc) int { return strings.Compare(a.Name, b.Name) })
+	for _, k := range sorted {
+		out = append(out, KindUse{Name: k.Name, Doc: k.Doc, Params: k.Params, Actuates: k.Actuates, BuiltIn: true, Used: used[k.Name]})
 	}
+	ns := names(built)
 	for _, k := range slices.Sorted(maps.Keys(used)) {
-		if !slices.Contains(built, k) {
+		if !slices.Contains(ns, k) {
 			out = append(out, KindUse{Name: k, BuiltIn: len(built) == 0, Used: used[k]})
 		}
 	}

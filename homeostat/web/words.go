@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html/template"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -98,7 +99,26 @@ func ago(now, t time.Time) string {
 	return fmt.Sprintf("%d days ago", int(d.Hours()/24))
 }
 
-// plain is a store or engine error as the owner should read it.
+// notBudget matches the ledger's refusal of a grant that spends a
+// budget which does not exist yet (the seed's order: budgets first).
+var notBudget = regexp.MustCompile(`costs "([^"]+)", which is not a budget loop`)
+
+// notDecidable says why a proposal can no longer be answered, from the
+// status the store named.
+func notDecidable(s string) string {
+	switch {
+	case strings.Contains(s, " is expired"):
+		return "This question has expired: the loop is back in its band, or was put in or out of shadow since it was asked, so the yes it asked for is no longer needed."
+	case strings.Contains(s, " is approved"):
+		return "This question was already answered: it was approved. Nothing changed."
+	case strings.Contains(s, " is rejected"):
+		return "This question was already answered: it was rejected. Nothing changed."
+	}
+	return "This question can no longer be answered. Nothing changed."
+}
+
+// plain is a store or engine error as the owner should read it: a
+// sentence, never the raw chain of a Go error.
 func plain(err error) string {
 	if err == nil {
 		return ""
@@ -109,8 +129,14 @@ func plain(err error) string {
 		return s + "."
 	}
 	s := err.Error()
-	if strings.Contains(s, "is expired") {
-		return "This question has expired: the loop went back in its band, so the yes it asked for is no longer needed."
+	switch {
+	case errors.Is(err, model.ErrNotDecidable):
+		return notDecidable(s)
+	case strings.Contains(s, "no proposal "):
+		return "There is no such question; it may have been removed. Nothing changed."
+	}
+	if m := notBudget.FindStringSubmatch(s); m != nil {
+		return fmt.Sprintf("Not saved: this spends the %s budget, which is not set yet. Approve the budgets first, then this.", m[1])
 	}
 	for _, p := range []string{"ledger: decree: ", "ledger: decide: ", "ledger: "} {
 		s = strings.TrimPrefix(s, p)

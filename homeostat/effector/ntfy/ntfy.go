@@ -27,6 +27,18 @@ import (
 // Kind is the grant's effector name for this kind.
 const Kind = effector.Notify
 
+// Doc is this kind as the chat and the Integrity page describe it.
+var Doc = model.KindDoc{
+	Name: Kind,
+	Doc:  "tell the human: a phone notification through ntfy, with Done and Later buttons; acts on nothing",
+	Params: map[string]string{
+		"topic":    "ntfy topic (default " + DefaultTopic + ")",
+		"priority": "1-5 (default 4 in breach, else 3)",
+		"tags":     "comma-separated ntfy tags (emoji short names)",
+		"actions":  `"none" drops the Done and Later buttons`,
+	},
+}
+
 // DefaultTopic is the topic a grant without a "topic" param publishes to.
 const DefaultTopic = "homeostat"
 

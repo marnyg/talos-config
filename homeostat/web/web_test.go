@@ -6,6 +6,8 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -55,7 +57,7 @@ func TestEveryWriteNeedsAPersonFromThisSite(t *testing.T) {
 		}{
 			{"nobody", post{}, http.StatusUnauthorized},
 			{"not in the group", post{who: "outsider"}, http.StatusForbidden},
-			{"bridge down", post{who: "down"}, http.StatusServiceUnavailable},
+			{"bridge down", post{who: "down"}, http.StatusBadGateway},
 			{"cross-site origin", post{who: "phone", origin: "https://evil.example"}, http.StatusForbidden},
 			{"null origin", post{who: "phone", origin: "null"}, http.StatusForbidden},
 			{"cross-site fetch", post{who: "phone", site: "cross-site"}, http.StatusForbidden},
@@ -563,6 +565,25 @@ func TestSameOrigin(t *testing.T) {
 		}
 		if got := sameOrigin(r); got != c.ok {
 			t.Errorf("origin %q site %q: %v, want %v", c.origin, c.site, got, c.ok)
+		}
+	}
+}
+
+func TestRefusalsAreSentences(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("ledger: decide: proposal %q is expired: %w", "p", model.ErrNotDecidable), "This question has expired: the loop is back in its band"},
+		{fmt.Errorf("ledger: decided: proposal %q is approved: %w", "p", model.ErrNotDecidable), "already answered: it was approved"},
+		{fmt.Errorf("ledger: decide: no proposal %q", "p"), "There is no such question"},
+		{errors.New(`ledger: loop haircut: grants[0] costs "attention", which is not a budget loop`), "spends the attention budget, which is not set yet. Approve the budgets first"},
+		{fmt.Errorf("ledger: laundry is %w", model.ErrInBand), "laundry is back in its band; nothing to do."},
+	}
+	for _, c := range cases {
+		got := plain(c.err)
+		if !strings.Contains(got, c.want) || strings.Contains(got, "ledger:") || strings.Contains(got, `"p"`) {
+			t.Errorf("plain(%v) = %q, want it to say %q", c.err, got, c.want)
 		}
 	}
 }

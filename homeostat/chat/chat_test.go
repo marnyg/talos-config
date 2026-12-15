@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -623,7 +624,8 @@ func TestWritesNeedAHumanAndTheSameOrigin(t *testing.T) {
 		want int
 	}{
 		{"no human", authz.ErrNotHuman, same, http.StatusUnauthorized},
-		{"bridge says no", errors.New("authz: 403 from the bridge"), same, http.StatusForbidden},
+		{"not in the group", fmt.Errorf("%w (bridge answered 403)", authz.ErrForbidden), same, http.StatusForbidden},
+		{"bridge down", errors.New("authz: the identity bridge did not answer"), same, http.StatusBadGateway},
 		{"other origin", nil, map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
 		{"cross-site fetch", nil, map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
 		{"same-site is not same-origin", nil, map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},

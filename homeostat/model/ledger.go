@@ -228,8 +228,13 @@ type Runtime struct {
 	// excursion (whatever became of it), so that a propose-tier grant
 	// asks once. Cleared by band.in and by shadow turning off.
 	Proposed bool `json:"proposed,omitempty"`
-	// Pending are approved act.once events not yet carried out.
+	// Pending are approved act.once events not yet carried out. A
+	// change of shadow, either way, clears them: a yes given for a
+	// shadow loop or a live one is not carried into the other.
 	Pending []int `json:"pending,omitempty"`
+	// Stale are the act-once proposals still open or put off when
+	// shadow last changed; the engine expires them at the next tick.
+	Stale []string `json:"stale,omitempty"`
 	// SensorFailing is set from sensor.failed until sensor.ok.
 	SensorFailing bool `json:"sensor_failing,omitempty"`
 }
@@ -249,8 +254,13 @@ type EventFilter struct {
 	Loop  LoopID
 	Level Level
 	Types []string
+	// ActorKind keeps events by actor kind: human, system or model.
+	ActorKind string
 	// AfterSeq is exclusive: Seq > AfterSeq.
 	AfterSeq int64
+	// BeforeSeq, when positive, is exclusive: Seq < BeforeSeq. With Desc
+	// and Limit it pages back through the ledger.
+	BeforeSeq int64
 	// Since is inclusive: At >= Since.
 	Since time.Time
 	// Limit caps the result; with Desc the newest come first.

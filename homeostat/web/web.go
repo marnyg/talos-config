@@ -7,7 +7,7 @@
 // owner's devices, and pods are trusted by reachability, like every
 // gated Service in this cluster. Writes are verified here, each one:
 // an authz.Human from Options.Verifier (401 without one, 403 when the
-// device is not in the group) AND a same-origin request, because the
+// device is not in the group, 502 when the bridge could not be asked) AND a same-origin request, because the
 // gateway signs a token for anything the owner's device sends to this
 // host — including a request a hostile page makes the browser send.
 //
@@ -40,10 +40,20 @@ var templateFS embed.FS
 var staticFS embed.FS
 
 // Kinds are the sensor and effector kinds built into this binary: what
-// git allows the system to read and to do (invariant 4).
+// git allows the system to read and to do (invariant 4), as each kind's
+// package describes it.
 type Kinds struct {
-	Sensors   []string
-	Effectors []string
+	Sensors   []model.KindDoc
+	Effectors []model.KindDoc
+}
+
+// names are the kind names of ks.
+func names(ks []model.KindDoc) []string {
+	out := make([]string, len(ks))
+	for i, k := range ks {
+		out[i] = k.Name
+	}
+	return out
 }
 
 // Options wires the surface. Store, Engine and Verifier are required;
@@ -132,14 +142,15 @@ func (w *Web) write(h writeFunc) http.HandlerFunc {
 		who, err := w.o.Verifier.Verify(r)
 		switch {
 		case err == nil && who.Valid():
-		case errors.Is(err, authz.ErrNotInGroup):
+		case errors.Is(err, authz.ErrForbidden):
 			http.Error(rw, "Refused: this device is verified, but it is not in the admins group.", http.StatusForbidden)
 			return
-		case errors.Is(err, authz.ErrBridgeUnreachable):
-			http.Error(rw, "Not saved: the identity bridge did not answer, so nobody could be verified. Try again.", http.StatusServiceUnavailable)
+		case err == nil || errors.Is(err, authz.ErrNotHuman):
+			http.Error(rw, "Refused: no verified person is behind this request.", http.StatusUnauthorized)
 			return
 		default:
-			http.Error(rw, "Refused: no verified person is behind this request.", http.StatusUnauthorized)
+			slog.Warn("homeostat web: verify", "path", r.URL.Path, "err", err)
+			http.Error(rw, "Not saved: the identity bridge did not answer, so nobody could be verified. Try again.", http.StatusBadGateway)
 			return
 		}
 		r.Body = http.MaxBytesReader(rw, r.Body, 1<<20)

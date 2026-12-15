@@ -76,6 +76,9 @@ const (
 
 const day = 24 * time.Hour
 
+// perHour is the scale that turns seconds into hours.
+var perHour = strconv.FormatFloat(1.0/3600, 'g', -1, 64)
+
 func d(v time.Duration) model.Duration { return model.Duration(v) }
 
 // nudge is the first grant of a household or cluster loop: tell the
@@ -171,18 +174,31 @@ func Proposals(cfg Config) []model.Proposal {
 		Band:   band(5, 9, 0.2),
 		Grants: nudge(day, "shirt"),
 	}))
-	out = append(out, loopProposal("Watch today's steps?", model.Loop{
+	out = append(out, loopProposal("Watch your steps over the last week?", model.Loop{
 		ID: "steps", Domain: model.Household,
-		Title: "Steps today",
-		Why:   "Daily movement is the cheapest health habit, and the watch already counts it.",
-		Unit:  "steps",
-		// One row per local day, oldest first; the last day with steps
-		// is today once the watch has synced.
+		Title: "Steps, 7-day mean",
+		Why:   "Daily movement is the cheapest health habit, and the watch already counts it; a week's mean does not breach every morning the way today's running count would.",
+		Unit:  "steps/day",
+		// One row per local day, oldest first, today's included; the
+		// mean of the last seven rows that have a step count.
 		Sensor: httpJSON(time.Hour, map[string]string{"url": HealthRead + "/v1/daily", "secret": SecretHealth,
-			"path": "*.steps", "reduce": "last"}),
-		Drift:  model.Drift{Kind: model.Hold, StaleAfter: d(6 * time.Hour)},
+			"path": "*.steps", "tail": "7", "reduce": "avg"}),
+		Drift:  model.Drift{Kind: model.Hold, StaleAfter: d(day)},
 		Band:   band(7000, 3000, 0.1),
 		Grants: nudge(day, "athletic_shoe"),
+	}))
+	out = append(out, loopProposal("Watch how long you sleep?", model.Loop{
+		ID: "sleep", Domain: model.Household,
+		Title: "Sleep",
+		Why:   "Short nights add up before they are felt, and the watch already measures them.",
+		Unit:  "hours",
+		// One row per night, placed at the time it ended, oldest first:
+		// the last is last night. asleep_s is seconds asleep.
+		Sensor: httpJSON(2*time.Hour, map[string]string{"url": HealthRead + "/v1/sleep", "secret": SecretHealth,
+			"path": "*.asleep_s", "reduce": "last", "scale": perHour}),
+		Drift:  model.Drift{Kind: model.Hold, StaleAfter: d(36 * time.Hour)},
+		Band:   band(7, 5.5, 0.1),
+		Grants: nudge(day, "sleeping"),
 	}))
 	out = append(out, loopProposal("Watch days since your last workout?", model.Loop{
 		ID: "training", Domain: model.Household,
@@ -374,8 +390,18 @@ func reads(b model.SensorBinding) string {
 	if m := b.Params["minus"]; m != "" {
 		what += " − " + m
 	}
+	if n := b.Params["tail"]; n != "" {
+		what += " (last " + n + ")"
+	}
 	if r := b.Params["reduce"]; r != "" {
 		what = r + " of " + what
+	}
+	switch sc := b.Params["scale"]; sc {
+	case "":
+	case perHour:
+		what += ", seconds as hours"
+	default:
+		what += " × " + sc
 	}
 	return u + " → " + what + every
 }

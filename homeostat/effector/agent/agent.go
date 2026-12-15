@@ -30,6 +30,21 @@ const Kind = "agent"
 // a grant has no "secret" param.
 const DefaultSecret = "parent-token"
 
+// Doc is this kind as the chat and the Integrity page describe it.
+var Doc = model.KindDoc{
+	Name: Kind,
+	Doc:  "open a coding-agent session at the parent actor with a prompt the grant spells out",
+	Params: map[string]string{
+		"prompt": "the session's prompt (required); placeholders {title} {why} {value} {unit} {comfort} {x}",
+		"secret": "NAME of the mounted secret with the parent's token (default " + DefaultSecret + ")",
+		"repo":   "repository the session works in",
+		"ref":    "git ref to start from",
+		"branch": "branch to push to",
+		"title":  "the session's title",
+	},
+	Actuates: true,
+}
+
 // Effector submits one session per act.
 type Effector struct {
 	// Parent is the parent actor's API base URL.

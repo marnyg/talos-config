@@ -76,14 +76,14 @@ func TestBridgeRefusals(t *testing.T) {
 		status    int
 		user      string
 		token     string
-		notIn     bool // ErrNotInGroup (403)
+		want      string // human | forbidden | unreachable
 		wantCalls int
 	}{
-		{"401 is not human", http.StatusUnauthorized, "", "tok", false, 1},
-		{"403 is not in the group", http.StatusForbidden, "", "tok", true, 1},
-		{"500 is not human", http.StatusInternalServerError, "", "tok", false, 1},
-		{"200 naming nobody is not human", http.StatusOK, "", "tok", false, 1},
-		{"no token: the bridge is not asked", http.StatusOK, "phone", "", false, 0},
+		{"401 is not human", http.StatusUnauthorized, "", "tok", "human", 1},
+		{"403 is forbidden", http.StatusForbidden, "", "tok", "forbidden", 1},
+		{"500 is the bridge failing", http.StatusInternalServerError, "", "tok", "unreachable", 1},
+		{"200 naming nobody is not human", http.StatusOK, "", "tok", "human", 1},
+		{"no token: the bridge is not asked", http.StatusOK, "phone", "", "human", 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -92,14 +92,8 @@ func TestBridgeRefusals(t *testing.T) {
 			if h.Valid() {
 				t.Fatalf("made a human: %+v", h)
 			}
-			if !errors.Is(err, ErrNotHuman) {
-				t.Fatalf("err = %v, want ErrNotHuman", err)
-			}
-			if got := errors.Is(err, ErrNotInGroup); got != c.notIn {
-				t.Fatalf("ErrNotInGroup = %v, want %v (err %v)", got, c.notIn, err)
-			}
-			if errors.Is(err, ErrBridgeUnreachable) {
-				t.Fatalf("err = %v: the bridge did answer", err)
+			if got := kindOf(err); got != c.want {
+				t.Fatalf("err = %v: %s, want %s", err, got, c.want)
 			}
 			if s.calls != c.wantCalls {
 				t.Fatalf("bridge called %d times, want %d", s.calls, c.wantCalls)
@@ -113,7 +107,22 @@ func TestBridgeUnreachable(t *testing.T) {
 	url := srv.URL
 	srv.Close()
 	h, err := (Bridge{URL: url, Group: "admins"}).Verify(req("tok"))
-	if h.Valid() || !errors.Is(err, ErrBridgeUnreachable) || !errors.Is(err, ErrNotHuman) {
-		t.Fatalf("human %+v err %v, want ErrBridgeUnreachable", h, err)
+	if h.Valid() || kindOf(err) != "unreachable" {
+		t.Fatalf("human %+v err %v, want neither sentinel (502)", h, err)
 	}
+}
+
+// kindOf is how a caller maps the error to 401, 403 or 502.
+func kindOf(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, ErrNotHuman) && errors.Is(err, ErrForbidden):
+		return "both"
+	case errors.Is(err, ErrNotHuman):
+		return "human"
+	case errors.Is(err, ErrForbidden):
+		return "forbidden"
+	}
+	return "unreachable"
 }

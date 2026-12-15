@@ -25,6 +25,16 @@ import (
 // Kind is the name a binding uses for this sensor.
 const Kind = "internal"
 
+// Doc is this kind as the chat and the Integrity page describe it.
+var Doc = model.KindDoc{
+	Name: Kind,
+	Doc:  "a number the homeostat reads from its own ledger: the budgets and its own health",
+	Params: map[string]string{
+		"metric": "notifications_today | usd | open_proposals | sensors_failing",
+		"window": "for usd: how far back to sum, a duration like 24h or 30d",
+	},
+}
+
 // The metrics this kind knows.
 const (
 	NotificationsToday = "notifications_today"
