@@ -321,6 +321,7 @@ func Proposals(cfg Config) []model.Proposal {
 		Band:   band(0, 3, 0),
 		Grants: nudge(6*time.Hour, "rotating_light"),
 	}))
+	out = append(out, selfHealth())
 	return out
 }
 
