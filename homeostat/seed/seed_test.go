@@ -125,7 +125,8 @@ func TestProposalsAreWellFormed(t *testing.T) {
 	}
 	ls := loops(t, ps)
 	want := []model.LoopID{"attention", "tokens", "credit", "haircut", "laundry", "steps", "sleep", "training", "cash-buffer",
-		"snow-forecast", "car-parked-for-snow", "bank-login", "disk-headroom", "backup-age", "alerts-firing"}
+		"snow-forecast", "car-parked-for-snow", "bank-login", "disk-headroom", "backup-age", "alerts-firing",
+		"sensors-failing", "flapping", "chronic", "starved"}
 	for _, id := range want {
 		if _, ok := ls[id]; !ok {
 			t.Errorf("no loop %s", id)

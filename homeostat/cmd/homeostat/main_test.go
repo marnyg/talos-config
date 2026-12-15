@@ -31,10 +31,18 @@ func TestFlagDefaults(t *testing.T) {
 		{"chat", fmt.Sprint(c.chat), "true"},
 		{"ha", c.ha, "http://homeassistant.homeassistant.svc:8123"},
 		{"vacuum", c.seed.Vacuum, ""},
+		{"adapt", fmt.Sprint(c.adapt), "true"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("-%s = %q, want %q", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+func TestAdaptCanBeTurnedOff(t *testing.T) {
+	c, err := parseFlags([]string{"-adapt=false"}, io.Discard)
+	if err != nil || c.adapt {
+		t.Fatalf("-adapt=false: %v %v", c.adapt, err)
 	}
 }
 

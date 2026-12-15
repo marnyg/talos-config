@@ -9,8 +9,11 @@
 //
 // Params of a binding:
 //
-//	metric  notifications_today | usd | open_proposals | sensors_failing
-//	window  for usd: how far back to sum, a model.Duration ("24h", "30d")
+//	metric  notifications_today | usd | open_proposals | sensors_failing |
+//	        flapping | chronic | starved | escalated | nudge_response
+//	window  for usd: how far back to sum, a model.Duration ("24h", "30d");
+//	        for the health metrics (health.go): how far back to look
+//	max     for flapping: how many exits from band a window tolerates
 package self
 
 import (
@@ -30,8 +33,9 @@ var Doc = model.KindDoc{
 	Name: Kind,
 	Doc:  "a number the homeostat reads from its own ledger: the budgets and its own health",
 	Params: map[string]string{
-		"metric": "notifications_today | usd | open_proposals | sensors_failing",
-		"window": "for usd: how far back to sum, a duration like 24h or 30d",
+		"metric": "notifications_today | usd | open_proposals | sensors_failing | flapping | chronic | starved | escalated | nudge_response",
+		"window": "for usd: how far back to sum, a duration like 24h or 30d; for flapping, chronic, starved and nudge_response: how far back to look (defaults 7d, 7d, 2d, 14d)",
+		"max":    "for flapping: a loop that left its band more than this many times in the window flaps (default 3)",
 	},
 }
 
@@ -105,9 +109,11 @@ func (s *Sensor) read(ctx context.Context, m string, p map[string]string) (float
 			}
 		}
 		return float64(n), nil
+	case Flapping, Chronic, Starved, Escalated, NudgeResponse:
+		return s.health(ctx, m, p, now)
 	}
-	return 0, fmt.Errorf("unknown metric: want %s, %s, %s or %s",
-		NotificationsToday, USD, OpenProposals, SensorsFailing)
+	return 0, fmt.Errorf("unknown metric: want %s, %s, %s, %s, %s, %s, %s, %s or %s",
+		NotificationsToday, USD, OpenProposals, SensorsFailing, Flapping, Chronic, Starved, Escalated, NudgeResponse)
 }
 
 // notifications counts the notify acts that reached the human since

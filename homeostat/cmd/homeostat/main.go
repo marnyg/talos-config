@@ -1,8 +1,8 @@
 // Command homeostat serves the homeostat: one ledger in SQLite, the
-// deterministic tick on a timer, the web pages with every write, and
-// the chat. The wiring is package app (so homeostat/e2e can boot the
-// same program); this file is flags, the ticker, the listener and a
-// clean stop.
+// deterministic tick on a timer, the adapt level hourly (-adapt), the
+// web pages with every write, and the chat. The wiring is package app
+// (so homeostat/e2e can boot the same program); this file is flags,
+// the tickers, the listener and a clean stop.
 //
 // There is no flag that makes a person without the identity bridge
 // (invariant 2): for local use, run cmd/devbridge and point -bridge at
@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/marnyg/talos-config/homeostat/adapt"
 	"github.com/marnyg/talos-config/homeostat/cmd/homeostat/app"
 	"github.com/marnyg/talos-config/homeostat/llm"
 	"github.com/marnyg/talos-config/homeostat/seed"
@@ -48,6 +49,7 @@ type config struct {
 	modelSimple      string
 	modelComplex     string
 	seed             seed.Config
+	adapt            bool // run the adapt level hourly (invariant 3)
 }
 
 func parseFlags(args []string, out io.Writer) (config, error) {
@@ -76,6 +78,7 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	fs.Float64Var(&c.seed.Lon, "lon", 0, "seed: longitude of the snow forecast")
 	fs.StringVar(&c.seed.Account, "account", "", "seed: the bank account the cash buffer is, as finance-read names it (empty = not offered)")
 	fs.StringVar(&c.seed.Vacuum, "vacuum", "", "seed: the robot vacuum's Home Assistant entity id, vacuum.<name> (empty = the floors loop is not offered)")
+	fs.BoolVar(&c.adapt, "adapt", true, "run the adapt level once an hour: tune drift rates and grant effects, propose the rest (invariant 3)")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -137,12 +140,16 @@ func main() {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); a.Engine.Run(ctx, c.tick) }()
+	if c.adapt {
+		wg.Add(1)
+		go func() { defer wg.Done(); runAdapt(ctx, adapt.New(a.Store, adapt.WithLocation(time.Local)), time.Hour) }()
+	}
 
 	srv := &http.Server{Addr: c.listen, Handler: a.Handler, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.ListenAndServe() }()
-	log.Printf("homeostat: listening on %s, data in %s, tick %s, secrets in %s (%d mounted), chat %v",
-		c.listen, c.data, c.tick, c.secrets, len(a.Secrets.Names()), c.chat)
+	log.Printf("homeostat: listening on %s, data in %s, tick %s, secrets in %s (%d mounted), chat %v, adapt %v",
+		c.listen, c.data, c.tick, c.secrets, len(a.Secrets.Names()), c.chat, c.adapt)
 
 	failed := false
 	select {
