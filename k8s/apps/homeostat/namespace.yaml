@@ -1,0 +1,11 @@
+# `homeostat`: the loop keeper (epic talos-config-geon, homeostat/).
+# Inherits the cluster-wide PSS restricted default.
+#
+# NOT DEPLOYED YET: this directory is not listed in
+# k8s/clusters/homelab/cluster.yaml, so ArgoCD does not apply it. The
+# deploy step adds that line, seals homeostat-secrets and pins the
+# image digest.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: homeostat
