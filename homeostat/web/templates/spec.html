@@ -1,0 +1,11 @@
+{{define "content"}}
+<h1>Write a loop by hand</h1>
+<p class="muted">The escape hatch. Loops normally arrive as proposals you approve; this writes one directly, as you, in one ledger event. A new loop starts in shadow. Writing an existing id replaces that loop's spec{{if .From}} — this is <a href="/loops/{{.From}}">{{.From}}</a> as it stands{{end}}.</p>
+{{if .Errors}}<div class="errors" role="alert"><p><strong>Not saved.</strong> Fix {{if eq (len .Errors) 1}}this{{else}}these{{end}} and send again:</p>
+<ul>{{range .Errors}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+<form method="post" action="/loops">
+  <label for="spec">Loop spec (JSON)</label>
+  <textarea id="spec" name="spec" rows="24" spellcheck="false" autocapitalize="off" autocomplete="off">{{.Spec}}</textarea>
+  <div class="actions"><button class="primary">Write it</button><a class="button" href="/">Cancel</a></div>
+</form>
+{{end}}

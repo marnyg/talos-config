@@ -1,0 +1,70 @@
+{{/* Fragments: each is a whole element with data-swap-target, so a
+     write can answer app.js with exactly the element it replaces. */}}
+
+{{define "row"}}<article class="{{.Classes}}" id="loop-{{.ID}}" data-swap-target>
+  <div class="loop-head">
+    <a class="loop-title" href="/loops/{{.ID}}">{{.Title}}</a>
+    <span class="value">{{.Value}}</span>
+  </div>
+  {{.Bar}}
+  <div class="loop-meta">
+    <span class="state state-{{.StateCls}}">{{.State}}</span>
+    {{range .Flags}}<span class="flag flag-{{.Cls}}">{{.Text}}</span>{{end}}
+  </div>
+  {{if .Band}}<p class="muted band">{{.Band}}{{if .Observed}} · read {{.Observed}}{{end}}{{if .Confidence}} · confidence {{.Confidence}}{{end}}</p>{{end}}
+  <p class="next"><span class="muted">Next:</span> {{.Next}}</p>
+  {{if .SelfReport}}<form method="post" action="/loops/{{.ID}}/done" data-swap class="inline">
+    <input type="hidden" name="back" value="{{.Back}}">
+    <button>Done now</button>
+    <span class="form-error" role="alert" hidden></span>
+  </form>{{end}}
+</article>{{end}}
+
+{{define "card"}}<article class="card proposal st-{{.Status}}" id="p-{{.ID}}" data-swap-target>
+  <header class="muted"><span class="kind">{{.Kind}}</span>{{if .Loop}} · <a href="/loops/{{.Loop}}">{{.LoopTitle}}</a>{{end}}{{if eq .Status "deferred"}} · <span class="flag">put off</span>{{end}}</header>
+  <h3>{{.Title}}</h3>
+  {{if .Why}}<p>{{.Why}}</p>{{end}}
+  {{if .Evidence}}<dl class="evidence">{{range .Evidence}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>{{end}}
+  <section class="effect">
+    <h4>{{if .Decidable}}If you approve{{else if eq .Status "approved"}}What approval did{{else}}What it asked for (not done; shown against the state now){{end}}</h4>
+    {{if .NoEffect}}<p>Nothing changes: approving says you have seen it. What to do about it is yours.</p>
+    {{else}}<ol>{{range .Effects}}<li>{{.Words}}{{if .Lines}}<ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul>{{end}}<details><summary>raw event</summary><pre>{{.Raw}}</pre></details></li>{{end}}</ol>{{end}}
+  </section>
+  <p class="muted">Asked {{ago .Raised}} by {{.By}}.</p>
+  {{if .Decidable}}<form method="post" action="/decisions/{{.ID}}" data-swap class="decide">
+    <input type="hidden" name="back" value="/decisions">
+    <label>Note (optional) <input type="text" name="note" maxlength="500" autocomplete="off"></label>
+    <div class="actions">
+      <button name="choice" value="approve" class="primary">Approve</button>
+      <button name="choice" value="reject">Reject</button>
+      {{if eq .Status "open"}}<button name="choice" value="defer">Later</button>{{end}}
+    </div>
+    <p class="form-error" role="alert" hidden></p>
+  </form>
+  {{else if .Answer}}<p class="answer"><strong>{{.Answer.Choice}}</strong> by {{.Answer.By}}, {{when .Answer.At}}{{if .Answer.Note}} — “{{.Answer.Note}}”{{end}}</p>
+  {{else}}<p class="answer"><strong>{{.Status}}</strong></p>{{end}}
+</article>{{end}}
+
+{{define "values"}}<div id="values" data-swap-target>
+  <ul class="values">{{range .}}<li>
+    <span>“{{.Text}}”</span> <span class="muted">stated {{when .At}}</span>
+    <form method="post" action="/values" data-swap data-confirm="Withdraw this value?" class="inline">
+      <input type="hidden" name="back" value="/integrity#values">
+      <input type="hidden" name="withdraw" value="{{.Seq}}">
+      <button>Withdraw</button>
+    </form>
+  </li>{{else}}<li class="muted">No values stated yet. Models read these before drafting anything.</li>{{end}}</ul>
+  <form method="post" action="/values" data-swap>
+    <input type="hidden" name="back" value="/integrity#values">
+    <label for="value-text">State a value</label>
+    <textarea id="value-text" name="text" rows="2" placeholder="Sleep matters more than a tidy flat."></textarea>
+    <div class="actions"><button>State it</button></div>
+    <p class="form-error" role="alert" hidden></p>
+  </form>
+</div>{{end}}
+
+{{define "event"}}<li class="ev lvl-{{.Level}} actor-{{.Kind}}">
+  <div class="ev-head"><span class="seq">#{{.Seq}}</span> <time datetime="{{iso .At}}">{{when .At}}</time> <span class="lvl">{{.Level}}</span> <span class="who">{{.Actor}}</span></div>
+  <div>{{.Words}}</div>
+  <details><summary>raw</summary><pre>{{.Raw}}</pre></details>
+</li>{{end}}

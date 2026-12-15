@@ -1,0 +1,19 @@
+{{define "content"}}
+<h1>Decisions</h1>
+<p class="muted">Each card says what approval will append to the ledger, exactly. Nothing a model or the engine proposes happens until you approve it here.</p>
+
+<section>
+  <h2>Open{{if .Waiting}} ({{len .Waiting}}){{end}}</h2>
+  {{range .Waiting}}{{template "card" .}}{{else}}<p class="muted">Nothing is waiting for you.</p>{{end}}
+</section>
+
+{{if .Later}}<section>
+  <h2>Put off ({{len .Later}})</h2>
+  {{range .Later}}{{template "card" .}}{{end}}
+</section>{{end}}
+
+<section class="settled">
+  <h2>Decided</h2>
+  {{range .Decided}}{{template "card" .}}{{else}}<p class="muted">No decisions yet.</p>{{end}}
+</section>
+{{end}}
