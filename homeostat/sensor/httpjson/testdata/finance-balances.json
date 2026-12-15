@@ -1,0 +1,6 @@
+[
+  {"account":"checking","name":"Brukskonto","balance":1234.5,"currency":"NOK"},
+  {"account":"savings","name":"Sparekonto","balance":50000,"currency":"NOK"},
+  {"account":"buffer","name":"Buffer","balance":15765.5,"currency":"NOK"},
+  {"account":"1001","name":"Numbered","balance":-100,"currency":"NOK"}
+]
