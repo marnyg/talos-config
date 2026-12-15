@@ -78,12 +78,13 @@ const (
 func LevelOf(typ string) Level {
 	switch typ {
 	case EvLoopSet, EvLoopShadow, EvLoopPaused, EvLoopRetired,
-		EvValueStated, EvValueWithdrawn, EvDecided, EvActOnce:
+		EvValueStated, EvValueWithdrawn, EvDecided, EvActOnce, EvAgentOnce:
 		return Purpose
 	case EvProposed, EvProposalExpired, EvTuned:
 		return Adapt
 	case EvBandOut, EvBandBreach, EvBandIn, EvActed, EvOutcome,
-		EvEscalated, EvSensorFailed, EvSensorOK, EvMetered:
+		EvEscalated, EvSensorFailed, EvSensorOK, EvMetered,
+		EvAgentStarted, EvAgentOpened, EvAgentFailed:
 		return Regulate
 	}
 	return ""
@@ -245,6 +246,9 @@ type State struct {
 	Runtime   map[LoopID]Runtime  `json:"runtime"`
 	Proposals map[string]Proposal `json:"proposals"`
 	Values    []Value             `json:"values"`
+	// Agents are the approved agent sessions not yet opened or failed,
+	// oldest first (agent.go).
+	Agents []AgentRun `json:"agents,omitempty"`
 	// Seq is the last event reduced.
 	Seq int64 `json:"seq"`
 }

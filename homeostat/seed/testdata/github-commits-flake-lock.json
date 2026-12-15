@@ -1,0 +1,49 @@
+[
+ {
+  "sha": "2222222222222222222222222222222222222222",
+  "node_id": "C_invented",
+  "commit": {
+   "author": {
+    "name": "owner",
+    "email": "owner@example.invalid",
+    "date": "2026-11-05T12:00:00Z"
+   },
+   "committer": {
+    "name": "owner",
+    "email": "owner@example.invalid",
+    "date": "2026-11-05T12:00:00Z"
+   },
+   "message": "flake.lock: update nixpkgs",
+   "tree": {
+    "sha": "3333333333333333333333333333333333333333",
+    "url": "https://api.github.com/repos/marnyg/talos-config/git/trees/3333333333333333333333333333333333333333"
+   },
+   "url": "https://api.github.com/repos/marnyg/talos-config/git/commits/2222222222222222222222222222222222222222",
+   "comment_count": 0,
+   "verification": {
+    "verified": true,
+    "reason": "valid",
+    "signature": null,
+    "payload": null,
+    "verified_at": "2026-11-05T12:00:01Z"
+   }
+  },
+  "url": "https://api.github.com/repos/marnyg/talos-config/commits/2222222222222222222222222222222222222222",
+  "html_url": "https://github.com/marnyg/talos-config/commit/2222222222222222222222222222222222222222",
+  "author": {
+   "login": "owner",
+   "id": 1,
+   "type": "User"
+  },
+  "committer": {
+   "login": "owner",
+   "id": 1,
+   "type": "User"
+  },
+  "parents": [
+   {
+    "sha": "4444444444444444444444444444444444444444"
+   }
+  ]
+ }
+]

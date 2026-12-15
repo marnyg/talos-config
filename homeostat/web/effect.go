@@ -46,6 +46,8 @@ func effectOf(ef model.Event, st model.State) Effect {
 		l    model.Loop
 	)
 	switch ef.Type {
+	case model.EvAgentOnce:
+		return agentOnceWords(ef, out)
 	case model.EvLoopSet:
 		if !get(&l) {
 			break

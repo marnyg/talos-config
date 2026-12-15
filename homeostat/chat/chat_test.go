@@ -508,7 +508,7 @@ func TestDraftBindsOnlyToWhatExistsAndIsApprovable(t *testing.T) {
 			Effect: []effectArg{{Type: model.EvActed, Loop: "laundry"}}}, `"acted" is not a purpose event`},
 		{"no effect", proposeArgs{Kind: "shadow-off", Title: "q", Why: "w"}, "needs the events approval appends"},
 		{"no question", proposeArgs{Kind: "diagnose", Why: "w"}, "title"},
-		{"unknown kind", proposeArgs{Kind: "spawn-agent", Title: "q", Why: "w"}, `kind "spawn-agent"`},
+		{"unknown kind", proposeArgs{Kind: "launch-rocket", Title: "q", Why: "w"}, `kind "launch-rocket"`},
 		{"act once in band", proposeArgs{Kind: "act-once", Title: "q", Why: "w",
 			Effect: []effectArg{{Type: model.EvActOnce, Loop: "laundry", Payload: json.RawMessage(`{"grant":0}`)}}}, "back in its band"},
 		{"no such loop", proposeArgs{Kind: "shadow-off", Title: "q", Why: "w",

@@ -71,12 +71,12 @@ func (c *Chat) toolsFor(role string) map[string]tool {
 		"propose": {
 			spec: llm.ToolSpec{Name: "propose", Description: "Raise a proposal for the owner to approve or reject. The only way to change anything. It is dry-run first: if approving it would be refused, you get the error and nothing is raised. At most 5 open proposals from a model at a time.",
 				Parameters: json.RawMessage(`{"type":"object","properties":{` +
-					`"kind":{"type":"string","enum":["loop-set","loop-retire","shadow-off","grant-tier","act-once","purchase","diagnose"]},` +
+					`"kind":{"type":"string","enum":["loop-set","loop-retire","shadow-off","grant-tier","act-once","purchase","diagnose","spawn-agent"]},` +
 					`"title":{"type":"string","description":"the question to the owner, in plain words"},` +
 					`"why":{"type":"string","description":"the evidence, in plain words"},` +
 					`"loop":{"type":"string","description":"the loop it is about, if any"},` +
 					`"evidence":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"string"}},"required":["label","value"]}},` +
-					`"effect":{"type":"array","description":"the purpose events approval appends, unchanged","items":{"type":"object","properties":{"type":{"type":"string","enum":["loop.set","loop.shadow","loop.paused","loop.retired","value.stated","value.withdrawn","act.once"]},"loop":{"type":"string"},"payload":{"type":"object"}},"required":["type"]}}` +
+					`"effect":{"type":"array","description":"the purpose events approval appends, unchanged","items":{"type":"object","properties":{"type":{"type":"string","enum":["loop.set","loop.shadow","loop.paused","loop.retired","value.stated","value.withdrawn","act.once","agent.once"]},"loop":{"type":"string"},"payload":{"type":"object"}},"required":["type"]}}` +
 					`},"required":["kind","title","why"]}`)},
 			run: (*turn).propose,
 		},
@@ -467,7 +467,7 @@ type proposeArgs struct {
 	Effect   []effectArg  `json:"effect,omitempty"`
 }
 
-var proposalKinds = []string{"loop-set", "loop-retire", "shadow-off", "grant-tier", "act-once", "purchase", "diagnose"}
+var proposalKinds = []string{"loop-set", "loop-retire", "shadow-off", "grant-tier", "act-once", "purchase", "diagnose", model.SpawnAgent}
 
 // errCap is the answer past the cap; the model is to relay it.
 var errCap = fmt.Errorf("there are already %d open proposals from a model; ask the owner to decide some of them first", maxOpenByModel)
@@ -508,6 +508,9 @@ func (c *Chat) draft(ctx context.Context, a proposeArgs, now time.Time, by model
 		return model.Proposal{}, errors.New("why: the evidence is empty")
 	case len(a.Effect) == 0 && a.Kind != "purchase" && a.Kind != "diagnose":
 		return model.Proposal{}, fmt.Errorf("effect: a %s proposal needs the events approval appends", a.Kind)
+	}
+	if err := c.spawnable(a); err != nil {
+		return model.Proposal{}, err
 	}
 	st, err := c.store.State(ctx)
 	if err != nil {
@@ -554,6 +557,9 @@ func (c *Chat) effect(ef effectArg) (model.Event, error) {
 	e := model.Event{Level: model.Purpose, Type: ef.Type, Loop: ef.Loop}
 	if p := bytes.TrimSpace(ef.Payload); len(p) > 0 && !bytes.Equal(p, []byte("null")) {
 		e.Payload = ef.Payload
+	}
+	if ef.Type == model.EvAgentOnce {
+		return agentEffect(e)
 	}
 	if ef.Type != model.EvLoopSet {
 		return e, nil

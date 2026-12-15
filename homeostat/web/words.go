@@ -251,6 +251,9 @@ func describe(ev model.Event, st model.State) template.HTML {
 	)
 	get := func(v any) bool { return json.Unmarshal(ev.Payload, v) == nil }
 	id := code(ev.Loop)
+	if h, ok := describeAgent(ev); ok {
+		return h
+	}
 	switch ev.Type {
 	case model.EvLoopSet:
 		if get(&loop) {

@@ -454,6 +454,8 @@ func TestEffectWordsForEveryPurposeEvent(t *testing.T) {
 		{"value withdrawn", ev(model.EvValueWithdrawn, "", model.Ref{Seq: st.Values[0].Seq}), "withdraw the value “Sleep before chores.”", nil},
 		{"decided", ev(model.EvDecided, "", model.Decided{Proposal: "pv", Choice: "approve"}), "answer “q”: approve", nil},
 		{"act once", ev(model.EvActOnce, "dishes", model.ActOnce{Grant: 0}), "act once on <code>dishes</code> with notify (grant 1)", []string{"for this excursion only"}},
+		{"agent once", ev(model.EvAgentOnce, "", model.AgentOnce{Prompt: "Fix <main>.", Repo: "marnyg/talos-config", Ref: "main", Title: "Fix main"}),
+			"open an agent session on <code>marnyg/talos-config</code> at <code>main</code>: Fix main", []string{"<pre>Fix &lt;main&gt;.</pre>"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -480,7 +482,7 @@ func TestEffectWordsForEveryPurposeEvent(t *testing.T) {
 	for _, c := range cases {
 		seen[c.ev.Type] = true
 	}
-	for _, typ := range []string{model.EvLoopSet, model.EvLoopShadow, model.EvLoopPaused, model.EvLoopRetired, model.EvValueStated, model.EvValueWithdrawn, model.EvDecided, model.EvActOnce} {
+	for _, typ := range []string{model.EvLoopSet, model.EvLoopShadow, model.EvLoopPaused, model.EvLoopRetired, model.EvValueStated, model.EvValueWithdrawn, model.EvDecided, model.EvActOnce, model.EvAgentOnce} {
 		if !seen[typ] {
 			t.Errorf("no case for %s", typ)
 		}

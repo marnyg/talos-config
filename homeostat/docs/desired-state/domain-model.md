@@ -87,6 +87,20 @@ variable is in its band, or some distance outside it.
   bridge accepted. The only thing that can append a purpose event.
 - **Footprint** — the credentials mounted and the grants given: what
   the system can touch. Shown on the Integrity page.
+- **Agent on demand** — one-off work that is not a variable to hold
+  ("bump the Go toolchain"), done by one coding-agent session at the
+  parent actor. The owner asks in the chat; a model drafts a
+  `spawn-agent` proposal whose one effect is `agent.once` {prompt,
+  repo `owner/name`, ref, branch, title} — a purpose event bound to no
+  loop. The prompt is the whole brief and holds values only
+  (invariant 6). The tick carries out each approved one before any loop
+  acts, through the `agent` kind, exactly once: `agent.started` before
+  the call, then `agent.opened` (with the session's link) or
+  `agent.failed` (a plain reason, never retried; a start with no answer
+  after a restart fails as interrupted). It costs no attention; it
+  waits while `tokens` is unobserved or in breach, and past 3 starts a
+  day. Without the `parent-token` secret the chat offers no such card
+  and an act fails plainly.
 
 ## Engine semantics (what a tick does)
 
@@ -166,8 +180,10 @@ unobserved or in breach (invariant 8).
 ## First loops (shipped as proposals, none active until decided)
 
 What `seed` raises on first boot (`seed.Proposals`). Approving a card
-creates its loops in shadow; every grant is one remind-tier `notify`
-costing 1 attention, so the budgets are approved first.
+creates its loops in shadow; every first grant is one remind-tier
+`notify` costing 1 attention, so the budgets are approved first. The
+code loops add a second grant, an `agent` at tier propose: one card per
+excursion before any session opens.
 
 | Loop | Domain | Sensor | Band (comfort / viable) | First grant |
 |---|---|---|---|---|
@@ -183,9 +199,11 @@ costing 1 attention, so the budgets are approved first.
 | `bank-login` | cluster | `finance-read` `/v1/status` `login_days_left` | 14 / 3 days | notify, daily |
 | `disk-headroom`, `backup-age` | cluster | Prometheus | 20 / 10 % free, 30 / 48 hours | notify, daily |
 | `alerts-firing` | cluster | Alertmanager: active, unsilenced, not severity `none` | 0 / 3 alerts | notify, 6 h |
+| `main-deployable` | code | GitHub `/repos/{repo}/commits/main/check-runs`: 1 unless a run's `conclusion` is `failure` (only with `-repo`) | 1 / 0 (green / red) | notify, 12 h; `agent` at propose: find why main is red, open a fixing PR |
+| `lock-age` | code | GitHub `/repos/{repo}/commits?path=flake.lock&per_page=1` `0.commit.committer.date`, in days (only with `-repo`) | 30 / 90 days | notify, daily; `agent` at propose: update the lock, run the gates, open a PR |
 
 Not seeded yet: `floors` (needs a Home Assistant binding and the
-`ha-service` effector) and `main-deployable` (the code domain).
+`ha-service` effector).
 
 Not loops: fixing the car and installing a fridge camera are one-off
 work. The system's part is to notice a loop that lacks a sensor

@@ -29,6 +29,7 @@ func TestFlagDefaults(t *testing.T) {
 		{"tick", c.tick.String(), time.Minute.String()},
 		{"openrouter", c.openrouter, "https://openrouter.ai/api/v1"},
 		{"chat", fmt.Sprint(c.chat), "true"},
+		{"repo", c.seed.Repo, "marnyg/talos-config"},
 		{"ha", c.ha, "http://homeassistant.homeassistant.svc:8123"},
 		{"vacuum", c.seed.Vacuum, ""},
 		{"adapt", fmt.Sprint(c.adapt), "true"},
@@ -51,6 +52,7 @@ func TestFlagErrors(t *testing.T) {
 		{"-tick", "0s"},
 		{"stray"},
 		{"-lat", "north"},
+		{"-repo", "https://github.com/marnyg/talos-config"},
 		{"-vacuum", "robot"},
 		{"-vacuum", "light.hall"},
 	} {
