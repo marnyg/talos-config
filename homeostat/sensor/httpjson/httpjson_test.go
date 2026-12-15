@@ -91,34 +91,43 @@ func TestPaths(t *testing.T) {
 		want    float64
 	}{
 		// OpenRouter key: tokens budget.
-		{"openrouter-key.json", P{"path": "data.usage"}, 1.2},
-		{"openrouter-key.json", P{"path": "data.limit_remaining"}, 23.8},
+		// OpenRouter key (the real shape: no limit set): tokens budget.
+		{"openrouter-key.json", P{"path": "data.usage"}, 338.69},
+		{"openrouter-key.json", P{"path": "data.usage_daily"}, 0.75},
+		{"openrouter-key.json", P{"path": "data.usage_weekly", "scale": "0.5"}, 2.06},
 		{"openrouter-key.json", P{"path": "data.is_free_tier", "as": "bool"}, 0},
 		{"openrouter-key.json", P{"path": "data.rate_limit.requests"}, -1},
 		// finance-read status: bank-login.
 		{"finance-status.json", P{"path": "login_days_left"}, 212},
 		{"finance-status.json", P{"path": "needs_login", "as": "bool"}, 0},
 		{"finance-status.json", P{"path": "last_sync", "as": "age_hours"}, 6},
-		// finance-read balances: cash-buffer.
-		{"finance-balances.json", P{"path": "*.balance", "reduce": "sum"}, 66900},
-		{"finance-balances.json", P{"path": "*.balance", "reduce": "avg"}, 16725},
-		{"finance-balances.json", P{"path": "*.balance", "reduce": "min"}, -100},
-		{"finance-balances.json", P{"path": "*.balance", "reduce": "max"}, 50000},
-		{"finance-balances.json", P{"path": "*.balance", "reduce": "last"}, -100},
-		{"finance-balances.json", P{"path": "*.balance"}, 1234.5},
-		{"finance-balances.json", P{"path": "*.balance", "limit": "2", "reduce": "sum"}, 51234.5},
-		{"finance-balances.json", P{"path": "*.balance", "reduce": "sum", "scale": "0.001"}, 66.9},
-		{"finance-balances.json", P{"path": "[account=savings].balance"}, 50000},
-		{"finance-balances.json", P{"path": "*.[account=buffer].balance"}, 15765.5},
-		{"finance-balances.json", P{"path": "[account=1001].balance"}, -100},
-		{"finance-balances.json", P{"path": "[balance=50000].balance"}, 50000},
-		{"finance-balances.json", P{"path": "[balance=5e4].balance"}, 50000},
-		{"finance-balances.json", P{"path": "[currency=NOK]", "reduce": "count"}, 4},
-		{"finance-balances.json", P{"path": "*", "reduce": "count"}, 4},
-		{"finance-balances.json", P{"path": "0.balance"}, 1234.5},
-		{"finance-balances.json", P{"path": "-1.balance"}, -100},
+		// finance-read balances (one row per account per day): cash-buffer.
+		{"finance-balances.json", P{"path": "*.balance", "reduce": "sum"}, 88225.95},
+		{"finance-balances.json", P{"path": "*.balance", "reduce": "avg"}, 14704.325},
+		{"finance-balances.json", P{"path": "*.balance", "reduce": "min"}, 5310.9},
+		{"finance-balances.json", P{"path": "*.balance", "reduce": "max"}, 26000},
+		{"finance-balances.json", P{"path": "*.balance", "reduce": "last"}, 18250.5},
+		{"finance-balances.json", P{"path": "*.balance"}, 8120.4},
+		{"finance-balances.json", P{"path": "*.balance", "limit": "2", "reduce": "sum"}, 34120.4},
+		{"finance-balances.json", P{"path": "*.balance", "reduce": "sum", "scale": "0.001"}, 88.22595},
+		{"finance-balances.json", P{"path": "[account=Buffer].balance"}, 26000},
+		{"finance-balances.json", P{"path": "[account=Buffer].balance", "reduce": "last"}, 18250.5},
+		{"finance-balances.json", P{"path": "*.[account=Buffer].balance"}, 26000},
+		{"finance-balances.json", P{"path": "[balance=24500].balance"}, 24500},
+		{"finance-balances.json", P{"path": "[balance=2.45e4].balance"}, 24500},
+		{"finance-balances.json", P{"path": "[t=1797141600000]", "reduce": "count"}, 2},
+		{"finance-balances.json", P{"path": "[account=Buffer]", "reduce": "count"}, 3},
+		{"finance-balances.json", P{"path": "*", "reduce": "count"}, 6},
+		{"finance-balances.json", P{"path": "0.balance"}, 8120.4},
+		{"finance-balances.json", P{"path": "-1.balance"}, 18250.5},
+		{"finance-balances.json", P{"path": "[account=Brukskonto].available", "reduce": "min"}, 5310.9},
 		{"finance-balances.json", P{"path": "[account=nobody].balance", "reduce": "count"}, 0},
 		{"finance-balances.json", P{"path": "[account=nobody].balance", "empty": "-1"}, -1},
+		// tail keeps the last N matches; limit the first N.
+		{"finance-balances.json", P{"path": "*.balance", "tail": "2", "reduce": "sum"}, 23561.4},
+		{"finance-balances.json", P{"path": "[account=Buffer].balance", "tail": "1"}, 18250.5},
+		{"finance-balances.json", P{"path": "[account=Brukskonto].balance", "tail": "2", "reduce": "avg"}, 5677.525},
+		{"finance-balances.json", P{"path": "[account=Brukskonto].balance", "tail": "7", "reduce": "count"}, 3},
 		// met.no: snow-forecast (min of the next 24 hours).
 		{"metno-forecast.json", P{"path": "properties.timeseries.*.data.instant.details.air_temperature", "limit": "24", "reduce": "min"}, -3.4},
 		{"metno-forecast.json", P{"path": "properties.timeseries.*.data.instant.details.air_temperature", "reduce": "min"}, -9.1},
@@ -175,6 +184,10 @@ func TestErrors(t *testing.T) {
 		{P{"path": "data.usage", "as": "percent"}, `as "percent"`},
 		{P{"path": "data.usage", "reduce": "median"}, `reduce "median"`},
 		{P{"path": "data.usage", "limit": "0"}, `limit "0"`},
+		{P{"path": "data.usage", "tail": "-1"}, `tail "-1"`},
+		{P{"path": "data.usage", "limit": "1", "tail": "1"}, "limit and tail: choose one"},
+		{P{"path": "data.limit"}, "null, not a number"},
+		{P{"path": "data.limit_remaining", "reduce": "max"}, "null, not a number"},
 		{P{"path": "data.usage", "scale": "x"}, `scale "x"`},
 		{P{"path": "data.usage", "empty": "none"}, `empty "none"`},
 		{P{"path": "data..usage"}, "segment 2: empty"},
@@ -314,7 +327,7 @@ func TestRedirects(t *testing.T) {
 	}
 
 	// Without one, it is followed.
-	if v, err := read(t, origin.URL+"/away", map[string]string{"path": "data.usage"}, nil); err != nil || v != 1.2 {
+	if v, err := read(t, origin.URL+"/away", map[string]string{"path": "data.usage"}, nil); err != nil || v != 338.69 {
 		t.Fatalf("cross-host redirect without bearer: %v %v", v, err)
 	}
 	if elsewhere.auth != "" {
@@ -322,7 +335,7 @@ func TestRedirects(t *testing.T) {
 	}
 
 	// A same-host redirect keeps the bearer.
-	if v, err := read(t, origin.URL+"/home", map[string]string{"path": "data.usage", "secret": "k"}, sec); err != nil || v != 1.2 {
+	if v, err := read(t, origin.URL+"/home", map[string]string{"path": "data.usage", "secret": "k"}, sec); err != nil || v != 338.69 {
 		t.Fatalf("same-host redirect: %v %v", v, err)
 	}
 }
@@ -360,9 +373,9 @@ func TestMinus(t *testing.T) {
 		{credits, P{"path": "data.total_credits", "minus": "data.total_usage", "scale": "100"}, 3775},
 		{credits, P{"path": "data.total_usage", "minus": "data.total_credits"}, -37.75},
 		// The same reduce and limit apply to both sides.
-		{balances, P{"path": "*.balance", "minus": "[account=savings].balance", "reduce": "sum"}, 16900},
+		{balances, P{"path": "*.balance", "minus": "[account=Buffer].balance", "reduce": "sum"}, 19475.45},
 		{balances, P{"path": "*.balance", "minus": "*.balance", "limit": "1", "reduce": "sum"}, 0},
-		{balances, P{"path": "*", "minus": "[currency=NOK]", "reduce": "count"}, 0},
+		{balances, P{"path": "*", "minus": "[account=Buffer]", "reduce": "count"}, 3},
 		// A miss of path with empty set is the empty value; minus is not read.
 		{balances, P{"path": "[account=nobody].balance", "minus": "[account=nobody].balance", "empty": "7"}, 7},
 	}

@@ -21,6 +21,7 @@
 //	            total_credits − total_usage). It must match: "empty" is
 //	            the value when path matches nothing, not when minus does
 //	limit       keep the first N matches
+//	tail        keep the last N matches ("the last 7 days"); not with limit
 //	reduce      first|last|min|max|sum|avg|count (default first)
 //	as          number|bool|age_hours|age_days|equals:<text> (default number)
 //	scale       multiply the result
@@ -109,6 +110,13 @@ func (s *Sensor) read(ctx context.Context, p map[string]string, sec model.Secret
 	if err != nil {
 		return 0, err
 	}
+	tail, err := optInt(p, "tail")
+	if err != nil {
+		return 0, err
+	}
+	if limit > 0 && tail > 0 {
+		return 0, errors.New("limit and tail: choose one")
+	}
 	scale, err := optFloat(p, "scale", 1)
 	if err != nil {
 		return 0, err
@@ -136,6 +144,9 @@ func (s *Sensor) read(ctx context.Context, p map[string]string, sec model.Secret
 		ms := x.eval(doc)
 		if limit > 0 && len(ms) > limit {
 			ms = ms[:limit]
+		}
+		if tail > 0 && len(ms) > tail {
+			ms = ms[len(ms)-tail:]
 		}
 		if how == "count" {
 			return float64(len(ms)), len(ms), nil

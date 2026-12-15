@@ -1,6 +1,8 @@
 [
-  {"account":"checking","name":"Brukskonto","balance":1234.5,"currency":"NOK"},
-  {"account":"savings","name":"Sparekonto","balance":50000,"currency":"NOK"},
-  {"account":"buffer","name":"Buffer","balance":15765.5,"currency":"NOK"},
-  {"account":"1001","name":"Numbered","balance":-100,"currency":"NOK"}
+{"time":"2026-12-13T06:00:00Z","t":1797141600000,"account":"Brukskonto","balance":8120.4,"available":8120.4},
+{"time":"2026-12-13T06:00:00Z","t":1797141600000,"account":"Buffer","balance":26000,"available":26000},
+{"time":"2026-12-14T06:00:00Z","t":1797228000000,"account":"Brukskonto","balance":6044.15,"available":5900},
+{"time":"2026-12-14T06:00:00Z","t":1797228000000,"account":"Buffer","balance":24500,"available":24500},
+{"time":"2026-12-15T06:00:00Z","t":1797314400000,"account":"Brukskonto","balance":5310.9,"available":5310.9},
+{"time":"2026-12-15T06:00:00Z","t":1797314400000,"account":"Buffer","balance":18250.5,"available":null}
 ]
