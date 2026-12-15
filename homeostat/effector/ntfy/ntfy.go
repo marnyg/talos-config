@@ -74,7 +74,8 @@ type action struct {
 }
 
 // Do publishes the notification. Grant params: topic, priority (1-5),
-// tags (comma-separated), actions ("none" drops the buttons).
+// tags (comma-separated), actions ("none" drops the buttons). Without
+// a priority param a breach is 4, anything else 3.
 func (e *Effector) Do(ctx context.Context, req effector.Request, _ model.Secrets) (effector.Result, error) {
 	p := req.Grant.Params
 	m := message{
@@ -93,7 +94,7 @@ func (e *Effector) Do(ctx context.Context, req effector.Request, _ model.Secrets
 			return effector.Result{}, fmt.Errorf("ntfy: priority %q: want 1-5", s)
 		}
 		m.Priority = n
-	case req.X >= 1: // breach, the same edge as model.NextState
+	case req.State == model.Breach:
 		m.Priority = 4
 	default:
 		m.Priority = 3

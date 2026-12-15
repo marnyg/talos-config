@@ -3,8 +3,11 @@ package model
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/marnyg/talos-config/homeostat/authz"
@@ -122,26 +125,34 @@ type (
 		X     float64 `json:"x"`
 		Value float64 `json:"value"`
 	}
-	// Acted is one act, or one would-have-acted when Shadow is set.
+	// Acted is one act, or one would-have-acted when Shadow is set. It
+	// is appended BEFORE the effector is called, so its seq is the act's
+	// identity (effector.Request.Act); what the effector did follows as
+	// an Outcome naming that seq. Every acted counts toward
+	// Runtime.Acts — shadow and failed ones too (invariant 10) — except
+	// an Inform: the tell after an act-inform act, which is attention
+	// spent but not a second act.
 	Acted struct {
 		Grant    int     `json:"grant"`
 		Effector string  `json:"effector"`
 		Tier     Tier    `json:"tier"`
 		Shadow   bool    `json:"shadow,omitempty"`
+		Inform   bool    `json:"inform,omitempty"`
 		X        float64 `json:"x"`
 		Urgency  float64 `json:"urgency"`
 		Text     string  `json:"text,omitempty"`
-		// Ref is what the effector made: a URL, a task id, a session.
-		Ref string `json:"ref,omitempty"`
-		// Err is set when the effector failed.
-		Err string `json:"err,omitempty"`
 	}
-	// Outcome is what became of an act.
+	// Outcome is what became of an act: first what the effector did
+	// (delivered | failed, by the engine), then, maybe, what the human
+	// said (done | snoozed | ignored, through Store.Witness).
 	Outcome struct {
-		Act    int64  `json:"act"`    // seq of the acted event
-		Result string `json:"result"` // done | snoozed | ignored | failed
+		Act    int64  `json:"act"` // seq of the acted event
+		Result string `json:"result"`
+		// Ref is what the effector made: a URL, a task id, a session.
+		Ref    string `json:"ref,omitempty"`
 		Detail string `json:"detail,omitempty"`
 	}
+	// Escalated: a loop stopped acting (invariant 10).
 	Escalated struct {
 		Acts   int    `json:"acts"`
 		Reason string `json:"reason"`
@@ -155,6 +166,16 @@ type (
 		USD    float64 `json:"usd"`
 		Reason string  `json:"reason,omitempty"`
 	}
+)
+
+// Outcome results. The first two are the engine's, right after the
+// act; the last three are a human's.
+const (
+	Delivered = "delivered"
+	Failed    = "failed"
+	Done      = "done"
+	Snoozed   = "snoozed"
+	Ignored   = "ignored"
 )
 
 // Proposal is a question to the owner. Effect is exactly what
@@ -194,14 +215,18 @@ type Runtime struct {
 	State BandState `json:"state"`
 	// Since is when State was entered.
 	Since time.Time `json:"since"`
-	// Acts counts non-shadow acts since the loop last left its band.
+	// Acts counts acted events (shadow and failed included, Inform
+	// not) since the loop last left its band, or since shadow last
+	// turned off (invariant 10).
 	Acts int `json:"acts"`
 	// LastAct is the time of the last act (shadow included), by grant.
 	LastAct map[int]time.Time `json:"last_act,omitempty"`
-	// Escalated is set from escalated until the next band.in.
+	// Escalated is set from escalated until the next band.in, or until
+	// shadow turns off.
 	Escalated bool `json:"escalated,omitempty"`
-	// Proposed is set while an act-once proposal for this excursion is
-	// open, so that a propose-tier grant asks once.
+	// Proposed is set once an act-once proposal was raised this
+	// excursion (whatever became of it), so that a propose-tier grant
+	// asks once. Cleared by band.in and by shadow turning off.
 	Proposed bool `json:"proposed,omitempty"`
 	// Pending are approved act.once events not yet carried out.
 	Pending []int `json:"pending,omitempty"`
@@ -221,11 +246,13 @@ type State struct {
 
 // EventFilter selects ledger events; zero fields do not filter.
 type EventFilter struct {
-	Loop     LoopID
-	Level    Level
-	Types    []string
+	Loop  LoopID
+	Level Level
+	Types []string
+	// AfterSeq is exclusive: Seq > AfterSeq.
 	AfterSeq int64
-	Since    time.Time
+	// Since is inclusive: At >= Since.
+	Since time.Time
 	// Limit caps the result; with Desc the newest come first.
 	Limit int
 	Desc  bool
@@ -233,10 +260,17 @@ type EventFilter struct {
 
 // Store is the ledger and the observation series (invariant 1).
 type Store interface {
-	// Append records one adapt- or regulate-level event. It refuses a
-	// purpose-level type, an unknown type, and a level that does not
-	// match the type.
+	// Append records one adapt- or regulate-level event by the system
+	// or a model. It refuses a purpose-level type, an unknown type, a
+	// level that does not match the type, and an actor of kind "human":
+	// only Decree and Witness attribute to a person.
 	Append(ctx context.Context, e Event) (Event, error)
+	// Witness records one outcome a verified person reported (a "done"
+	// tap), attributed to who. It refuses an invalid Human and any
+	// type but outcome. An outcome is regulate-level: this is the
+	// person's word on an act, not purpose (stated limit: self-reports
+	// are trusted).
+	Witness(ctx context.Context, who authz.Human, e Event) (Event, error)
 	// Decree records purpose-level events as one unit with who as the
 	// actor (invariant 2). It refuses an invalid Human, a non-purpose
 	// type, a loop.set that fails Loop.Validate, and a resulting set
@@ -251,7 +285,8 @@ type Store interface {
 	// Observe stores one observation. Observations are not events.
 	Observe(ctx context.Context, o Observation) error
 	Last(ctx context.Context, loop LoopID) (Observation, bool, error)
-	// Observations returns a loop's series since a time, oldest first.
+	// Observations returns the newest limit observations of a loop at
+	// or after since (all of them for limit <= 0), oldest first.
 	Observations(ctx context.Context, loop LoopID, since time.Time, limit int) ([]Observation, error)
 
 	// State is the current reduction. Callers must not mutate it.
@@ -260,13 +295,31 @@ type Store interface {
 	StateAt(ctx context.Context, seq int64) (State, error)
 }
 
-// NewID is a random 16-hex-digit id for a proposal.
+// Maintainer is what a store offers its operator beside the Store:
+// retention of the observation series and a backup of the ledger.
+type Maintainer interface {
+	// Prune deletes observations older than before; never events.
+	Prune(before time.Time) (int, error)
+	// ExportJSONL writes every event, oldest first, one per line.
+	ExportJSONL(w io.Writer) error
+}
+
+// NewID is a random 16-hex-digit id, for a proposal raised outside a
+// tick (by a model or a page). A tick must not use it: see DerivedID.
 func NewID() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		panic(err)
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// DerivedID is a 16-hex-digit id derived from parts (sha256), for
+// anything a tick raises: two runs over the same ledger and readings
+// must write the same events (invariant 12).
+func DerivedID(parts ...string) string {
+	h := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(h[:8])
 }
 
 // MustPayload marshals v for an event payload.

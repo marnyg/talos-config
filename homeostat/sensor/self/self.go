@@ -101,26 +101,36 @@ func (s *Sensor) read(ctx context.Context, m string, p map[string]string) (float
 }
 
 // notifications counts the notify acts that reached the human since
-// midnight: shadow acts did not, and neither did failed ones.
+// midnight (Since is inclusive): every non-shadow notify act — a
+// remind, an ask for a reading, the tell after an act-inform — minus
+// those whose outcome says the effector failed.
 func (s *Sensor) notifications(ctx context.Context, since time.Time) (float64, error) {
-	evs, err := s.store.Events(ctx, model.EventFilter{Types: []string{model.EvActed}, Since: since})
+	evs, err := s.store.Events(ctx, model.EventFilter{Types: []string{model.EvActed, model.EvOutcome}, Since: since})
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	sent := map[int64]bool{}
 	for _, e := range evs {
-		if e.Type != model.EvActed || e.At.Before(since) {
-			continue
-		}
-		var a model.Acted
-		if err := json.Unmarshal(e.Payload, &a); err != nil {
-			return 0, fmt.Errorf("event %d: %w", e.Seq, err)
-		}
-		if a.Effector == notify && !a.Shadow && a.Err == "" {
-			n++
+		switch e.Type {
+		case model.EvActed:
+			var a model.Acted
+			if err := json.Unmarshal(e.Payload, &a); err != nil {
+				return 0, fmt.Errorf("event %d: %w", e.Seq, err)
+			}
+			if a.Effector == notify && !a.Shadow {
+				sent[e.Seq] = true
+			}
+		case model.EvOutcome:
+			var o model.Outcome
+			if err := json.Unmarshal(e.Payload, &o); err != nil {
+				return 0, fmt.Errorf("event %d: %w", e.Seq, err)
+			}
+			if o.Result == model.Failed {
+				delete(sent, o.Act)
+			}
 		}
 	}
-	return float64(n), nil
+	return float64(len(sent)), nil
 }
 
 // usd sums the model spend metered since a time.
@@ -131,7 +141,7 @@ func (s *Sensor) usd(ctx context.Context, since time.Time) (float64, error) {
 	}
 	var sum float64
 	for _, e := range evs {
-		if e.Type != model.EvMetered || e.At.Before(since) {
+		if e.Type != model.EvMetered {
 			continue
 		}
 		var m model.Metered

@@ -22,10 +22,13 @@ type Request struct {
 	Grant    model.Grant
 	Estimate model.Estimate
 	X        float64
+	// State is the loop's band state with hysteresis applied: what an
+	// effector should read "breach" from, not X.
+	State model.BandState
 	// Text is the message for the human, already worded.
 	Text string
-	// Act is the seq the acted event will get, for callbacks
-	// (a notification's "done" button names it).
+	// Act is the seq of the acted event, appended before this call, for
+	// callbacks (a notification's "done" button names it).
 	Act int64
 }
 
@@ -50,6 +53,7 @@ type Registry map[string]Effector
 // ErrUnknownKind is returned for a grant whose kind is not built in.
 var ErrUnknownKind = errors.New("effector: unknown kind")
 
+// Do dispatches on the grant's effector kind.
 func (r Registry) Do(ctx context.Context, req Request, s model.Secrets) (Result, error) {
 	k, ok := r[req.Grant.Effector]
 	if !ok {

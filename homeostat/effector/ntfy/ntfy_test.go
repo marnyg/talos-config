@@ -15,11 +15,12 @@ import (
 	"github.com/marnyg/talos-config/homeostat/model"
 )
 
-func request(params map[string]string, x float64) effector.Request {
+func request(params map[string]string, x float64, st model.BandState) effector.Request {
 	return effector.Request{
 		Loop:  model.Loop{ID: "laundry", Title: "Laundry"},
 		Grant: model.Grant{Effector: Kind, Tier: model.Remind, Params: params},
 		X:     x,
+		State: st,
 		Text:  "Laundry has waited 4 days.",
 		Act:   42,
 	}
@@ -34,13 +35,17 @@ func TestDo(t *testing.T) {
 		name   string
 		params map[string]string
 		x      float64
+		state  model.BandState
 		want   string
 	}{
-		{"defaults out", nil, 0.5,
+		{"defaults out", nil, 0.5, model.Out,
 			`{"topic":"homeostat","title":"Laundry","message":"Laundry has waited 4 days.","priority":3,` + click + `,` + buttons + `}`},
-		{"defaults breach", nil, 1,
+		{"defaults breach", nil, 1, model.Breach,
 			`{"topic":"homeostat","title":"Laundry","message":"Laundry has waited 4 days.","priority":4,` + click + `,` + buttons + `}`},
-		{"params", map[string]string{"topic": "house", "priority": "5", "tags": "basket, warning", "actions": "none"}, 2,
+		// R8: held in breach by hysteresis below the edge is still a breach
+		{"breach under the edge", nil, 0.9, model.Breach,
+			`{"topic":"homeostat","title":"Laundry","message":"Laundry has waited 4 days.","priority":4,` + click + `,` + buttons + `}`},
+		{"params", map[string]string{"topic": "house", "priority": "5", "tags": "basket, warning", "actions": "none"}, 2, model.Breach,
 			`{"topic":"house","title":"Laundry","message":"Laundry has waited 4 days.","priority":5,"tags":["basket","warning"],` + click + `}`},
 	}
 	for _, tc := range tests {
@@ -53,7 +58,7 @@ func TestDo(t *testing.T) {
 			}))
 			defer srv.Close()
 			e := New(srv.URL+"/", "https://homeostat.gw.mesh.internal/")
-			res, err := e.Do(context.Background(), request(tc.params, tc.x), nil)
+			res, err := e.Do(context.Background(), request(tc.params, tc.x, tc.state), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +83,7 @@ func TestActuates(t *testing.T) {
 
 func TestBadPriority(t *testing.T) {
 	for _, p := range []string{"0", "6", "high"} {
-		_, err := New("http://unused.invalid", "").Do(context.Background(), request(map[string]string{"priority": p}, 1), nil)
+		_, err := New("http://unused.invalid", "").Do(context.Background(), request(map[string]string{"priority": p}, 1, model.Breach), nil)
 		if err == nil || !strings.Contains(err.Error(), "priority") {
 			t.Errorf("priority %q: err = %v, want a priority error", p, err)
 		}
@@ -92,7 +97,7 @@ func TestErrors(t *testing.T) {
 			http.Error(w, leak, http.StatusInternalServerError)
 		}))
 		defer srv.Close()
-		_, err := New(srv.URL, "https://h").Do(context.Background(), request(nil, 1), nil)
+		_, err := New(srv.URL, "https://h").Do(context.Background(), request(nil, 1, model.Breach), nil)
 		if err == nil || !strings.Contains(err.Error(), "500") || strings.Contains(err.Error(), leak) {
 			t.Fatalf("err = %v, want status 500 without the body", err)
 		}
@@ -110,7 +115,7 @@ func TestErrors(t *testing.T) {
 		defer close(release)
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
-		_, err := New(srv.URL, "https://h").Do(ctx, request(nil, 1), nil)
+		_, err := New(srv.URL, "https://h").Do(ctx, request(nil, 1, model.Breach), nil)
 		if err == nil || strings.Contains(err.Error(), leak) {
 			t.Fatalf("err = %v, want a timeout without the body", err)
 		}

@@ -221,10 +221,15 @@ func Urgency(weight, x float64) float64 {
 	return weight * x * x
 }
 
-// NextState applies hysteresis: from prev, given excursion x.
+// NextState applies hysteresis: from prev, given excursion x. It holds
+// at both edges, so a variable hovering at either one does not flap:
+// once out, out until x <= -h; once in breach, in breach until
+// x <= 1-h (the Quint model's FINDING 3). h = 0 is no hysteresis.
 func NextState(prev BandState, x, hysteresis float64) BandState {
 	switch {
 	case x >= 1:
+		return Breach
+	case prev == Breach && x > 1-hysteresis:
 		return Breach
 	case x > 0:
 		return Out

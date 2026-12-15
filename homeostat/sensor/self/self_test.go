@@ -54,6 +54,9 @@ var errUnused = errors.New("not used by the internal sensor")
 func (s *store) Append(context.Context, model.Event) (model.Event, error) {
 	return model.Event{}, errUnused
 }
+func (s *store) Witness(context.Context, authz.Human, model.Event) (model.Event, error) {
+	return model.Event{}, errUnused
+}
 func (s *store) Decree(context.Context, authz.Human, ...model.Event) ([]model.Event, error) {
 	return nil, errUnused
 }
@@ -92,18 +95,23 @@ func seeded(t *testing.T) *store {
 	}
 	s.add(t, t0, model.EvLoopSet, "old", loop("old"))
 
-	notify := func(at time.Time, a model.Acted) {
+	notify := func(at time.Time, a model.Acted) int64 {
 		a.Effector = "notify"
 		s.add(t, at, model.EvActed, "floors", a)
+		return int64(len(s.evs))
 	}
-	day := time.Date(2026, 12, 14, 23, 0, 0, 0, time.UTC)     // local midnight
-	notify(day.Add(-30*time.Minute), model.Acted{})           // yesterday, local
-	notify(day, model.Acted{})                                // midnight exactly: today
-	notify(day.Add(30*time.Minute), model.Acted{})            // today
-	notify(now.Add(-time.Hour), model.Acted{})                // today
-	notify(now.Add(-time.Hour), model.Acted{Shadow: true})    // would-have: not spent
-	notify(now.Add(-time.Hour), model.Acted{Err: "ntfy 503"}) // never arrived
+	day := time.Date(2026, 12, 14, 23, 0, 0, 0, time.UTC) // local midnight
+	notify(day.Add(-30*time.Minute), model.Acted{})       // yesterday, local
+	notify(day, model.Acted{})                            // midnight exactly: today
+	notify(day.Add(30*time.Minute), model.Acted{})        // today
+	ok := notify(now.Add(-time.Hour), model.Acted{})      // today
+	s.add(t, now.Add(-time.Hour), model.EvOutcome, "floors", model.Outcome{Act: ok, Result: model.Delivered})
+	notify(now.Add(-time.Hour), model.Acted{Shadow: true}) // would-have: not spent
+	failed := notify(now.Add(-time.Hour), model.Acted{})   // never arrived
+	s.add(t, now.Add(-time.Hour), model.EvOutcome, "floors", model.Outcome{Act: failed, Result: model.Failed})
 	s.add(t, now.Add(-time.Hour), model.EvActed, "laundry", model.Acted{Grant: 1, Effector: "task"})
+	// the tell after laundry's act-inform act: attention spent
+	notify(now.Add(-time.Hour), model.Acted{Grant: 1, Inform: true})
 
 	meter := func(at time.Time, usd float64) {
 		s.add(t, at, model.EvMetered, "", model.Metered{Model: "m", Role: "simple", USD: usd})
@@ -139,7 +147,7 @@ func TestMetrics(t *testing.T) {
 		params map[string]string
 		want   float64
 	}{
-		{map[string]string{"metric": NotificationsToday}, 3},
+		{map[string]string{"metric": NotificationsToday}, 4},
 		{map[string]string{"metric": USD, "window": "24h"}, 0.375},
 		{map[string]string{"metric": USD, "window": "30d"}, 2.875},
 		{map[string]string{"metric": USD, "window": "90m"}, 0.125},
@@ -161,8 +169,8 @@ func TestTodayIsLocal(t *testing.T) {
 	s := New(seeded(t), time.UTC)
 	s.Now = func() time.Time { return now }
 	got, err := s.Read(context.Background(), model.SensorBinding{Kind: Kind, Params: map[string]string{"metric": NotificationsToday}}, nil)
-	if err != nil || got != 1 {
-		t.Fatalf("in UTC: got %v %v, want 1", got, err)
+	if err != nil || got != 2 {
+		t.Fatalf("in UTC: got %v %v, want 2", got, err)
 	}
 }
 

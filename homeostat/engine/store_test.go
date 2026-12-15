@@ -21,6 +21,9 @@ type memStore struct {
 	evs   []model.Event
 	obs   map[model.LoopID][]model.Observation
 	clock func() time.Time
+	// after, if set, sees every appended event, outside the lock: a
+	// test's way to act "from another request" at a chosen moment.
+	after func(model.Event)
 }
 
 var _ model.Store = (*memStore)(nil)
@@ -60,10 +63,35 @@ func (m *memStore) Append(_ context.Context, e model.Event) (model.Event, error)
 		return e, fmt.Errorf("append %q: purpose needs a human", e.Type)
 	case e.Level != "" && e.Level != lvl:
 		return e, fmt.Errorf("append %q: level %q", e.Type, e.Level)
+	case e.Actor.Kind == "human":
+		return e, fmt.Errorf("append %q: a human actor needs Witness", e.Type)
 	}
+	return m.one(e)
+}
+
+func (m *memStore) Witness(_ context.Context, who authz.Human, e model.Event) (model.Event, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !who.Valid() {
+		return e, authz.ErrNotHuman
+	}
+	if e.Type != model.EvOutcome {
+		return e, fmt.Errorf("witness %q: only an outcome", e.Type)
+	}
+	e.Actor = model.Actor{Kind: "human", Name: who.Name()}
+	return m.one(e)
+}
+
+// one commits e; the caller holds mu, which is released before after.
+func (m *memStore) one(e model.Event) (model.Event, error) {
 	out, err := m.commit([]model.Event{e})
 	if err != nil {
 		return e, err
+	}
+	if m.after != nil {
+		m.mu.Unlock()
+		m.after(out[0])
+		m.mu.Lock()
 	}
 	return out[0], nil
 }
@@ -145,9 +173,12 @@ func (m *memStore) Observations(_ context.Context, loop model.LoopID, since time
 	defer m.mu.Unlock()
 	var out []model.Observation
 	for _, o := range m.obs[loop] {
-		if !o.At.Before(since) && (limit <= 0 || len(out) < limit) {
+		if !o.At.Before(since) {
 			out = append(out, o)
 		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:] // the newest, oldest first
 	}
 	return out, nil
 }
