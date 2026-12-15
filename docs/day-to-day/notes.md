@@ -817,3 +817,7 @@ The new one needs `cryptography` in `max-venv`: installed by hand that day
 spent 3.5 min in "loading the model" where a warm start is ~30 s; the
 checkout's path being part of MAX's compile cache key is the likely
 reason, not checked.
+
+2026-12-15 — A new ghcr package is private: `homeostat/build.sh` pushed `ghcr.io/marnyg/homeostat` and an anonymous pull is 401 (the cluster pulls anonymously; `tasks` answers 200). Flip the package to public in GitHub's package settings before listing a new app in `cluster.yaml`, or it sits in ImagePullBackOff and its Gatus row pages.
+2026-12-15 — pi's model catalogue lags OpenRouter: `deepseek/deepseek-v4.1-flash-1214` and `anthropic/claude-mythos-5.2` were live at OpenRouter (`GET /api/v1/models`) while `pi --list-models` showed neither. Check the provider, not the catalogue, before calling a model id wrong.
+2026-12-15 — `~/.local/bin/herdr-web-browser` on the NixOS box is a dangling symlink (the plugin's `target/release` is gone); pages were checked with `firefox --headless --screenshot` instead.

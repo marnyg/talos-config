@@ -3,7 +3,62 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-13, evening): Open WebUI at `chat.gw.mesh.internal` (`gsl4`)
+## Last session (2026-12-15): the homeostat — from a design to a built, undeployed app (`geon`)
+
+- **A new personal workload: `homeostat/`**, a regulator for household,
+  cluster and code. Loops hold one variable inside a band; the owner
+  decides in a ledger, above commits; models only propose. Scope docs:
+  `homeostat/docs/desired-state/{domain-model,invariants}.md`, its
+  ADR-0001 (Proposed), `homeostat/README.md` (flags, secrets, first
+  deploy, local run with `cmd/devbridge`).
+- **Built by a swarm** (13 fresh Opus 5.5 workers, four waves, one bead
+  each under epic `geon`) against a contract written first
+  (`homeostat/{model,authz,sensor,effector}`). The Quint model
+  (`verification/quint/homeostat.qnt`, in `check.sh`) found four places
+  the contract was wrong; they were ruled and fixed (`geon.19`).
+- **Also changed, tested, not redeployed:** `tasks/` (a new `inbox`
+  system: `POST /inbox`, provenance as `inbox.Source`) and `workouts/`
+  (`GET /api/summary`). Their images are not rebuilt or repinned.
+  `flake.nix`, `.githooks/pre-push` and `verify.yml` know the module.
+- Checked by the agent: `go test ./...` in `homeostat/` including the
+  end-to-end story (`homeostat/e2e`), `nix build .#homeostat-bin`, the
+  Quint run, and a local run behind `devbridge` whose pages were
+  rendered in headless Firefox (vitals, decisions, a loop, integrity;
+  the chat panel loads).
+- **Not checked: a real model call, the chat in a browser session,
+  anything in the cluster.**
+
+### Loose threads
+
+- **Not deployed.** The image is pushed
+  (`ghcr.io/marnyg/homeostat@sha256:91ba1182…`, 98f0f9e) and pinned,
+  the Secret is sealed (`k8s/apps/homeostat/secrets.sealed.yaml`), but
+  the ghcr package is private (anonymous pull is 401; `tasks` is 200),
+  so the directory is deliberately not in
+  `k8s/clusters/homelab/cluster.yaml` and has no Gatus row.
+- finance-read and health-read take ONE bearer each, so the homeostat
+  holds Grafana's tokens, resealed — not tokens of its own.
+- Owner-only values the seed needs: `-lat`/`-lon` (snow forecast and
+  the car loop) and `-account` (cash buffer). Without them those two
+  proposals are not offered.
+- Who signs an agent's merge (`geon.18`): the owner wants to decide
+  above the PR, ADR-0030 wants the owner's key on the tip. Until a
+  root ADR, the code domain stops at "PR ready".
+- Worker reports with open questions and broken windows:
+  `/tmp/swarm/h-*.md` (not in git).
+
+### Suggested next steps
+
+1. Owner: make the ghcr package `homeostat` public; then one commit
+   adds `- {name: homeostat}` to `cluster.yaml` and a Gatus row, and
+   the first boot shows the seed proposals, every loop in shadow.
+2. Rebuild and repin `tasks` and `workouts` (the `task` effector and
+   the `training` loop need them).
+3. `geon.14` (code domain, needs a parent token), `geon.15` (Home
+   Assistant effector and the vacuum, needs an HA token), `geon.16`
+   (self-debugging and tuning).
+
+## 2026-12-13, evening: Open WebUI at `chat.gw.mesh.internal` (`gsl4`)
 
 - **A chat front-end for LLMs, every model through OpenRouter.**
   `k8s/apps/open-webui/` in namespace `ai`: the standard image

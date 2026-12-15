@@ -108,6 +108,15 @@ append-only archive (`health/`), and its read side with a Grafana
 dashboard (`psv6`). Own pages for sleep and maps remain. Like the
 image detour, a personal workload riding the cluster, not a goal.
 
+**Detour 2026-12-15, built, not deployed:** the homeostat (epic `geon`,
+`homeostat/`, its ADR-0001 Proposed) — one regulator for household,
+cluster and code: loops held in bands, a ledger the owner decides in,
+models that only propose, the parent actor as its agent effector.
+Image pushed and pinned, secrets sealed; listing it in `cluster.yaml`
+waits on the ghcr package going public. A personal workload riding
+the cluster, not a goal — though it is the first thing here that asks
+the parent for sessions on its own.
+
 **Opened 2026-11-28:** the protocol network as its own public surface
 (spike `k7sd`, ADR-0051 Proposed) — `iroh-relay` + `cmd/lighthouse`
 in their own fly app, off the hub and off the cluster, so an agent can
