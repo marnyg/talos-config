@@ -7,7 +7,7 @@
 // owner's devices, and pods are trusted by reachability, like every
 // gated Service in this cluster. Writes are verified here, each one:
 // an authz.Human from Options.Verifier (401 without one, 403 when the
-// device is not in the group) AND a same-origin request, because the
+// device is not in the group, 502 when the bridge could not be asked) AND a same-origin request, because the
 // gateway signs a token for anything the owner's device sends to this
 // host — including a request a hostile page makes the browser send.
 //
@@ -132,14 +132,15 @@ func (w *Web) write(h writeFunc) http.HandlerFunc {
 		who, err := w.o.Verifier.Verify(r)
 		switch {
 		case err == nil && who.Valid():
-		case errors.Is(err, authz.ErrNotInGroup):
+		case errors.Is(err, authz.ErrForbidden):
 			http.Error(rw, "Refused: this device is verified, but it is not in the admins group.", http.StatusForbidden)
 			return
-		case errors.Is(err, authz.ErrBridgeUnreachable):
-			http.Error(rw, "Not saved: the identity bridge did not answer, so nobody could be verified. Try again.", http.StatusServiceUnavailable)
+		case err == nil || errors.Is(err, authz.ErrNotHuman):
+			http.Error(rw, "Refused: no verified person is behind this request.", http.StatusUnauthorized)
 			return
 		default:
-			http.Error(rw, "Refused: no verified person is behind this request.", http.StatusUnauthorized)
+			slog.Warn("homeostat web: verify", "path", r.URL.Path, "err", err)
+			http.Error(rw, "Not saved: the identity bridge did not answer, so nobody could be verified. Try again.", http.StatusBadGateway)
 			return
 		}
 		r.Body = http.MaxBytesReader(rw, r.Body, 1<<20)

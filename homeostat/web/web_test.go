@@ -55,7 +55,7 @@ func TestEveryWriteNeedsAPersonFromThisSite(t *testing.T) {
 		}{
 			{"nobody", post{}, http.StatusUnauthorized},
 			{"not in the group", post{who: "outsider"}, http.StatusForbidden},
-			{"bridge down", post{who: "down"}, http.StatusServiceUnavailable},
+			{"bridge down", post{who: "down"}, http.StatusBadGateway},
 			{"cross-site origin", post{who: "phone", origin: "https://evil.example"}, http.StatusForbidden},
 			{"null origin", post{who: "phone", origin: "null"}, http.StatusForbidden},
 			{"cross-site fetch", post{who: "phone", site: "cross-site"}, http.StatusForbidden},

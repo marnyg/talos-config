@@ -160,7 +160,8 @@ func sameOrigin(r *http.Request) bool {
 	return false
 }
 
-// human answers 401/403 and returns false unless the request is a
+// human answers 401 (no person), 403 (not in the group or another
+// site) or 502 (the bridge could not be asked) and returns false unless the request is a
 // verified, same-origin write.
 func (c *Chat) human(w http.ResponseWriter, r *http.Request) (authz.Human, bool) {
 	if !sameOrigin(r) {
@@ -171,10 +172,12 @@ func (c *Chat) human(w http.ResponseWriter, r *http.Request) (authz.Human, bool)
 	switch {
 	case err == nil:
 		return h, true
+	case errors.Is(err, authz.ErrForbidden):
+		http.Error(w, "this device is verified, but it is not in the admins group", http.StatusForbidden)
 	case errors.Is(err, authz.ErrNotHuman):
 		http.Error(w, "sign in on a device of the admins group", http.StatusUnauthorized)
 	default:
-		http.Error(w, "not allowed", http.StatusForbidden)
+		http.Error(w, "the identity bridge did not answer, so nobody could be verified; try again", http.StatusBadGateway)
 	}
 	return authz.Human{}, false
 }

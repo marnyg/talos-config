@@ -25,8 +25,15 @@ func (h Human) Name() string { return h.name }
 // Valid reports whether h came from a Verifier (or a test).
 func (h Human) Valid() bool { return h.ok }
 
-// ErrNotHuman is returned when a request carries no acceptable token.
-var ErrNotHuman = errors.New("authz: no human behind this request")
+// Why a Verifier refused. A caller answers 401 for ErrNotHuman, 403 for
+// ErrForbidden, and 502 for any other error: the verifier could not ask
+// (the identity bridge did not answer), so nobody was verified either way.
+var (
+	// ErrNotHuman: the request carries no token the bridge accepts.
+	ErrNotHuman = errors.New("authz: no human behind this request")
+	// ErrForbidden: the token is good, but the device is not in the group.
+	ErrForbidden = errors.New("authz: the device is verified but not in the group")
+)
 
 // Verifier turns a request into a Human, or refuses.
 type Verifier interface {

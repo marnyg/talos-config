@@ -29,9 +29,9 @@ func (v verifier) Verify(r *http.Request) (authz.Human, error) {
 	case "":
 		return authz.Human{}, authz.ErrNotHuman
 	case "outsider":
-		return authz.Human{}, authz.ErrNotInGroup
+		return authz.Human{}, authz.ErrForbidden
 	case "down":
-		return authz.Human{}, authz.ErrBridgeUnreachable
+		return authz.Human{}, errors.New("authz: the identity bridge did not answer")
 	default:
 		return authz.ForTest(v.t, who), nil
 	}

@@ -15,15 +15,9 @@ import (
 	"time"
 )
 
-// Why a Bridge refused, kept apart so a caller can answer 401, 403 or
-// 503 honestly. All three wrap ErrNotHuman: a caller that only needs
-// "no" can test for that.
-var (
-	// ErrNotInGroup: the token is good, the device is not in the group (403).
-	ErrNotInGroup = fmt.Errorf("%w: the device is verified but not in the group", ErrNotHuman)
-	// ErrBridgeUnreachable: no answer from the bridge; nobody could be verified.
-	ErrBridgeUnreachable = fmt.Errorf("%w: the identity bridge did not answer", ErrNotHuman)
-)
+// errUnreachable is the cause of every "could not ask" error: it wraps
+// neither ErrNotHuman nor ErrForbidden, so a caller answers 502.
+var errUnreachable = errors.New("authz: the identity bridge did not answer")
 
 // Header names the gateway and the bridge use.
 const (
@@ -54,14 +48,14 @@ func (b Bridge) Verify(r *http.Request) (Human, error) {
 	}
 	u, err := url.Parse(b.URL)
 	if err != nil || u.Host == "" {
-		return Human{}, fmt.Errorf("%w: bridge url %q is not a url", ErrBridgeUnreachable, b.URL)
+		return Human{}, fmt.Errorf("%w: bridge url %q is not a url", errUnreachable, b.URL)
 	}
 	q := u.Query()
 	q.Set("group", b.Group)
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
 	if err != nil {
-		return Human{}, fmt.Errorf("%w: %v", ErrBridgeUnreachable, err)
+		return Human{}, fmt.Errorf("%w: %v", errUnreachable, err)
 	}
 	req.Header.Set(headerToken, tok)
 	req.Header.Set(headerOriginal, originalURL(r))
@@ -76,7 +70,7 @@ func (b Bridge) Verify(r *http.Request) (Human, error) {
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return Human{}, fmt.Errorf("%w: %v", ErrBridgeUnreachable, err)
+		return Human{}, fmt.Errorf("%w: %v", errUnreachable, err)
 	}
 	res.Body.Close()
 	switch res.StatusCode {
@@ -86,10 +80,13 @@ func (b Bridge) Verify(r *http.Request) (Human, error) {
 			return Human{}, fmt.Errorf("%w: the bridge said yes but named no device", ErrNotHuman)
 		}
 		return human(name), nil
+	case http.StatusUnauthorized:
+		return Human{}, fmt.Errorf("%w (the bridge refused the token)", ErrNotHuman)
 	case http.StatusForbidden:
-		return Human{}, ErrNotInGroup
+		return Human{}, fmt.Errorf("%w (bridge answered 403)", ErrForbidden)
 	}
-	return Human{}, fmt.Errorf("%w (bridge answered %d)", ErrNotHuman, res.StatusCode)
+	// A 5xx or anything unexpected: the bridge could not judge the token.
+	return Human{}, fmt.Errorf("%w (bridge answered %d)", errUnreachable, res.StatusCode)
 }
 
 // originalURL is where the browser sent r: the gateway terminates TLS,
