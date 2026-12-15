@@ -58,9 +58,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: homeostat
-          # Placeholder tag: the deploy step runs homeostat/build.sh and
-          # pins the printed image@sha256 digest here.
-          image: ghcr.io/marnyg/homeostat:dev
+          # homeostat/build.sh prints the digest; pin it here. (98f0f9e)
+          image: ghcr.io/marnyg/homeostat@sha256:91ba1182640b857b89785e492b8b1888f31cefe200b3469860b231144f7cd3c3
           args:
             - -data
             - /var/lib/homeostat
