@@ -76,4 +76,13 @@ In monorepos, services/apps/packages may have their own `docs/` mirroring this l
   the bank credential lives and who can read the ledger). Deployed from
   `k8s/apps/finance/`; no Ingress. Operating it: `finance/README.md`.
 
+- [**homeostat**](../homeostat/docs/) — the owner's regulator for household,
+  cluster and code (epic `talos-config-geon`): loops that hold a
+  variable inside a band, a ledger the owner decides in, models that
+  only propose. Design so far —
+  [`desired-state/domain-model.md`](../homeostat/docs/desired-state/domain-model.md),
+  [`desired-state/invariants.md`](../homeostat/docs/desired-state/invariants.md)
+  and its ADR-0001 (Proposed). The Go vocabulary is `homeostat/model`.
+  Not deployed.
+
 <!-- e.g. - [config-server](../config-server/docs/) -->
