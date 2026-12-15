@@ -36,6 +36,7 @@ The design is in [`docs/desired-state/`](docs/desired-state/): the invariants, t
 | `-parent-public` | `http://agents.gw.mesh.internal` | the parent as the owner reaches it |
 | `-tasks` | `http://tasks.tasks.svc:8080` | the tasks app, in-cluster (the `task` effector) |
 | `-tasks-public` | `http://tasks.gw.mesh.internal` | the tasks app as the owner reaches it |
+| `-ha` | `http://homeassistant.homeassistant.svc:8123` | Home Assistant, in-cluster (the `ha-service` effector and the `ha-since` sensor; its token goes nowhere else) |
 | `-bridge` | `http://siwe-oidc.sso.svc.cluster.local/authz` | identity bridge that verifies every write's gateway token |
 | `-group` | `admins` | the group the bridge must place a writer in |
 | `-openrouter` | `https://openrouter.ai/api/v1` | the model API (OpenAI-compatible) |
@@ -44,6 +45,7 @@ The design is in [`docs/desired-state/`](docs/desired-state/): the invariants, t
 | `-chat` | `true` | serve `/chat/…` and show the chat panel on every page |
 | `-lat`, `-lon` | `0`, `0` | seed: where the snow forecast is for (0,0 means it is not offered) |
 | `-account` | empty | seed: the bank account the cash buffer is, as finance-read names it (empty means it is not offered) |
+| `-vacuum` | empty | seed: the robot vacuum's Home Assistant entity id, `vacuum.<name>` (empty means the `floors` loop is not offered) |
 
 No flag makes a person without the bridge. `authz.Bridge` is the only non-test way to make a Human (invariant 2).
 
@@ -57,6 +59,7 @@ The Secret `homeostat-secrets` is mounted at `-secrets`. Each key is a file, and
 | `finance-read` | bearer for `finance-read.finance.svc` (same value as `finance-read-token` in ns `finance`): `bank-login`, `cash-buffer` |
 | `health-read` | bearer for `health-read.health.svc` (same as `health-read-token`): `steps`, `sleep` |
 | `parent-token` | bearer for `sap-parent.sap.svc`: the `agent` effector (no seed loop uses it) |
+| `ha-token` | a Home Assistant long-lived access token (profile → Security): the `ha-since` sensor and the `ha-service` effector, which may call only `vacuum.start`/`return_to_base`/`pause`/`stop`, `light.turn_on`/`turn_off` and `switch.turn_on`/`turn_off` (the list is code): `floors` |
 
 Adding a key widens what the homeostat can touch. That is a git change and is reviewed like one.
 
@@ -66,7 +69,7 @@ The manifests are in `k8s/apps/homeostat/` and are not yet in `k8s/clusters/home
 
 1. Build and push the image with `HUB_BUILDER=mar@nixos homeostat/build.sh`. Pin the printed `image@digest` in `k8s/apps/homeostat/deployment.yaml`.
 2. Seal `homeostat-secrets` (ns `homeostat`) with the keys above (`kubeseal --format yaml`) and commit it next to the Deployment.
-3. Add the owner's `-lat`/`-lon`/`-account` to the Deployment's args if you want those loops offered.
+3. Add the owner's `-lat`/`-lon`/`-account`/`-vacuum` to the Deployment's args if you want those loops offered.
 4. Add `homeostat` to `cluster.yaml`, commit (signed), and push.
 5. Open `http://homeostat.gw.mesh.internal`. **Decisions** shows the seed's questions. Approve **the budgets first**: every other loop's nudge costs attention.
 6. Approve the loops you want. Each one starts in **shadow**: its page shows what it would have sent.

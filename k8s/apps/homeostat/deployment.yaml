@@ -15,6 +15,11 @@
 #   finance-read   bearer for finance-read.finance.svc (ns finance: finance-read-token)
 #   health-read    bearer for health-read.health.svc
 #   parent-token   bearer for sap-parent.sap.svc (the agent effector)
+#   ha-token       Home Assistant long-lived access token, sent only to
+#                  -ha (homeassistant.homeassistant.svc:8123): the ha-since
+#                  sensor and the ha-service effector, whose callable
+#                  services are an allow-list in code (vacuum, light,
+#                  switch): the `floors` loop
 # Adding a key here widens what the homeostat can touch: that is a git
 # change, reviewed like one. Pods reach no other credential: the
 # ServiceAccount token is not mounted.

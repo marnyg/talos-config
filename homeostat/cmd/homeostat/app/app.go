@@ -29,6 +29,7 @@ import (
 	"github.com/marnyg/talos-config/homeostat/chat"
 	"github.com/marnyg/talos-config/homeostat/effector"
 	"github.com/marnyg/talos-config/homeostat/effector/agent"
+	"github.com/marnyg/talos-config/homeostat/effector/ha"
 	"github.com/marnyg/talos-config/homeostat/effector/ntfy"
 	"github.com/marnyg/talos-config/homeostat/effector/task"
 	"github.com/marnyg/talos-config/homeostat/engine"
@@ -37,6 +38,7 @@ import (
 	"github.com/marnyg/talos-config/homeostat/model"
 	"github.com/marnyg/talos-config/homeostat/seed"
 	"github.com/marnyg/talos-config/homeostat/sensor"
+	"github.com/marnyg/talos-config/homeostat/sensor/hasince"
 	"github.com/marnyg/talos-config/homeostat/sensor/httpjson"
 	"github.com/marnyg/talos-config/homeostat/sensor/prom"
 	"github.com/marnyg/talos-config/homeostat/sensor/self"
@@ -66,6 +68,10 @@ type Config struct {
 	ModelSimple, ModelComplex string
 	// Chat mounts the chat (/chat/...) and its panel in every page.
 	Chat bool
+	// HA is Home Assistant's in-cluster base URL: the ha-service
+	// effector and the ha-since sensor, both bound to it so its token
+	// goes nowhere else.
+	HA string
 	// Seed is what only the owner knows about the first loops.
 	Seed seed.Config
 	// Location is where "today" begins; nil is time.Local.
@@ -133,16 +139,23 @@ func New(c Config) (*App, error) {
 	if c.HTTP != nil {
 		notify.Client, agents.Client, tasks.Client = c.HTTP, c.HTTP, c.HTTP
 	}
+	hass, haSince := ha.New(c.HA), hasince.New(c.HA)
+	haSince.Now = c.Now
+	if c.HTTP != nil {
+		hass.Client, haSince.Client = c.HTTP, c.HTTP
+	}
 	sensors := []sensorKind{
 		{httpjson.Doc, hj},
 		{prom.Doc, pr},
 		{self.Doc, self.New(store, c.Location)},
 		{sensor.SelfReportDoc, nil},
+		{hasince.Doc, haSince},
 	}
 	effectors := []effectorKind{
 		{ntfy.Doc, notify},
 		{agent.Doc, agents},
 		{task.Doc, tasks},
+		{ha.Doc, hass},
 	}
 	sreg, ereg := sensor.Registry{}, effector.Registry{}
 	var sdocs, edocs []model.KindDoc

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -40,6 +41,7 @@ type config struct {
 	parentPublic     string
 	tasks            string
 	tasksPublic      string
+	ha               string // Home Assistant, in-cluster
 	bridge, group    string // the identity bridge every write is verified with
 	openrouter       string // the model API's base URL
 	chat             bool
@@ -63,6 +65,7 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	fs.StringVar(&c.parentPublic, "parent-public", "http://agents.gw.mesh.internal", "parent actor base URL as the owner reaches it")
 	fs.StringVar(&c.tasks, "tasks", "http://tasks.tasks.svc:8080", "tasks app base URL (in-cluster)")
 	fs.StringVar(&c.tasksPublic, "tasks-public", "http://tasks.gw.mesh.internal", "tasks app base URL as the owner reaches it")
+	fs.StringVar(&c.ha, "ha", "http://homeassistant.homeassistant.svc:8123", "Home Assistant base URL (in-cluster): the ha-service effector and ha-since sensor")
 	fs.StringVar(&c.bridge, "bridge", "http://siwe-oidc.sso.svc.cluster.local/authz", "identity bridge authz endpoint that verifies a write's gateway token")
 	fs.StringVar(&c.group, "group", "admins", "group the bridge must place a writer in")
 	fs.StringVar(&c.openrouter, "openrouter", llm.DefaultBaseURL, "model API base URL (OpenRouter's, OpenAI-compatible)")
@@ -72,11 +75,15 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	fs.Float64Var(&c.seed.Lat, "lat", 0, "seed: latitude of the snow forecast (0,0 = not offered)")
 	fs.Float64Var(&c.seed.Lon, "lon", 0, "seed: longitude of the snow forecast")
 	fs.StringVar(&c.seed.Account, "account", "", "seed: the bank account the cash buffer is, as finance-read names it (empty = not offered)")
+	fs.StringVar(&c.seed.Vacuum, "vacuum", "", "seed: the robot vacuum's Home Assistant entity id, vacuum.<name> (empty = the floors loop is not offered)")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
 	if fs.NArg() > 0 {
 		return c, fmt.Errorf("unexpected arguments: %q", fs.Args())
+	}
+	if v := c.seed.Vacuum; v != "" && !vacuumID.MatchString(v) {
+		return c, fmt.Errorf("-vacuum %q: want a Home Assistant entity id vacuum.<name>", v)
 	}
 	if c.tick <= 0 {
 		return c, fmt.Errorf("-tick %s: must be positive", c.tick)
@@ -84,11 +91,14 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	return c, nil
 }
 
+// vacuumID is the shape of a vacuum entity id in Home Assistant.
+var vacuumID = regexp.MustCompile(`^vacuum\.[a-z0-9_]+$`)
+
 // appConfig is the wiring's config from the flags.
 func (c config) appConfig(loc *time.Location) app.Config {
 	return app.Config{
 		Data: c.data, Secrets: c.secrets, Public: c.public,
-		Ntfy: c.ntfy, Parent: c.parent, ParentPublic: c.parentPublic, Tasks: c.tasks, TasksPublic: c.tasksPublic,
+		HA: c.ha, Ntfy: c.ntfy, Parent: c.parent, ParentPublic: c.parentPublic, Tasks: c.tasks, TasksPublic: c.tasksPublic,
 		Bridge: c.bridge, Group: c.group,
 		OpenRouter: c.openrouter, ModelSimple: c.modelSimple, ModelComplex: c.modelComplex,
 		Chat: c.chat, Seed: c.seed, Location: loc,
