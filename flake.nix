@@ -66,6 +66,9 @@
           # The bank record (spike z7jp): pure Go, stdlib only, no go.sum.
           # See finance/nix/default.nix.
           finance = import ./finance/nix { inherit pkgs lib; self = self'; };
+          # The homeostat (epic geon): pure Go (modernc sqlite), no cgo.
+          # See homeostat/nix/default.nix.
+          homeostat = import ./homeostat/nix { inherit pkgs lib; self = self'; };
         in
         lib.mkMerge [
           {
@@ -91,6 +94,8 @@
             packages.health-bin = health.bin;
             # nix build .#finance-bin    — bin/finance + the module's go test
             packages.finance-bin = finance.bin;
+            # nix build .#homeostat-bin  — bin/homeostat + the module's go test
+            packages.homeostat-bin = homeostat.bin;
             # nix build .#actual-push    — the ledger → Actual pusher + its
             # tests (finance/actual-push/default.nix).
             packages.actual-push = import ./finance/actual-push { inherit pkgs lib; };
@@ -458,6 +463,15 @@
               self = inputs.self;
               nix2container = inputs'.nix2container.packages.nix2container;
               finance = finance.static;
+            };
+            packages.homeostat-static = homeostat.static;
+            # nix build .#homeostat-image — the homeostat's pod image
+            # (homeostat/image.nix; driver: homeostat/build.sh).
+            packages.homeostat-image = import ./homeostat/image.nix {
+              inherit pkgs lib;
+              self = inputs.self;
+              nix2container = inputs'.nix2container.packages.nix2container;
+              homeostat = homeostat.static;
             };
             # nix build .#actual-push-image — its pod image
             # (finance/actual-push/image.nix; driver: build.sh there).
