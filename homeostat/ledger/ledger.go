@@ -210,7 +210,7 @@ func (l *Ledger) Decide(ctx context.Context, who authz.Human, proposal, choice, 
 		return nil, fmt.Errorf("ledger: decide: no proposal %q", proposal)
 	}
 	if p.Status != "open" && p.Status != "deferred" {
-		return nil, fmt.Errorf("ledger: decide: proposal %q is %s", proposal, p.Status)
+		return nil, fmt.Errorf("ledger: decide: proposal %q is %s: %w", proposal, p.Status, model.ErrNotDecidable)
 	}
 	evs := []model.Event{{
 		Type:    model.EvDecided,
@@ -305,8 +305,14 @@ func (l *Ledger) Events(ctx context.Context, f model.EventFilter) ([]model.Event
 			args = append(args, t)
 		}
 	}
+	if f.ActorKind != "" {
+		where, args = append(where, "actor = ?"), append(args, f.ActorKind)
+	}
 	if f.AfterSeq > 0 {
 		where, args = append(where, "seq > ?"), append(args, f.AfterSeq)
+	}
+	if f.BeforeSeq > 0 {
+		where, args = append(where, "seq < ?"), append(args, f.BeforeSeq)
 	}
 	if !f.Since.IsZero() {
 		where, args = append(where, "at >= ?"), append(args, f.Since.UTC().Format(timeFormat))

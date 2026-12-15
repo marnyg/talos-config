@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/marnyg/talos-config/homeostat/authz"
+	"github.com/marnyg/talos-config/homeostat/engine"
 	"github.com/marnyg/talos-config/homeostat/model"
 )
 
@@ -108,13 +109,10 @@ func (w *Web) loopDoneWrite(rw http.ResponseWriter, r *http.Request, who authz.H
 	if !ok {
 		return
 	}
-	v := 0.0
-	if s := l.Sensor.Params["done_value"]; s != "" {
-		var err error
-		if v, err = strconv.ParseFloat(s, 64); err != nil {
-			w.fail(rw, r, http.StatusBadRequest, fmt.Sprintf("Loop %s: its sensor's done_value %q is not a number.", l.ID, s))
-			return
-		}
+	v, err := engine.DoneValue(l)
+	if err != nil {
+		w.fail(rw, r, http.StatusBadRequest, fmt.Sprintf("Loop %s: its sensor's done_value %q is not a number.", l.ID, l.Sensor.Params["done_value"]))
+		return
 	}
 	if err := w.o.Engine.Report(r.Context(), who, l.ID, v, true, w.o.Now()); err != nil {
 		w.fail(rw, r, http.StatusBadRequest, plain(err))

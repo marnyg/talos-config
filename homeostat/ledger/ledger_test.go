@@ -552,3 +552,49 @@ func TestEventFilterBounds(t *testing.T) {
 		t.Fatalf("since: %d events, want the 3 at that instant", len(got))
 	}
 }
+
+// R20: actor kind and an upper bound are filtered in SQL, so the
+// Integrity page pages back without loading the ledger.
+func TestEventsFilterActorKindAndBeforeSeq(t *testing.T) {
+	l := mem(t)
+	history(t, l)
+	all := must(l.Events(ctx, model.EventFilter{}))(t)
+	humans := 0
+	for _, e := range all {
+		if e.Actor.Kind == "human" {
+			humans++
+		}
+	}
+	got := must(l.Events(ctx, model.EventFilter{ActorKind: "human"}))(t)
+	if humans == 0 || len(got) != humans {
+		t.Fatalf("actor human: %d events, want %d", len(got), humans)
+	}
+	for _, e := range got {
+		if e.Actor.Kind != "human" {
+			t.Fatalf("actor filter kept %+v", e.Actor)
+		}
+	}
+	if got := must(l.Events(ctx, model.EventFilter{BeforeSeq: 10}))(t); len(got) != 9 || got[8].Seq != 9 {
+		t.Fatalf("before 10: %d events", len(got))
+	}
+	page := must(l.Events(ctx, model.EventFilter{BeforeSeq: 20, Desc: true, Limit: 3}))(t)
+	if len(page) != 3 || page[0].Seq != 19 || page[2].Seq != 17 {
+		t.Fatalf("page before 20: %+v", page)
+	}
+}
+
+// R20: a decision on a proposal that is no longer open is refused with
+// a sentinel, by Decide and by Apply alike.
+func TestDecideRefusalIsErrNotDecidable(t *testing.T) {
+	l := mem(t)
+	who := seed(t, l)
+	propose(t, l, "p1")
+	must(l.Decide(ctx, who, "p1", "reject", ""))(t)
+	if _, err := l.Decide(ctx, who, "p1", "approve", ""); !errors.Is(err, model.ErrNotDecidable) {
+		t.Fatalf("decide on a rejected proposal: %v", err)
+	}
+	ok := ev(model.EvDecided, "", model.Decided{Proposal: "p1", Choice: "approve"})
+	if _, err := l.Decree(ctx, who, ok); !errors.Is(err, model.ErrNotDecidable) {
+		t.Fatalf("decree on a rejected proposal: %v", err)
+	}
+}

@@ -200,3 +200,73 @@ func TestModelsAllowed(t *testing.T) {
 		t.Fatal("retired tokens loop: refused")
 	}
 }
+
+// R13: a change of shadow, either way, drops approved acts not yet
+// done and expires the loop's undecided act-once questions at the next
+// tick.
+func TestShadowChangeClearsPendingAndExpiresQuestions(t *testing.T) {
+	ctx := context.Background()
+	owner := authz.ForTest(t, "owner")
+	shadow := func(on bool) model.Event {
+		return model.Event{Type: model.EvLoopShadow, Loop: "bath", Payload: model.MustPayload(model.Flag{On: on})}
+	}
+	raise := func(r *rig, at time.Duration) string {
+		t.Helper()
+		rep := r.tick(at)
+		if len(rep.Acts) != 1 || rep.Acts[0].Proposal == "" {
+			t.Fatalf("no proposal: %+v", rep.Acts)
+		}
+		return rep.Acts[0].Proposal
+	}
+
+	// An open question, then the loop goes back into shadow.
+	r := newRig(t, loop("bath", 10, 20, grant("task", model.Propose, 24*time.Hour)))
+	r.set("bath", 15)
+	p := raise(r, 0)
+	r.decree(shadow(true))
+	if got := r.runtime("bath").Stale; !reflect.DeepEqual(got, []string{p}) {
+		t.Fatalf("stale after shadow on = %v, want [%s]", got, p)
+	}
+	r.tick(time.Minute)
+	st, _ := r.store.State(ctx)
+	if got := st.Proposals[p].Status; got != "expired" {
+		t.Fatalf("proposal %s after the shadow change, want expired", got)
+	}
+	if got := r.runtime("bath").Stale; got != nil {
+		t.Fatalf("stale after the tick = %v", got)
+	}
+
+	// An approved act not yet done does not survive the change.
+	r = newRig(t, loop("bath", 10, 20, grant("task", model.Propose, 24*time.Hour)))
+	r.set("bath", 15)
+	p = raise(r, 0)
+	if _, err := r.store.Decide(ctx, owner, p, "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.runtime("bath").Pending; len(got) != 1 {
+		t.Fatalf("pending after approval = %v", got)
+	}
+	r.decree(shadow(true))
+	if got := r.runtime("bath").Pending; got != nil {
+		t.Fatalf("pending after shadow on = %v, want none", got)
+	}
+	r.decree(shadow(false))
+	r.tick(time.Minute)
+	if len(r.task.calls) != 0 {
+		t.Fatalf("a yes crossed the shadow change: task called %d times", len(r.task.calls))
+	}
+
+	// A put-off question goes stale too; a decided one does not.
+	r = newRig(t, loop("bath", 10, 20, grant("task", model.Propose, 24*time.Hour)))
+	r.set("bath", 15)
+	p = raise(r, 0)
+	if _, err := r.store.Decide(ctx, owner, p, "defer", ""); err != nil {
+		t.Fatal(err)
+	}
+	r.decree(shadow(true))
+	r.tick(time.Minute)
+	st, _ = r.store.State(ctx)
+	if got := st.Proposals[p].Status; got != "expired" {
+		t.Fatalf("put-off proposal %s after the shadow change, want expired", got)
+	}
+}

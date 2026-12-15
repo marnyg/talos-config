@@ -55,7 +55,6 @@ type integrityPage struct {
 	Level, Actor, Loop string
 	Before             int64
 	Next               int64 // cursor for the older page; 0 when none
-	Total              int
 	LoopIDs            []model.LoopID
 	// Footprint.
 	Secrets        []SecretUse
@@ -98,25 +97,17 @@ func (w *Web) integrity(rw http.ResponseWriter, r *http.Request) {
 	p.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
 	p.LoopIDs = slices.Sorted(maps.Keys(st.Loops))
 
-	// The ledger. EventFilter has no actor and no upper bound, so the
-	// filter on actor kind and the page are applied here.
-	evs, err := w.o.Store.Events(ctx, model.EventFilter{Level: model.Level(p.Level), Loop: model.LoopID(p.Loop), Desc: true})
+	// The ledger, newest first, one page (plus one to know if there is
+	// an older page) filtered and bounded in the store.
+	evs, err := w.o.Store.Events(ctx, model.EventFilter{
+		Level: model.Level(p.Level), Loop: model.LoopID(p.Loop), ActorKind: p.Actor,
+		BeforeSeq: p.Before, Desc: true, Limit: pageSize + 1,
+	})
 	if err != nil {
 		w.broken(rw, r, err)
 		return
 	}
-	var kept []model.Event
 	for _, ev := range evs {
-		if p.Actor != "" && ev.Actor.Kind != p.Actor {
-			continue
-		}
-		kept = append(kept, ev)
-	}
-	p.Total = len(kept)
-	for _, ev := range kept {
-		if p.Before > 0 && ev.Seq >= p.Before {
-			continue
-		}
 		if len(p.Events) == pageSize {
 			p.Next = p.Events[len(p.Events)-1].Seq
 			break

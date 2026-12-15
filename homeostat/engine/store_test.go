@@ -137,6 +137,7 @@ func (m *memStore) Events(_ context.Context, f model.EventFilter) ([]model.Event
 	for _, e := range m.evs {
 		if (f.Loop != "" && e.Loop != f.Loop) || (f.Level != "" && e.Level != f.Level) ||
 			(len(f.Types) > 0 && !slices.Contains(f.Types, e.Type)) || e.Seq <= f.AfterSeq ||
+			(f.BeforeSeq > 0 && e.Seq >= f.BeforeSeq) || (f.ActorKind != "" && e.Actor.Kind != f.ActorKind) ||
 			(!f.Since.IsZero() && e.At.Before(f.Since)) {
 			continue
 		}

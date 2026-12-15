@@ -12,6 +12,26 @@ import (
 // yes must not outlive the excursion it was given for (Quint FINDING 4).
 var ErrInBand = errors.New("back in its band; nothing to do")
 
+// ErrNotDecidable is why a decision is refused for a proposal that is
+// no longer open or put off: it was answered, or it expired.
+var ErrNotDecidable = errors.New("not open for a decision")
+
+// unstale drops a proposal that was decided or expired from its loop's
+// Stale list.
+func (s *State) unstale(loop LoopID, id string) {
+	rt, ok := s.Runtime[loop]
+	if !ok || len(rt.Stale) == 0 {
+		return
+	}
+	if i := slices.Index(rt.Stale, id); i >= 0 {
+		rt.Stale = slices.Delete(slices.Clone(rt.Stale), i, i+1)
+		if len(rt.Stale) == 0 {
+			rt.Stale = nil
+		}
+		s.Runtime[loop] = rt
+	}
+}
+
 // NewState is the reduction of an empty ledger.
 func NewState() State {
 	return State{
@@ -101,14 +121,27 @@ func (s *State) Apply(e Event) error {
 			return err
 		}
 		if e.Type == EvLoopShadow {
+			rt := s.Runtime[e.Loop]
 			if l.Shadow && !f.On {
 				// Going live is a fresh start: what the loop would have
 				// done in shadow does not count against it (invariant 9
 				// shows it; invariant 10 judges the live loop).
-				rt := s.Runtime[e.Loop]
 				rt.Acts, rt.Escalated, rt.Proposed = 0, false, false
-				s.Runtime[e.Loop] = rt
 			}
+			if l.Shadow != f.On {
+				// A yes asked or given on one side of a shadow change
+				// does not cross it: approved acts not yet done are
+				// dropped, and undecided act-once questions go stale.
+				rt.Pending = nil
+				rt.Stale = nil
+				for pid, p := range s.Proposals {
+					if p.Loop == e.Loop && p.Kind == "act-once" && (p.Status == "open" || p.Status == "deferred") {
+						rt.Stale = append(rt.Stale, pid)
+					}
+				}
+				slices.Sort(rt.Stale)
+			}
+			s.Runtime[e.Loop] = rt
 			l.Shadow = f.On
 		} else {
 			l.Paused = f.On
@@ -158,7 +191,7 @@ func (s *State) Apply(e Event) error {
 			return fmt.Errorf("decided: no proposal %q", d.Proposal)
 		}
 		if p.Status != "open" && p.Status != "deferred" {
-			return fmt.Errorf("decided: proposal %q is %s", d.Proposal, p.Status)
+			return fmt.Errorf("decided: proposal %q is %s: %w", d.Proposal, p.Status, ErrNotDecidable)
 		}
 		switch d.Choice {
 		case "approve":
@@ -171,6 +204,9 @@ func (s *State) Apply(e Event) error {
 			return fmt.Errorf("decided: choice %q", d.Choice)
 		}
 		s.Proposals[d.Proposal] = p
+		if p.Status != "deferred" {
+			s.unstale(p.Loop, d.Proposal)
+		}
 
 	case EvActOnce:
 		l, err := loop()
@@ -229,6 +265,7 @@ func (s *State) Apply(e Event) error {
 			p.Status = "expired"
 			s.Proposals[r.ID] = p
 		}
+		s.unstale(p.Loop, r.ID)
 
 	case EvTuned:
 		l, err := loop()

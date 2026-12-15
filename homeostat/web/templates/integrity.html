@@ -66,7 +66,7 @@
     </select></label>
     <button>Filter</button>
   </form>
-  <p class="muted">{{.Total}} event{{if ne .Total 1}}s{{end}} match{{if eq .Total 1}}es{{end}}{{if .Before}}; showing those before #{{.Before}}{{end}}.</p>
+  <p class="muted">Newest first: {{len .Events}} event{{if ne (len .Events) 1}}s{{end}} shown{{if .Before}}, those before #{{.Before}}{{end}}.</p>
   {{if .Events}}<ol class="ledger">{{range .Events}}{{template "event" .}}{{end}}</ol>{{else}}<p class="muted">No events.</p>{{end}}
   <p class="pager">{{if .Before}}<a href="/integrity?level={{.Level}}&amp;actor={{.Actor}}&amp;loop={{.Loop}}#ledger">← newest</a>{{end}}
   {{if .Next}} <a href="/integrity?level={{.Level}}&amp;actor={{.Actor}}&amp;loop={{.Loop}}&amp;before={{.Next}}#ledger">older →</a>{{end}}</p>
