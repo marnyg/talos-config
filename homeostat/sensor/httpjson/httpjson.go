@@ -15,6 +15,11 @@
 //	secret      name of a mounted secret, sent as "Authorization: Bearer"
 //	user_agent  User-Agent header (some APIs, e.g. met.no, require one)
 //	path        which values (path.go); empty is the whole document
+//	minus       a second path into the same document, read with the same
+//	            limit, reduce and as, and subtracted before scale — for a
+//	            variable an API gives only as two parts ("credit left" =
+//	            total_credits − total_usage). It must match: "empty" is
+//	            the value when path matches nothing, not when minus does
 //	limit       keep the first N matches
 //	reduce      first|last|min|max|sum|avg|count (default first)
 //	as          number|bool|age_hours|age_days|equals:<text> (default number)
@@ -82,6 +87,16 @@ func (s *Sensor) read(ctx context.Context, p map[string]string, sec model.Secret
 	if err != nil {
 		return 0, err
 	}
+	var minus path
+	_, hasMinus := p["minus"]
+	if hasMinus {
+		if p["minus"] == "" {
+			return 0, errors.New("minus: empty (the whole document is not a number to subtract)")
+		}
+		if minus, err = parsePath(p["minus"]); err != nil {
+			return 0, fmt.Errorf("minus: %w", err)
+		}
+	}
 	how := p["reduce"]
 	if err := CheckReduce(how); err != nil {
 		return 0, err
@@ -113,32 +128,51 @@ func (s *Sensor) read(ctx context.Context, p map[string]string, sec model.Secret
 		return 0, errors.New("answer is not JSON")
 	}
 
-	ms := expr.eval(doc)
-	if limit > 0 && len(ms) > limit {
-		ms = ms[:limit]
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
 	}
-	if how == "count" {
-		return float64(len(ms)) * scale, nil
+	pick := func(name string, x path) (float64, int, error) {
+		ms := x.eval(doc)
+		if limit > 0 && len(ms) > limit {
+			ms = ms[:limit]
+		}
+		if how == "count" {
+			return float64(len(ms)), len(ms), nil
+		}
+		if len(ms) == 0 {
+			return 0, 0, nil
+		}
+		xs := make([]float64, len(ms))
+		for i, m := range ms {
+			var err error
+			if xs[i], err = conv(m, now()); err != nil {
+				return 0, 0, fmt.Errorf("%s %q: match %d: %w", name, p[name], i, err)
+			}
+		}
+		v, err := Reduce(how, xs)
+		return v, len(ms), err
 	}
-	if len(ms) == 0 {
+
+	v, n, err := pick("path", expr)
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 && how != "count" {
 		if hasEmpty {
 			return empty, nil
 		}
 		return 0, fmt.Errorf("path %q: %w", p["path"], ErrNoMatch)
 	}
-	now := time.Now
-	if s.Now != nil {
-		now = s.Now
-	}
-	xs := make([]float64, len(ms))
-	for i, m := range ms {
-		if xs[i], err = conv(m, now()); err != nil {
-			return 0, fmt.Errorf("path %q: match %d: %w", p["path"], i, err)
+	if hasMinus {
+		m, n, err := pick("minus", minus)
+		if err != nil {
+			return 0, err
 		}
-	}
-	v, err := Reduce(how, xs)
-	if err != nil {
-		return 0, err
+		if n == 0 && how != "count" {
+			return 0, fmt.Errorf("minus %q: %w", p["minus"], ErrNoMatch)
+		}
+		v -= m
 	}
 	return Finite(v * scale)
 }
