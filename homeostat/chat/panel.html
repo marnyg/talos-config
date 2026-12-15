@@ -1,0 +1,46 @@
+<section id="chat-panel" class="chat" aria-label="Chat">
+<style>
+#chat-panel{--fg:#1d1d1f;--bg:#fff;--muted:#6b6b70;--line:#d8d8dc;--user:#eef2ff;--err:#9b1c1c;
+  display:flex;flex-direction:column;gap:.5rem;font:15px/1.4 system-ui,sans-serif;color:var(--fg);background:var(--bg);
+  max-height:100%;min-height:16rem}
+@media (prefers-color-scheme:dark){#chat-panel{--fg:#e8e8ea;--bg:#18181b;--muted:#9c9ca3;--line:#34343a;--user:#262a3a;--err:#f2a3a3}}
+#chat-panel .chat-note{color:var(--muted);font-size:.8rem;margin:0}
+#chat-panel .chat-log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:.4rem;padding:.25rem 0}
+#chat-panel .chat-user,#chat-panel .chat-assistant{white-space:pre-wrap;padding:.45rem .6rem;border-radius:.5rem;overflow-wrap:anywhere}
+#chat-panel .chat-user{background:var(--user);align-self:flex-end;max-width:90%}
+#chat-panel .chat-user::before{content:"You: ";font-weight:600}
+#chat-panel .chat-assistant{border:1px solid var(--line)}
+#chat-panel .chat-tool{color:var(--muted);font-size:.8rem;padding-left:.6rem}
+#chat-panel .chat-tool::before{content:"· "}
+#chat-panel .chat-error{color:var(--err);font-weight:600}
+#chat-panel .chat-error::before{content:"Note: "}
+#chat-panel .chat-card{border:1px dashed var(--line);border-radius:.5rem;padding:.4rem}
+#chat-panel form{display:flex;gap:.4rem;align-items:flex-end}
+#chat-panel textarea{flex:1;min-height:2.6rem;max-height:10rem;resize:vertical;font:inherit;color:inherit;background:transparent;
+  border:1px solid var(--line);border-radius:.5rem;padding:.45rem}
+#chat-panel button{font:inherit;padding:.45rem .8rem;border-radius:.5rem;border:1px solid var(--line);background:transparent;color:inherit;min-height:2.6rem}
+#chat-panel .chat-status{color:var(--muted);font-size:.8rem;min-height:1em;margin:0}
+</style>
+<p class="chat-note">Ask what is going on, or say what you want: the model can only propose, and you decide.
+Conversations are kept in memory only; a restart forgets them.</p>
+<div class="chat-log" aria-live="polite">
+{{- range .Entries}}
+{{- if eq .Kind "card"}}
+<div class="chat-card" data-card="/decisions/{{.Card}}/card">Proposal {{.Card}}</div>
+{{- else}}
+<div class="chat-{{.Kind}}">{{.Text}}</div>
+{{- end}}
+{{- end}}
+</div>
+{{- if .Signed}}
+<p class="chat-status" role="status"></p>
+<form class="chat-form" action="/chat/send" method="post">
+<textarea name="text" rows="2" maxlength="4000" placeholder="Ask, or say what you want" aria-label="Message"></textarea>
+<button type="submit">Send</button>
+<button type="button" class="chat-reset" title="Forget this conversation">Clear</button>
+</form>
+<script>{{.Script}}</script>
+{{- else}}
+<p class="chat-status">Open this on a device of the admins group to chat.</p>
+{{- end}}
+</section>
