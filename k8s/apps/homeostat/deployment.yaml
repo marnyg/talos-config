@@ -64,7 +64,7 @@ spec:
       containers:
         - name: homeostat
           # homeostat/build.sh prints the digest; pin it here. (80f71ca)
-          image: ghcr.io/marnyg/homeostat@sha256:b77609f50fbaaa2324ea6b1498d02535490cde11bcb002ae5276c87c844852dd
+          image: ghcr.io/marnyg/homeostat@sha256:971c8c1353b60135828b4d35bbbc101a769d8f68e726970d9db4628e44429dcb
           args:
             - -data
             - /var/lib/homeostat

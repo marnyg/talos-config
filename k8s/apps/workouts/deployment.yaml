@@ -53,7 +53,7 @@ spec:
       containers:
         - name: workouts
           # workouts/build.sh prints the digest; pin it here.
-          image: ghcr.io/marnyg/workouts@sha256:92c83fa6710c9538e38da9f9c18d713fa7e5a8a06f4e33b976daf2c3bebd4e69
+          image: ghcr.io/marnyg/workouts@sha256:7d4ca58dfb6eac7b1f26bc4e57715ca0d27b6af71f7f0824d13f0e0040081af9
           args: ["serve", "-data", "/var/lib/workouts", "-listen", ":8080", "-tz", "Europe/Oslo"]
           ports:
             - containerPort: 8080
