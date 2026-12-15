@@ -1,7 +1,9 @@
 // Step 7 of a tick: carry out an admitted candidate by its tier, and
 // the default wording. A shadow loop's act is recorded and nothing else
-// happens (invariant 9); an effector is called at most once per act and
-// its error is recorded, never retried here.
+// happens (invariant 9). A live act is `acted` first — its seq is the
+// act's identity, handed to the effector — then one effector call, then
+// an `outcome` saying delivered or failed. A failure is recorded, never
+// retried here; it counts toward escalation like any act (invariant 10).
 package engine
 
 import (
@@ -18,12 +20,23 @@ import (
 
 const notifyKind = effector.Notify
 
+// actOnce is the proposal kind a propose-tier grant raises.
+const actOnce = "act-once"
+
 func acted(ev model.Event) (model.Acted, bool) {
 	var a model.Acted
 	if ev.Type != model.EvActed || json.Unmarshal(ev.Payload, &a) != nil {
 		return a, false
 	}
 	return a, true
+}
+
+func outcome(ev model.Event) (model.Outcome, bool) {
+	var o model.Outcome
+	if ev.Type != model.EvOutcome || json.Unmarshal(ev.Payload, &o) != nil {
+		return o, false
+	}
+	return o, true
 }
 
 // how is what an admitted candidate does.
@@ -53,7 +66,7 @@ func howOf(c cand, g model.Grant) how {
 // act carries out c and says whether it consumed the grant's costs:
 // only a real act that reached its effector without error does.
 func (r *run) act(c cand) (Act, bool, error) {
-	l, v := r.st.Loops[c.loop], r.view[c.loop]
+	l, v, state := r.st.Loops[c.loop], r.view[c.loop], r.st.Runtime[c.loop].State
 	g := l.Grants[c.grant]
 	h := howOf(c, g)
 	call := g
@@ -82,35 +95,58 @@ func (r *run) act(c cand) (Act, bool, error) {
 		return a, false, err
 	}
 
-	// The seq the acted event will get, for the effector's callbacks.
-	// The engine's lock keeps its own appends out of the way; an append
-	// from elsewhere in between would make it wrong (see report).
-	seq, err := r.nextSeq()
-	if err != nil {
-		return a, false, err
-	}
-	req := effector.Request{Loop: l, Grant: call, Estimate: v.est, X: v.x, Text: text, Act: seq}
+	req := effector.Request{Loop: l, Grant: call, Estimate: v.est, X: v.x, State: state, Text: text}
 	if h == tell || h == inform {
 		req.Text = r.word(req)
 	}
-	res, derr := r.e.o.Effectors.Do(r.ctx, req, r.e.o.Secrets)
-	rec.Text, rec.Ref = req.Text, res.Ref
+	rec.Text = req.Text
+	seq, res, derr, err := r.do(c.loop, rec, req)
+	a.Text, a.Seq, a.Ref = rec.Text, seq, res.Ref
 	if derr != nil {
-		rec.Err = derr.Error()
+		a.Err = derr.Error()
 	}
-	if h == inform && derr == nil && call.Effector != notifyKind {
+	if err != nil {
+		return a, false, err
+	}
+	// act-inform: a successful act on an actuating kind is followed by
+	// its own tell — an acted event of its own, so the attention it
+	// spends is in the ledger — which does not count as a second act.
+	if tg := r.notifier(g); h == inform && derr == nil && tg.Effector != g.Effector {
 		tell := req
-		tell.Grant = r.notifier(g)
+		tell.Grant = tg
 		if res.Ref != "" {
 			tell.Text = req.Text + " (" + res.Ref + ")"
 		}
-		if _, ierr := r.e.o.Effectors.Do(r.ctx, tell, r.e.o.Secrets); ierr != nil {
+		irec := rec
+		irec.Effector, irec.Inform, irec.Text = tg.Effector, true, tell.Text
+		iseq, _, ierr, err := r.do(c.loop, irec, tell)
+		a.InformSeq = iseq
+		if ierr != nil {
 			a.InformErr = ierr.Error()
 		}
+		if err != nil {
+			return a, true, err
+		}
 	}
-	ev, err := r.emit(model.EvActed, c.loop, rec)
-	a.Text, a.Ref, a.Err, a.Seq = rec.Text, rec.Ref, rec.Err, ev.Seq
-	return a, derr == nil, err
+	return a, derr == nil, nil
+}
+
+// do is one live act: append rec, call the effector with the appended
+// seq as the act's identity, append the outcome. derr is the effector's
+// error; err is the store's, which stops the tick.
+func (r *run) do(loop model.LoopID, rec model.Acted, req effector.Request) (seq int64, res effector.Result, derr, err error) {
+	ev, err := r.emit(model.EvActed, loop, rec)
+	if err != nil {
+		return 0, res, nil, err
+	}
+	req.Act = ev.Seq
+	res, derr = r.e.o.Effectors.Do(r.ctx, req, r.e.o.Secrets)
+	o := model.Outcome{Act: ev.Seq, Result: model.Delivered, Ref: res.Ref, Detail: res.Detail}
+	if derr != nil {
+		o = model.Outcome{Act: ev.Seq, Result: model.Failed, Detail: derr.Error()}
+	}
+	_, err = r.emit(model.EvOutcome, loop, o)
+	return ev.Seq, res, derr, err
 }
 
 // notifier is the grant to tell the human with: the grant itself when
@@ -122,18 +158,6 @@ func (r *run) notifier(g model.Grant) model.Grant {
 	}
 	g.Effector = notifyKind
 	return g
-}
-
-func (r *run) nextSeq() (int64, error) {
-	evs, err := r.e.o.Store.Events(r.ctx, model.EventFilter{Limit: 1, Desc: true})
-	if err != nil {
-		return 0, fmt.Errorf("engine: last seq: %w", err)
-	}
-	next := r.st.Seq + 1
-	if len(evs) > 0 && evs[0].Seq >= next {
-		next = evs[0].Seq + 1
-	}
-	return next, nil
 }
 
 // word asks Options.Word, after arbitration; the template stands on
@@ -162,8 +186,8 @@ func (r *run) proposal(l model.Loop, g int, v *view, text string) model.Proposal
 		ev = append(ev, model.Fact{Label: "cost " + string(b), Value: num(gr.Cost[b])})
 	}
 	return model.Proposal{
-		ID:       r.proposalID("act-once", l.ID, g),
-		Kind:     "act-once",
+		ID:       r.proposalID(actOnce, l.ID, g),
+		Kind:     actOnce,
 		Loop:     l.ID,
 		Title:    fmt.Sprintf("%s: act once with %s?", l.Title, gr.Effector),
 		Why:      text,

@@ -53,6 +53,32 @@ func TestNextStateHysteresis(t *testing.T) {
 	}
 }
 
+// R2 (Quint FINDING 3): a variable hovering at its viability edge does
+// not flap Breach/Out; with h = 0 the edge is sharp as before.
+func TestBreachDoesNotFlapAtTheEdge(t *testing.T) {
+	for _, c := range []struct {
+		h    float64
+		xs   []float64
+		want []BandState
+	}{
+		{0.25, []float64{1.0, 0.95, 1.05, 0.76, 1.0, 0.75, 0.9, 1.0},
+			[]BandState{Breach, Breach, Breach, Breach, Breach, Out, Out, Breach}},
+		{0, []float64{1.0, 0.99, 1.0},
+			[]BandState{Breach, Out, Breach}},
+		// from breach straight into the in-hysteresis gap is out, then in
+		{0.2, []float64{1.5, -0.1, -0.2},
+			[]BandState{Breach, Out, In}},
+	} {
+		s := In
+		for i, x := range c.xs {
+			s = NextState(s, x, c.h)
+			if s != c.want[i] {
+				t.Fatalf("h=%g step %d (x=%g): %s, want %s", c.h, i, x, s, c.want[i])
+			}
+		}
+	}
+}
+
 func TestDrift(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
 	last := Observation{At: t0, Value: 0}
@@ -150,5 +176,15 @@ func TestCheckContext(t *testing.T) {
 func TestLevelOf(t *testing.T) {
 	if LevelOf(EvLoopSet) != Purpose || LevelOf(EvProposed) != Adapt || LevelOf(EvActed) != Regulate || LevelOf("nope") != "" {
 		t.Error("levels")
+	}
+}
+
+func TestDerivedID(t *testing.T) {
+	a, b := DerivedID("act-once", "bath", "0", "1"), DerivedID("act-once", "bath", "0", "1")
+	if a != b || len(a) != 16 {
+		t.Fatalf("%q %q", a, b)
+	}
+	if DerivedID("a", "bc") == DerivedID("ab", "c") {
+		t.Error("parts are not separated")
 	}
 }

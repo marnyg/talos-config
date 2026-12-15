@@ -99,28 +99,36 @@ func toward(b model.Band) float64 {
 	return -1
 }
 
-// spent sums what real, successful acts since `since` cost budget b.
+// spent sums what real acts since `since` (inclusive: an act in the
+// same instant as the reading counts) cost budget b. A shadow act sent
+// nothing, a failed one reached nobody, and the tell after an
+// act-inform is part of the act whose grant carries the cost.
 func (r *run) spent(b model.LoopID, since time.Time) (float64, error) {
-	// Since may be exclusive in a store; ask from just before and
-	// filter here, so an act in the same instant as the reading counts.
-	evs, err := r.e.o.Store.Events(r.ctx, model.EventFilter{Types: []string{model.EvActed}, Since: since.Add(-time.Nanosecond)})
+	evs, err := r.e.o.Store.Events(r.ctx, model.EventFilter{Types: []string{model.EvActed, model.EvOutcome}, Since: since})
 	if err != nil {
 		return 0, fmt.Errorf("budget %s: acts: %w", b, err)
 	}
-	var sum float64
+	cost := map[int64]float64{}
 	for _, ev := range evs {
-		if ev.At.Before(since) {
+		if o, ok := outcome(ev); ok {
+			if o.Result == model.Failed {
+				delete(cost, o.Act)
+			}
 			continue
 		}
 		a, ok := acted(ev)
-		if !ok || a.Shadow || a.Err != "" {
+		if !ok || a.Shadow || a.Inform {
 			continue
 		}
 		l, ok := r.st.Loops[ev.Loop]
 		if !ok || a.Grant < 0 || a.Grant >= len(l.Grants) {
 			continue
 		}
-		sum += l.Grants[a.Grant].Cost[b]
+		cost[ev.Seq] = l.Grants[a.Grant].Cost[b]
+	}
+	var sum float64
+	for _, c := range cost {
+		sum += c
 	}
 	return sum, nil
 }

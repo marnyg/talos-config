@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -425,8 +426,12 @@ func TestObservations(t *testing.T) {
 	if len(got) != 3 || got[0].Value != 1 || got[1].Value != 2 || !got[1].Reset || got[2].Value != 3 {
 		t.Fatalf("series %+v", got)
 	}
-	if got := must(l.Observations(ctx, "bathroom", time.Time{}, 2))(t); len(got) != 2 || got[0].Value != 0 {
+	// R7: a limit keeps the newest, still oldest first.
+	if got := must(l.Observations(ctx, "bathroom", time.Time{}, 2))(t); len(got) != 2 || got[0].Value != 2 || got[1].Value != 3 {
 		t.Fatalf("limited series %+v", got)
+	}
+	if got := must(l.Observations(ctx, "bathroom", t0.Add(time.Second), 5))(t); len(got) != 2 || got[0].Value != 2 {
+		t.Fatalf("since is inclusive: %+v", got)
 	}
 	for name, o := range map[string]model.Observation{
 		"no loop":   {Value: 1, Source: "s"},
@@ -495,5 +500,55 @@ func TestStateIsACopy(t *testing.T) {
 	delete(s.Loops, "bathroom")
 	if _, ok := must(l.State(ctx))(t).Loops["bathroom"]; !ok {
 		t.Fatal("a caller's write reached the ledger's state")
+	}
+}
+
+// R5: only a verified person is recorded as a human.
+func TestAppendRefusesAHumanActorAndWitnessOnlyOutcomes(t *testing.T) {
+	l := mem(t)
+	who := seed(t, l)
+	out := ev(model.EvOutcome, "bathroom", model.Outcome{Act: 1, Result: model.Done})
+	forged := out
+	forged.Actor = model.Actor{Kind: "human", Name: "phone"}
+	if _, err := l.Append(ctx, forged); err == nil {
+		t.Fatal("append with a human actor accepted")
+	}
+	if _, err := l.Witness(ctx, authz.Human{}, out); !errors.Is(err, authz.ErrNotHuman) {
+		t.Fatalf("witness without a human: %v", err)
+	}
+	for _, e := range []model.Event{
+		ev(model.EvMetered, "", model.Metered{Model: "m"}),
+		ev(model.EvActed, "bathroom", model.Acted{}),
+		ev(model.EvLoopShadow, "bathroom", model.Flag{}),
+	} {
+		if _, err := l.Witness(ctx, who, e); err == nil {
+			t.Errorf("witness %s accepted", e.Type)
+		}
+	}
+	if n := count(t, l); n != 2 {
+		t.Fatalf("%d events after refusals, want 2", n)
+	}
+	out.Actor = model.System("forged") // Witness sets the actor, whatever it was
+	got := must(l.Witness(ctx, who, out))(t)
+	if got.Actor != (model.Actor{Kind: "human", Name: who.Name()}) || got.Level != model.Regulate || got.Seq != 3 {
+		t.Fatalf("witnessed %+v", got)
+	}
+}
+
+// R7: AfterSeq is exclusive, Since inclusive.
+func TestEventFilterBounds(t *testing.T) {
+	l := mem(t)
+	seed(t, l)
+	at := t0.Add(time.Hour)
+	for range 3 {
+		e := ev(model.EvMetered, "", model.Metered{Model: "m"})
+		e.At = at
+		must(l.Append(ctx, e))(t)
+	}
+	if got := must(l.Events(ctx, model.EventFilter{AfterSeq: 3}))(t); len(got) != 2 || got[0].Seq != 4 {
+		t.Fatalf("after seq 3: %+v", got)
+	}
+	if got := must(l.Events(ctx, model.EventFilter{Since: at}))(t); len(got) != 3 {
+		t.Fatalf("since: %d events, want the 3 at that instant", len(got))
 	}
 }

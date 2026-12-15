@@ -11,8 +11,6 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marnyg/talos-config/homeostat/authz"
 	"github.com/marnyg/talos-config/homeostat/effector"
 	"github.com/marnyg/talos-config/homeostat/model"
 	"github.com/marnyg/talos-config/homeostat/sensor"
@@ -81,7 +80,8 @@ type BandMove struct {
 }
 
 // Act is one admitted candidate: an act, a would-have-acted (Shadow),
-// or a proposal raised instead of acting (Proposal set).
+// or a proposal raised instead of acting (Proposal set). Ref and Err
+// are what the act's outcome event says.
 type Act struct {
 	Loop     model.LoopID
 	Grant    int
@@ -92,11 +92,12 @@ type Act struct {
 	Text     string
 	Ref      string
 	Err      string
-	// InformErr is a failed notification after a successful act-inform
-	// act. The act stands; the ledger's acted event does not carry it.
-	InformErr string
 	// Seq is the acted event's; 0 for a proposal.
 	Seq int64
+	// InformSeq is the acted event of the tell after a successful
+	// act-inform act (0 if none), and InformErr its failure.
+	InformSeq int64
+	InformErr string
 }
 
 // Held is a candidate the arbiter did not admit, or a loop that is out
@@ -161,9 +162,13 @@ func (e *Engine) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
-// Report stores a human's reading of a self-report loop. Self-reports
-// are trusted (a stated limit); by names the human for the series.
-func (e *Engine) Report(ctx context.Context, by string, loop model.LoopID, value float64, reset bool, now time.Time) error {
+// Report stores a verified person's reading of a self-report loop.
+// Self-reports are trusted (a stated limit) but attributed: the
+// observation's By is who.Name().
+func (e *Engine) Report(ctx context.Context, who authz.Human, loop model.LoopID, value float64, reset bool, now time.Time) error {
+	if !who.Valid() {
+		return fmt.Errorf("loop %q: report: %w", loop, authz.ErrNotHuman)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st, err := e.o.Store.State(ctx)
@@ -177,25 +182,28 @@ func (e *Engine) Report(ctx context.Context, by string, loop model.LoopID, value
 	if l.Sensor.Kind != sensor.SelfReport {
 		return fmt.Errorf("loop %q: sensor is %s, not %s", loop, l.Sensor.Kind, sensor.SelfReport)
 	}
-	if by == "" {
-		return fmt.Errorf("loop %q: a self-report names who made it", loop)
-	}
 	return e.o.Store.Observe(ctx, model.Observation{
-		Loop: loop, At: now, Value: value, Source: sensor.SelfReport, By: by, Reset: reset,
+		Loop: loop, At: now, Value: value, Source: sensor.SelfReport, By: who.Name(), Reset: reset,
 	})
 }
 
-// Outcome records what became of an act. "done" on a self-report loop
-// is also a reading: the variable is back at the sensor's done_value
+// Outcome records what a verified person says became of an act: done,
+// snoozed or ignored (delivered and failed are the engine's own, right
+// after the act). It is witnessed, not appended: only a person is
+// recorded as a human (Store.Witness). "done" on a self-report loop is
+// also a reading: the variable is back at the sensor's done_value
 // (default 0) and a linear drift counts from now.
-func (e *Engine) Outcome(ctx context.Context, act int64, result, by string, now time.Time) error {
+func (e *Engine) Outcome(ctx context.Context, who authz.Human, act int64, result string, now time.Time) error {
+	if !who.Valid() {
+		return fmt.Errorf("outcome: %w", authz.ErrNotHuman)
+	}
+	switch result {
+	case model.Done, model.Snoozed, model.Ignored:
+	default:
+		return fmt.Errorf("outcome %q: want done, snoozed or ignored", result)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	switch result {
-	case "done", "snoozed", "ignored", "failed":
-	default:
-		return fmt.Errorf("outcome %q: want done, snoozed, ignored or failed", result)
-	}
 	evs, err := e.o.Store.Events(ctx, model.EventFilter{Types: []string{model.EvActed}, AfterSeq: act - 1, Limit: 1})
 	if err != nil {
 		return err
@@ -217,16 +225,10 @@ func (e *Engine) Outcome(ctx context.Context, act int64, result, by string, now 
 		if err != nil {
 			return err
 		}
-		reading = &model.Observation{Loop: l.ID, At: now, Value: v, Source: sensor.SelfReport, By: by, Reset: true}
+		reading = &model.Observation{Loop: l.ID, At: now, Value: v, Source: sensor.SelfReport, By: who.Name(), Reset: true}
 	}
-	who := model.System(component)
-	if by != "" {
-		// Not authz.Human: an outcome is regulate-level, and a tap on a
-		// notification is trusted like a self-report.
-		who = model.Actor{Kind: "human", Name: by}
-	}
-	if _, err := e.o.Store.Append(ctx, model.Event{
-		At: now, Level: model.Regulate, Type: model.EvOutcome, Loop: l.ID, Actor: who,
+	if _, err := e.o.Store.Witness(ctx, who, model.Event{
+		At: now, Level: model.Regulate, Type: model.EvOutcome, Loop: l.ID,
 		Payload: model.MustPayload(model.Outcome{Act: act, Result: result}),
 	}); err != nil {
 		return err
@@ -379,12 +381,40 @@ func (r *run) bands(rep *Report) error {
 		if rep != nil {
 			rep.Bands = append(rep.Bands, BandMove{Loop: id, From: prev, To: next, X: v.x})
 		}
+		if next == model.In {
+			if err := r.expireActOnce(id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// expireActOnce: a yes must not outlive its excursion (Quint FINDING
+// 4). At band.in every undecided act-once proposal of the loop expires;
+// State.Apply also refuses an act.once for a loop in its band, which
+// covers a decision racing this tick.
+func (r *run) expireActOnce(id model.LoopID) error {
+	var ps []string
+	for pid, p := range r.st.Proposals {
+		if p.Loop == id && p.Kind == actOnce && (p.Status == "open" || p.Status == "deferred") {
+			ps = append(ps, pid)
+		}
+	}
+	slices.Sort(ps)
+	for _, pid := range ps {
+		if _, err := r.emit(model.EvProposalExpired, id, model.Ref{ID: pid}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 // Step 8 (invariant 10): a loop that acted escalate_after times in one
-// excursion stops and asks. Acts counts only real, successful acts.
+// excursion stops and asks. Acts counts every act, shadow and failed
+// included, so a failing effector escalates and a shadow loop shows the
+// bounded trace a live one would leave. A shadow loop escalates without
+// asking: its diagnose question belongs to the live loop, if any.
 func (r *run) escalate() ([]model.LoopID, error) {
 	var out []model.LoopID
 	for _, id := range r.ids {
@@ -397,10 +427,14 @@ func (r *run) escalate() ([]model.LoopID, error) {
 		}); err != nil {
 			return out, err
 		}
+		out = append(out, id)
+		if l.Shadow {
+			continue
+		}
 		v := r.view[id]
 		p := model.Proposal{
-			ID:    r.proposalID("diagnose", id, -1),
-			Kind:  "diagnose",
+			ID:    r.proposalID(diagnose, id, -1),
+			Kind:  diagnose,
 			Loop:  id,
 			Title: fmt.Sprintf("%s stays out of band after %d acts: what is wrong?", l.Title, rt.Acts),
 			Why:   "The loop stopped acting (escalate_after reached). Its acts are not moving the variable; the sensor, the band or the grants may be wrong.",
@@ -415,7 +449,6 @@ func (r *run) escalate() ([]model.LoopID, error) {
 		if _, err := r.emit(model.EvProposed, id, p); err != nil {
 			return out, err
 		}
-		out = append(out, id)
 	}
 	return out, nil
 }
@@ -431,6 +464,37 @@ func limit(l model.Loop) int {
 // identical ledgers. A loop raises at most one proposal of a kind per
 // tick, so kind, loop, grant and time are unique.
 func (r *run) proposalID(kind string, loop model.LoopID, grant int) string {
-	h := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%d|%d", kind, loop, grant, r.now.UnixNano()))
-	return hex.EncodeToString(h[:8])
+	return model.DerivedID(kind, string(loop), strconv.Itoa(grant), strconv.FormatInt(r.now.UnixNano(), 10))
 }
+
+// ModelsAllowed is invariant 8's gate on model calls, for cmd to wire
+// into the llm client: true when there is no live `tokens` loop; false
+// when there is one and it is unobserved or in breach as a tick at now
+// would see it. It reads only the store; any error says no.
+func (e *Engine) ModelsAllowed(ctx context.Context, now time.Time) bool {
+	r, err := e.begin(ctx, now, true)
+	if err != nil {
+		return false
+	}
+	if !slices.Contains(r.ids, tokens) {
+		return true
+	}
+	if r.sense(nil) != nil || r.estimate() != nil {
+		return false
+	}
+	v := r.view[tokens]
+	switch {
+	case !v.est.Known:
+		return false
+	case v.band == nil:
+		return true // a signal has no breach
+	}
+	return model.NextState(r.st.Runtime[tokens].State, v.x, v.band.Hysteresis) != model.Breach
+}
+
+// diagnose is the proposal kind escalation raises. It has no Effect:
+// approving it records that the owner saw it; the fix is theirs.
+const diagnose = "diagnose"
+
+// tokens is the budget loop of model spend.
+const tokens model.LoopID = "tokens"

@@ -2,10 +2,15 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 )
+
+// ErrInBand is why an act.once is refused for a loop in its band: a
+// yes must not outlive the excursion it was given for (Quint FINDING 4).
+var ErrInBand = errors.New("back in its band; nothing to do")
 
 // NewState is the reduction of an empty ledger.
 func NewState() State {
@@ -96,6 +101,14 @@ func (s *State) Apply(e Event) error {
 			return err
 		}
 		if e.Type == EvLoopShadow {
+			if l.Shadow && !f.On {
+				// Going live is a fresh start: what the loop would have
+				// done in shadow does not count against it (invariant 9
+				// shows it; invariant 10 judges the live loop).
+				rt := s.Runtime[e.Loop]
+				rt.Acts, rt.Escalated, rt.Proposed = 0, false, false
+				s.Runtime[e.Loop] = rt
+			}
 			l.Shadow = f.On
 		} else {
 			l.Paused = f.On
@@ -172,6 +185,9 @@ func (s *State) Apply(e Event) error {
 			return fmt.Errorf("act.once: loop %s has no grant %d", e.Loop, a.Grant)
 		}
 		rt := s.Runtime[e.Loop]
+		if rt.State == In || rt.State == "" {
+			return fmt.Errorf("%s is %w", e.Loop, ErrInBand)
+		}
 		rt.Pending = append(rt.Pending, a.Grant)
 		s.Runtime[e.Loop] = rt
 
@@ -272,7 +288,10 @@ func (s *State) Apply(e Event) error {
 			rt.LastAct = map[int]time.Time{}
 		}
 		rt.LastAct[a.Grant] = e.At
-		if !a.Shadow && a.Err == "" {
+		// Invariant 10: an effector that always fails must escalate, and
+		// a shadow loop must show the bounded trace a live one would
+		// leave; so every act counts but the tell after an act-inform.
+		if !a.Inform {
 			rt.Acts++
 		}
 		if i := slices.Index(rt.Pending, a.Grant); i >= 0 && !a.Shadow {
@@ -296,8 +315,23 @@ func (s *State) Apply(e Event) error {
 		rt.SensorFailing = e.Type == EvSensorFailed
 		s.Runtime[e.Loop] = rt
 
-	case EvOutcome, EvMetered:
-		// Facts for readers of the ledger; no state.
+	case EvOutcome:
+		// A fact for readers of the ledger; no state.
+		var o Outcome
+		if err := get(&o); err != nil {
+			return err
+		}
+		switch o.Result {
+		case Delivered, Failed, Done, Snoozed, Ignored:
+		default:
+			return fmt.Errorf("outcome: result %q: want delivered, failed, done, snoozed or ignored", o.Result)
+		}
+		if o.Act <= 0 || o.Act > s.Seq {
+			return fmt.Errorf("outcome: act %d: not an earlier event", o.Act)
+		}
+
+	case EvMetered:
+		// A fact for readers of the ledger; no state.
 	}
 	if e.Seq > s.Seq {
 		s.Seq = e.Seq

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -63,6 +64,9 @@ func TestRefusals(t *testing.T) {
 		"no such proposal":   ev(9, EvDecided, "", Decided{Proposal: "nope", Choice: "approve"}),
 		"effect not purpose": ev(9, EvProposed, "", Proposal{ID: "p", Title: "?", Effect: []Event{{Type: EvActed}}}),
 		"act.once bad grant": ev(9, EvActOnce, "bathroom", ActOnce{Grant: 4}),
+		"act.once while in":  ev(9, EvActOnce, "bathroom", ActOnce{Grant: 0}),
+		"outcome result":     ev(9, EvOutcome, "bathroom", Outcome{Act: 1, Result: "sent"}),
+		"outcome of nothing": ev(9, EvOutcome, "bathroom", Outcome{Act: 9, Result: Delivered}),
 	} {
 		s := seeded(t).Clone()
 		if err := s.Apply(e); err == nil {
@@ -76,13 +80,14 @@ func TestExcursionLifecycle(t *testing.T) {
 	must(t, s.Apply(ev(3, EvBandOut, "bathroom", BandChange{X: 0.2})))
 	must(t, s.Apply(ev(4, EvActed, "bathroom", Acted{Grant: 0, Shadow: true})))
 	must(t, s.Apply(ev(5, EvActed, "bathroom", Acted{Grant: 0})))
-	must(t, s.Apply(ev(6, EvActed, "bathroom", Acted{Grant: 0, Err: "ntfy down"})))
+	must(t, s.Apply(ev(6, EvOutcome, "bathroom", Outcome{Act: 5, Result: Failed, Detail: "ntfy down"})))
+	must(t, s.Apply(ev(7, EvActed, "bathroom", Acted{Grant: 0, Effector: "notify", Inform: true})))
 	rt := s.Runtime["bathroom"]
-	if rt.State != Out || rt.Acts != 1 || rt.LastAct[0].IsZero() {
-		t.Fatalf("after acts: %+v (shadow and failed acts must not count)", rt)
+	if rt.State != Out || rt.Acts != 2 || rt.LastAct[0].IsZero() {
+		t.Fatalf("after acts: %+v (shadow and failed acts count, an inform does not)", rt)
 	}
 	must(t, s.Apply(ev(7, EvBandBreach, "bathroom", BandChange{X: 1.1})))
-	if s.Runtime["bathroom"].Acts != 1 {
+	if s.Runtime["bathroom"].Acts != 2 {
 		t.Error("out -> breach is the same excursion")
 	}
 	p := Proposal{ID: "p1", Kind: "act-once", Title: "Book the cleaner?", Loop: "bathroom",
@@ -98,7 +103,7 @@ func TestExcursionLifecycle(t *testing.T) {
 		t.Fatalf("pending: %+v", rt)
 	}
 	must(t, s.Apply(ev(12, EvActed, "bathroom", Acted{Grant: 0})))
-	if rt := s.Runtime["bathroom"]; len(rt.Pending) != 0 || rt.Acts != 2 {
+	if rt := s.Runtime["bathroom"]; len(rt.Pending) != 0 || rt.Acts != 3 {
 		t.Fatalf("after the approved act: %+v", rt)
 	}
 	if s.Apply(ev(13, EvDecided, "", Decided{Proposal: "p1", Choice: "reject"})) == nil {
@@ -147,5 +152,37 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// R3 (Quint FINDING 4): a yes must not outlive its excursion.
+func TestActOnceRefusedInBandReadably(t *testing.T) {
+	s := seeded(t)
+	err := s.Apply(ev(3, EvActOnce, "bathroom", ActOnce{Grant: 0}))
+	if !errors.Is(err, ErrInBand) || err.Error() != "bathroom is back in its band; nothing to do" {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// R1: going live is a fresh start; going back into shadow is not.
+func TestShadowOffResetsTheExcursionsCount(t *testing.T) {
+	s := seeded(t)
+	must(t, s.Apply(ev(3, EvBandOut, "bathroom", BandChange{X: 0.2})))
+	for i := range 3 {
+		must(t, s.Apply(ev(int64(4+i), EvActed, "bathroom", Acted{Grant: 0, Shadow: true})))
+	}
+	must(t, s.Apply(ev(7, EvEscalated, "bathroom", Escalated{Acts: 3})))
+	if rt := s.Runtime["bathroom"]; rt.Acts != 3 || !rt.Escalated {
+		t.Fatalf("shadow trace: %+v", rt)
+	}
+	must(t, s.Apply(ev(8, EvLoopShadow, "bathroom", Flag{On: false})))
+	if rt := s.Runtime["bathroom"]; rt.Acts != 0 || rt.Escalated || rt.Proposed || rt.State != Out {
+		t.Fatalf("after going live: %+v", rt)
+	}
+	must(t, s.Apply(ev(9, EvActed, "bathroom", Acted{Grant: 0})))
+	must(t, s.Apply(ev(10, EvLoopShadow, "bathroom", Flag{On: true})))
+	must(t, s.Apply(ev(11, EvLoopShadow, "bathroom", Flag{On: true})))
+	if rt := s.Runtime["bathroom"]; rt.Acts != 1 {
+		t.Fatalf("shadow on must not reset: %+v", rt)
 	}
 }

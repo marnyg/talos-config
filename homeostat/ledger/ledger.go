@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +25,10 @@ import (
 	"github.com/marnyg/talos-config/homeostat/model"
 )
 
-var _ model.Store = (*Ledger)(nil)
+var (
+	_ model.Store      = (*Ledger)(nil)
+	_ model.Maintainer = (*Ledger)(nil)
+)
 
 // timeFormat is fixed-width so that TEXT order is time order;
 // RFC3339Nano drops trailing zeros and would sort "…:05Z" after
@@ -128,7 +132,12 @@ func (l *Ledger) replay(ctx context.Context, upTo int64) (model.State, error) {
 	return st, err
 }
 
-// Append records one adapt- or regulate-level event.
+// human is the actor kind only Decree and Witness may write: whoever
+// can call Append has no proof of a person behind it (invariant 2).
+const human = "human"
+
+// Append records one adapt- or regulate-level event by the system or a
+// model.
 func (l *Ledger) Append(ctx context.Context, e model.Event) (model.Event, error) {
 	lvl := model.LevelOf(e.Type)
 	switch {
@@ -138,7 +147,29 @@ func (l *Ledger) Append(ctx context.Context, e model.Event) (model.Event, error)
 		return model.Event{}, fmt.Errorf("ledger: append %q: a purpose event needs a decree", e.Type)
 	case e.Level != "" && e.Level != lvl:
 		return model.Event{}, fmt.Errorf("ledger: append %q: level %q, want %q", e.Type, e.Level, lvl)
+	case e.Actor.Kind == human:
+		return model.Event{}, fmt.Errorf("ledger: append %q: a human actor needs Witness or Decree", e.Type)
 	}
+	return l.one(ctx, e)
+}
+
+// Witness records one outcome a verified person reported, attributed
+// to who.
+func (l *Ledger) Witness(ctx context.Context, who authz.Human, e model.Event) (model.Event, error) {
+	if !who.Valid() {
+		return model.Event{}, fmt.Errorf("ledger: witness: %w", authz.ErrNotHuman)
+	}
+	if e.Type != model.EvOutcome {
+		return model.Event{}, fmt.Errorf("ledger: witness %q: only an outcome is witnessed", e.Type)
+	}
+	if e.Level != "" && e.Level != model.Regulate {
+		return model.Event{}, fmt.Errorf("ledger: witness %q: level %q, want regulate", e.Type, e.Level)
+	}
+	e.Actor = model.Actor{Kind: human, Name: who.Name()}
+	return l.one(ctx, e)
+}
+
+func (l *Ledger) one(ctx context.Context, e model.Event) (model.Event, error) {
 	out, err := l.commit(ctx, []model.Event{e})
 	if err != nil {
 		return model.Event{}, err
@@ -163,7 +194,7 @@ func (l *Ledger) Decree(ctx context.Context, who authz.Human, events ...model.Ev
 		if e.Level != "" && e.Level != model.Purpose {
 			return nil, fmt.Errorf("ledger: decree: event[%d] %q: level %q, want purpose", i, e.Type, e.Level)
 		}
-		e.Actor = model.Actor{Kind: "human", Name: who.Name()}
+		e.Actor = model.Actor{Kind: human, Name: who.Name()}
 		evs[i] = e
 	}
 	return l.commit(ctx, evs)
@@ -375,15 +406,17 @@ func (l *Ledger) Last(ctx context.Context, loop model.LoopID) (model.Observation
 	return obs[0], true, nil
 }
 
-// Observations returns a loop's series from since, oldest first; limit
-// > 0 keeps the oldest limit of them, so a reader pages by moving since.
+// Observations returns a loop's series at or after since, oldest
+// first; limit > 0 keeps the newest limit of them (a chart of the
+// latest N).
 func (l *Ledger) Observations(ctx context.Context, loop model.LoopID, since time.Time, limit int) ([]model.Observation, error) {
-	q := `WHERE loop = ? AND at >= ? ORDER BY at, id`
 	args := []any{string(loop), since.UTC().Format(timeFormat)}
-	if limit > 0 {
-		q, args = q+" LIMIT ?", append(args, limit)
+	if limit <= 0 {
+		return l.observations(ctx, `WHERE loop = ? AND at >= ? ORDER BY at, id`, args...)
 	}
-	return l.observations(ctx, q, args...)
+	out, err := l.observations(ctx, `WHERE loop = ? AND at >= ? ORDER BY at DESC, id DESC LIMIT ?`, append(args, limit)...)
+	slices.Reverse(out)
+	return out, err
 }
 
 func (l *Ledger) observations(ctx context.Context, tail string, args ...any) ([]model.Observation, error) {

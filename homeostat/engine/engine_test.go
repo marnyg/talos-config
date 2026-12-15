@@ -38,16 +38,20 @@ func (f *fakeSensor) Read(_ context.Context, b model.SensorBinding, _ model.Secr
 	return v, nil
 }
 
-// fakeEff counts calls.
+// fakeEff counts calls; during, if set, runs inside each call.
 type fakeEff struct {
 	actuates bool
 	calls    []effector.Request
 	err      error
+	during   func()
 }
 
 func (f *fakeEff) Actuates() bool { return f.actuates }
 func (f *fakeEff) Do(_ context.Context, req effector.Request, _ model.Secrets) (effector.Result, error) {
 	f.calls = append(f.calls, req)
+	if f.during != nil {
+		f.during()
+	}
 	if f.err != nil {
 		return effector.Result{}, f.err
 	}
@@ -112,6 +116,20 @@ func (r *rig) tick(at time.Duration) Report {
 func (r *rig) events(types ...string) []model.Event {
 	evs, _ := r.store.Events(context.Background(), model.EventFilter{Types: types})
 	return evs
+}
+
+func (r *rig) outcomes() map[int64]model.Outcome {
+	out := map[int64]model.Outcome{}
+	for _, e := range r.events(model.EvOutcome) {
+		o, _ := outcome(e)
+		out[o.Act] = o
+	}
+	return out
+}
+
+func (r *rig) runtime(id model.LoopID) model.Runtime {
+	st, _ := r.store.State(context.Background())
+	return st.Runtime[id]
 }
 
 func (r *rig) acts() []model.Acted {
@@ -186,34 +204,54 @@ func TestNoBandEventInsideTheHysteresisGap(t *testing.T) {
 	}
 }
 
-func TestShadowNeverCallsAnEffector(t *testing.T) {
+// R1: a shadow loop calls nothing, and shows the bounded trace a live
+// one would leave — escalate_after acts, then held — with no question.
+func TestShadowTraceIsBoundedAndAsksNothing(t *testing.T) {
 	l := loop("bath", 10, 20,
 		grant("notify", model.Remind, 0), grant("task", model.ActSilent, 0),
 		grant("task", model.ActInform, 0), grant("task", model.Propose, 0))
 	l.Shadow = true
-	l.EscalateAfter = 1
+	l.EscalateAfter = 3
 	r := newRig(t, l)
 	r.set("bath", 25)
-	for i := range 6 {
-		r.tick(time.Duration(i) * time.Minute)
+	r.tick(0)
+	if v := r.vital("bath"); !strings.HasPrefix(v.Next, "shadow: would ") {
+		t.Errorf("next %q", v.Next)
+	}
+	var escalated []model.LoopID
+	for i := 1; i < 8; i++ {
+		escalated = append(escalated, r.tick(time.Duration(i)*time.Minute).Escalated...)
 	}
 	if n := len(r.notify.calls) + len(r.task.calls); n != 0 {
 		t.Fatalf("shadow called effectors %d times", n)
 	}
 	as := r.acts()
-	if len(as) != 6 {
-		t.Fatalf("want one would-have-acted per tick, got %d", len(as))
+	if len(as) != 3 {
+		t.Fatalf("want escalate_after would-have-acts, got %d", len(as))
 	}
 	for _, a := range as {
 		if !a.Shadow {
 			t.Fatalf("acted without shadow: %+v", a)
 		}
 	}
-	if n := len(r.events(model.EvProposed, model.EvEscalated)); n != 0 {
-		t.Fatalf("shadow raised %d proposals/escalations", n)
+	if !reflect.DeepEqual(escalated, []model.LoopID{"bath"}) || len(r.events(model.EvEscalated)) != 1 {
+		t.Fatalf("escalated %v", escalated)
 	}
-	if v := r.vital("bath"); !strings.HasPrefix(v.Next, "shadow: would ") {
+	if n := len(r.events(model.EvProposed, model.EvOutcome)); n != 0 {
+		t.Fatalf("shadow raised %d proposals/outcomes", n)
+	}
+	if v := r.vital("bath"); v.Next != "escalated" {
 		t.Errorf("next %q", v.Next)
+	}
+
+	// Going live is a fresh start: the live loop acts at once.
+	r.decree(model.Event{Type: model.EvLoopShadow, Loop: "bath", Payload: model.MustPayload(model.Flag{On: false})})
+	if rt := r.runtime("bath"); rt.Acts != 0 || rt.Escalated {
+		t.Fatalf("after shadow off: %+v", rt)
+	}
+	rep := r.tick(10 * time.Minute)
+	if len(rep.Acts) != 1 || rep.Acts[0].Shadow || len(r.task.calls)+len(r.notify.calls) != 1 {
+		t.Fatalf("live: acts %+v", rep.Acts)
 	}
 }
 
@@ -430,7 +468,8 @@ func haircut() model.Loop {
 func TestStaleSelfReportOnlyAsksForAReading(t *testing.T) {
 	r := newRig(t, haircut())
 	ctx := context.Background()
-	if err := r.eng.Report(ctx, "owner", "haircut", 40, true, t0.Add(-72*time.Hour)); err != nil {
+	owner := authz.ForTest(t, "owner")
+	if err := r.eng.Report(ctx, owner, "haircut", 40, true, t0.Add(-72*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	rep := r.tick(0) // 43 days, confidence 1/8
@@ -448,8 +487,12 @@ func TestStaleSelfReportOnlyAsksForAReading(t *testing.T) {
 	}
 
 	// "done" is a reading: back to done_value, counted from now.
-	if err := r.eng.Outcome(ctx, rep.Acts[0].Seq, "done", "owner", t0.Add(time.Hour)); err != nil {
+	if err := r.eng.Outcome(ctx, owner, rep.Acts[0].Seq, "done", t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
+	}
+	said := r.events(model.EvOutcome)
+	if last := said[len(said)-1]; last.Actor != (model.Actor{Kind: "human", Name: "owner"}) {
+		t.Errorf("done attributed to %+v", last.Actor)
 	}
 	if last, _, _ := r.store.Last(ctx, "haircut"); !last.Reset || last.Value != 0 || last.By != "owner" {
 		t.Errorf("done reading %+v", last)
@@ -458,11 +501,28 @@ func TestStaleSelfReportOnlyAsksForAReading(t *testing.T) {
 	if got := types(r.events(model.EvBandIn)); len(got) != 1 {
 		t.Errorf("after done: %v", got)
 	}
-	if err := r.eng.Outcome(ctx, 9999, "done", "owner", t0); err == nil {
+	if err := r.eng.Outcome(ctx, owner, 9999, "done", t0); err == nil {
 		t.Error("outcome for a missing act accepted")
 	}
-	if err := r.eng.Report(ctx, "owner", "nope", 1, false, t0); err == nil {
+	if err := r.eng.Report(ctx, owner, "nope", 1, false, t0); err == nil {
 		t.Error("report on a missing loop accepted")
+	}
+	// R5: only a verified person is recorded as a human.
+	if err := r.eng.Outcome(ctx, authz.Human{}, rep.Acts[0].Seq, "done", t0); !errors.Is(err, authz.ErrNotHuman) {
+		t.Errorf("outcome without a human: %v", err)
+	}
+	if err := r.eng.Report(ctx, authz.Human{}, "haircut", 1, false, t0); !errors.Is(err, authz.ErrNotHuman) {
+		t.Errorf("report without a human: %v", err)
+	}
+	for _, res := range []string{"delivered", "failed", "nope"} {
+		if err := r.eng.Outcome(ctx, owner, rep.Acts[0].Seq, res, t0); err == nil {
+			t.Errorf("a person reported %q", res)
+		}
+	}
+	forged := model.Event{Type: model.EvOutcome, Loop: "haircut", Actor: model.Actor{Kind: "human", Name: "pod"},
+		Payload: model.MustPayload(model.Outcome{Act: rep.Acts[0].Seq, Result: model.Done})}
+	if _, err := r.store.Append(ctx, forged); err == nil {
+		t.Error("Append recorded a human")
 	}
 }
 
@@ -530,16 +590,40 @@ func TestTiersWordingAndEffectorErrors(t *testing.T) {
 			}
 			return req.Text, nil
 		}})
-	r.tick(0)
+	rep := r.tick(0)
 	as := map[model.LoopID]model.Acted{}
+	var tell model.Acted
 	for _, e := range r.events(model.EvActed) {
-		as[e.Loop], _ = acted(e)
+		a, _ := acted(e)
+		if a.Inform {
+			tell = a
+			continue
+		}
+		as[e.Loop] = a
 	}
 	if got := as["a"].Text; got != "A at 15u, comfort 10, x=0.5" {
 		t.Errorf("a text %q", got)
 	}
-	if b := as["b"]; b.Effector != "task" || b.Text != "reworded" || b.Ref != "task#1" {
-		t.Errorf("b %+v", b)
+	var bAct Act
+	for _, a := range rep.Acts {
+		if a.Loop == "b" {
+			bAct = a
+		}
+	}
+	if b := as["b"]; b.Effector != "task" || b.Text != "reworded" || bAct.Ref != "task#1" {
+		t.Errorf("b %+v %+v", b, bAct)
+	}
+	// R4: the act's outcome carries the Ref; the tell is its own act.
+	outs := r.outcomes()
+	if o := outs[bAct.Seq]; o.Result != model.Delivered || o.Ref != "task#1" {
+		t.Errorf("b outcome %+v", o)
+	}
+	if tell.Effector != "notify" || tell.Grant != 0 || tell.Text != "reworded (task#1)" || bAct.InformSeq == 0 ||
+		outs[bAct.InformSeq].Result != model.Delivered {
+		t.Errorf("b's tell %+v (seq %d)", tell, bAct.InformSeq)
+	}
+	if rt := r.runtime("b"); rt.Acts != 1 {
+		t.Errorf("b's tell counted as an act: %d", rt.Acts)
 	}
 	if got := as["d"].Text; got != "D: 15 u (comfort 10)" {
 		t.Errorf("d fell back to %q", got)
@@ -553,19 +637,23 @@ func TestTiersWordingAndEffectorErrors(t *testing.T) {
 	}
 
 	r.task.err = errors.New("tasks app down")
-	r.tick(time.Minute)
-	evs := r.events(model.EvActed)
+	rep = r.tick(time.Minute)
 	var errs int
-	for _, e := range evs[len(evs)-4:] {
-		if a, _ := acted(e); a.Err != "" {
+	outs = r.outcomes()
+	for _, a := range rep.Acts {
+		if a.Err != "" {
 			errs++
+			if o := outs[a.Seq]; o.Result != model.Failed || o.Detail != "tasks app down" {
+				t.Errorf("%s outcome %+v", a.Loop, o)
+			}
 		}
 	}
-	if errs != 2 || len(r.task.calls) != 4 {
-		t.Errorf("errors %d, task calls %d (want each failed once, not retried)", errs, len(r.task.calls))
+	if errs != 2 || len(r.task.calls) != 4 || len(r.notify.calls) != 5 {
+		t.Errorf("errors %d, task calls %d, notify %d (want each failed once, not retried, no tell)",
+			errs, len(r.task.calls), len(r.notify.calls))
 	}
-	if st, _ := r.store.State(context.Background()); st.Runtime["c"].Acts != 1 {
-		t.Errorf("a failed act counted: %d", st.Runtime["c"].Acts)
+	if rt := r.runtime("c"); rt.Acts != 2 {
+		t.Errorf("a failed act must count (invariant 10): %d", rt.Acts)
 	}
 }
 
@@ -581,7 +669,7 @@ func scenario(t *testing.T) []model.Event {
 	r := newRig(t, b, odd, loop("bath", 10, 20, g, grant("task", model.Propose, 0)), haircut())
 	r.set("attention", 1)
 	ctx := context.Background()
-	if err := r.eng.Report(ctx, "owner", "haircut", 31, false, t0); err != nil {
+	if err := r.eng.Report(ctx, authz.ForTest(t, "owner"), "haircut", 31, false, t0); err != nil {
 		t.Fatal(err)
 	}
 	for i, v := range []float64{15, 18, 22, 22, 12, 9, 4, 16, 16, 16, 16} {
