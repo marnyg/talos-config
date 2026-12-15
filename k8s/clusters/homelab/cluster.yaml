@@ -145,6 +145,9 @@ spec:
           # Open WebUI (gsl4): chat.gw.mesh.internal, models through
           # OpenRouter.
           - {name: open-webui}
+          # The homeostat (epic geon): homeostat.gw.mesh.internal —
+          # loops held in bands, a ledger the owner decides in.
+          - {name: homeostat}
           - {name: nvidia-device-plugin}
           - {name: comfyui}
           - {name: nix-cache}

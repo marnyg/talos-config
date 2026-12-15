@@ -1,0 +1,25 @@
+# What only the owner knows, for the seed's first loops: where the snow
+# forecast is for (two decimals: about a kilometre, which is all a
+# forecast needs) and which bank account the cash buffer is. Not reach:
+# these are flag values, passed as env into the args, not files in the
+# secrets directory. Sealed rather than written into the Deployment
+# because this repository is public and the first two are a home.
+#
+#   kubectl create secret generic homeostat-owner -n homeostat \
+#     --dry-run=client -o json --from-literal=LAT=.. --from-literal=LON=.. \
+#     --from-literal=ACCOUNT=.. | kubeseal --cert talos/clusters/homelab/sealed-secrets.crt -o yaml
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: homeostat-owner
+  namespace: homeostat
+spec:
+  encryptedData:
+    ACCOUNT: AgCW0UjFKMSQsrUtRBgvdm3GVYDW+c1rj8PPxRKFZvuCtdHA9yqwi4Y+Xa13G8SRId+K7J8G8RBMuHWFmdjN05AG/lXmJ6SMiwXqV3Jxr+Z6doeJ1AHTA1vVdknF5Kl5PTTJwIvUNk4n+HhNxZfEpiTy3lHwpr9Oo/1bY5VnEVgEIKNvtYAg4yscAdYeF1fPOeuFUJB9tYT1TW1ivzU35GGUOh2Y2cE08No0SnPtGHfuSBgu7mnBPBy6XBljsvjgivJ+zG9v0UxC6+vuoCWuQf3QWH2WNeA4cLcXpbjhDV9fyX3IdTIgs56uPh8E2BCiEnoGW+c33n5+UGsVllbWz1ymU2O8crkwxYS0TMO6QNVMxe5ZhPXTgRbthkgDC6nN5MFea0mAidA/HxXasxL1Ac3Kp5TZnwjJd7oIdeAy8L+JyHZzIqyMs+eQCzZ4Gh32grbD0henM8eJFS0yghVoGTWz9MKwFEVpUjRLQr2PBKLs3Yoxcj9clVGQUi+4RnA2fRJQJ7im7GUgieblQZGJ9psIRsDr1AUgv4llooA3LPuQ81QuZ82nZkParOTtw1lSye+jBTMylCwOv+63U2LK/xYSgfORhn4M1+73eijvSpLsjP1fAgX3e25S28PSR2sQReZveZSSmVMrzsnHhvMrMw6hWIiYiW6O1CKl0x6DCtihUPO7nvuC281QDxWiQUtwAvFlqYqp5OMnBZYi
+    LAT: AgBj2qR3jWdok32iivj74kEb4JwoD1HT11jLuhGNNWGqo86UfjNaRXOk4pPYkFH8qu3L5aUjAcsg9g0hZf3fczwJLHz2igL5K1FqmSJiLmU8qYxrpWUg0m39Rs8e+80dufFkwOTPz/hwGm2r7lN2JEih5HOO8W6M+JleyXEE0960R/F+UlyBVyhqgAYvsiDDpkVsj5Zce66+hP8S3f/x0457JOV5Ip2vl9W0QtVGQdVa2NX/10o9vyPWTvnGmy6Cb9q++oBnAmFKJOFVQH2VgWrppBGNfL37CsuN0drCutOCvUuVUMgU2YiUpF5TXyHCfxeCM0MTFlE4I8D+duWkuz4Rt6k58CaNC7KoM5IE46uBbISGFnCqXvy7wkMFZtfnb0dl7tIFU2M0zvSsgjMUvTWXFpDUFdgY8ILwMpse01+gGhcA4jDIj4KeQK+05tWV4e1qEggHr9ifTv6z9NOjmOkMhxRMylfl1snzWnp0IZLIglbo2Fy2EZTFRmMSjUVsDAnQeBt2trR7eWHecWX8+E2E/Wu70XOOrkVTohO3mhjF7rnmBv3CSDow0HqUdGOMsRsX0T4DfYb9T/2FoMYMtjqEULVd+THgBjpb1Mu9A3lJS03t8AywILaNeQYr6A+hCCvBfJs3kQL/Gv5wvSnvUuxS64AmeOzateqLj8cl+Jb7hcHZqsIJt8WRM7fN2Bm60rQclaWs2g==
+    LON: AgBr/YtZzw+bZdy+h/eTzVcOecmWblIh5xYXsxA8Oy+qX1gk2eXJ8Gdycy7h+9irY2eMC31Yyn3gbnGnx+Ouszt/dRjPJ9T+lyxzXjP2Vs3jjQbC532K4cJe1veubzrkithUGAiHr7Kp6RxTt7kO+lOwRkRb0iTVz1+ds4f57t2iZbEDUIkZjChRCdsfaPA5XE4NpajkOoxPRV9dIBdL6qjEy5H0+dA01wJg5qWlG3ItEodjPVJtZ72vQQ/EIFfq/Ed7dViezrNnX2RdryotM1V1+eSPozBud8m1nScw8vUPOUuIzrBPbnVw8hJw8Bht598ce69ej04YsP+sm2nQpBILpXzIX0DrhVIUpv9wbmSrQaD8obAwof3GjhMYEGs8xgxoN9/+O3wus6Jwmh1C5e0RpTORh+oAWIcy5Id4XY9CewfWX09+MXbFi/304OPdiwCuJlhp/k0mhjjGpOpg8dluRqIyHmsHw0CLjk7a07pWds6JoPdM/8dzz2M4BVflTkyP0nXffJEtLQt199B3Q84rOFplBOwz+CmFGdvPKbklVyu3LVeE8bEl/0ybJWaKl/crsUeXY20NUI4BESNz92j3VI9AeDuKaiZhGifqT0ZKMZbLl0d+zB6B/NqgA5gpV5YanPnKwm1MdAS4B0/3QEcCjFMeoDEYFyrofs2chBq1nvZf/CF8hZgR/eCHews1540/Zvso1w==
+  template:
+    metadata:
+      name: homeostat-owner
+      namespace: homeostat

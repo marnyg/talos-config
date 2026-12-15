@@ -71,6 +71,20 @@ spec:
             - /var/run/homeostat/secrets
             - -public
             - http://homeostat.gw.mesh.internal
+            # The owner's values for the seed (owner.sealed.yaml).
+            - -lat
+            - $(HOMEOSTAT_LAT)
+            - -lon
+            - $(HOMEOSTAT_LON)
+            - -account
+            - $(HOMEOSTAT_ACCOUNT)
+          env:
+            - name: HOMEOSTAT_LAT
+              valueFrom: {secretKeyRef: {name: homeostat-owner, key: LAT}}
+            - name: HOMEOSTAT_LON
+              valueFrom: {secretKeyRef: {name: homeostat-owner, key: LON}}
+            - name: HOMEOSTAT_ACCOUNT
+              valueFrom: {secretKeyRef: {name: homeostat-owner, key: ACCOUNT}}
           ports:
             - containerPort: 8080
           securityContext:
