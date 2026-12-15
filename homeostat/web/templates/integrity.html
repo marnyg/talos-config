@@ -16,8 +16,14 @@
   {{if .Tiers}}<dl class="tiers">{{range .Tiers}}<dt>{{.Tier}}</dt><dd><ul>{{range .Grants}}<li>{{.}}</li>{{end}}</ul></dd>{{end}}</dl>
   {{else}}<p class="muted">No grants: the system can only watch.</p>{{end}}
   <h3>Kinds built into this server</h3>
-  <p>Sensors: {{range $i, $k := .Sensors}}{{if $i}}, {{end}}<code>{{$k.Name}}</code>{{if not $k.BuiltIn}} <span class="flag flag-failing">not built in</span>{{end}}{{if $k.Used}} <span class="muted">({{$k.Used}})</span>{{end}}{{else}}<span class="muted">none listed</span>{{end}}</p>
-  <p>Effectors: {{range $i, $k := .Effectors}}{{if $i}}, {{end}}<code>{{$k.Name}}</code>{{if not $k.BuiltIn}} <span class="flag flag-failing">not built in</span>{{end}}{{if $k.Used}} <span class="muted">({{$k.Used}})</span>{{end}}{{else}}<span class="muted">none listed</span>{{end}}</p>
+  <h4>Sensors</h4>
+  {{if .Sensors}}<dl class="kinds">{{range .Sensors}}<dt><code>{{.Name}}</code>{{if not .BuiltIn}} <span class="flag flag-failing">not built in</span>{{end}}{{if .Actuates}} <span class="flag">acts on the world</span>{{end}}{{if .Used}} <span class="muted">(used {{.Used}}×)</span>{{end}}</dt>
+    <dd>{{if .Doc}}{{.Doc}}{{end}}{{if .Params}}<details><summary>params</summary><ul>{{range $k, $v := .Params}}<li><code>{{$k}}</code> — {{$v}}</li>{{end}}</ul></details>{{end}}</dd>{{end}}</dl>
+  {{else}}<p class="muted">None listed.</p>{{end}}
+  <h4>Effectors</h4>
+  {{if .Effectors}}<dl class="kinds">{{range .Effectors}}<dt><code>{{.Name}}</code>{{if not .BuiltIn}} <span class="flag flag-failing">not built in</span>{{end}}{{if .Actuates}} <span class="flag">acts on the world</span>{{end}}{{if .Used}} <span class="muted">(used {{.Used}}×)</span>{{end}}</dt>
+    <dd>{{if .Doc}}{{.Doc}}{{end}}{{if .Params}}<details><summary>params</summary><ul>{{range $k, $v := .Params}}<li><code>{{$k}}</code> — {{$v}}</li>{{end}}</ul></details>{{end}}</dd>{{end}}</dl>
+  {{else}}<p class="muted">None listed.</p>{{end}}
   <p class="muted">A kind is code and a credential is a Secret a manifest in git mounts: no decision here can reach past this list.</p>
 </section>
 

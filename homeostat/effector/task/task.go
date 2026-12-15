@@ -37,6 +37,17 @@ const From = "homeostat"
 // DefaultTitle is the title template of a grant without a "title" param.
 const DefaultTitle = "{title}"
 
+// Doc is this kind as the chat and the Integrity page describe it.
+var Doc = model.KindDoc{
+	Name: Kind,
+	Doc:  "hand one-off work to the tasks app's inbox, linked back to the loop",
+	Params: map[string]string{
+		"title": "title template (default {title}); placeholders as for agent's prompt",
+		"body":  "body template (default: the worded message)",
+	},
+	Actuates: true,
+}
+
 // Effector creates one task per act.
 type Effector struct {
 	// Tasks is the tasks app's base URL as this pod reaches it.

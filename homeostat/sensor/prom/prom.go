@@ -34,6 +34,19 @@ import (
 // Kind is the name a binding uses for this sensor.
 const Kind = "prometheus"
 
+// Doc is this kind as the chat and the Integrity page describe it.
+var Doc = model.KindDoc{
+	Name: Kind,
+	Doc:  "one PromQL instant query against the cluster's Prometheus, one number",
+	Params: map[string]string{
+		"url":    "the Prometheus base URL; /api/v1/query is appended",
+		"query":  "the PromQL expression (required)",
+		"reduce": "first|last|min|max|sum|avg|count over several samples; without it more than one is an error",
+		"empty":  "the value of an empty result (default: an error)",
+		"secret": "optional NAME of a mounted secret, as for http-json",
+	},
+}
+
 // Sensor reads prometheus bindings. The zero value works.
 type Sensor struct {
 	// Client is the base client; nil means the default transport.

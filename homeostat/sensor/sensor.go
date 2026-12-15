@@ -47,6 +47,14 @@ func (r Registry) Read(ctx context.Context, b model.SensorBinding, s model.Secre
 // has no implementation: the engine never polls it.
 const SelfReport = "self-report"
 
+// SelfReportDoc is the self-report kind as the chat and the Integrity
+// page describe it.
+var SelfReportDoc = model.KindDoc{
+	Name:   SelfReport,
+	Doc:    "the owner reports the value (a Done tap or a form); never polled",
+	Params: map[string]string{"done_value": "the value a Done tap reports (default 0)"},
+}
+
 // DirSecrets resolves a secret name to the contents of the file of
 // that name in a directory — how Kubernetes mounts a Secret. The set
 // of files is the system's reach (invariant 4).

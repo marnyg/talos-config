@@ -46,6 +46,25 @@ import (
 // Kind is the name a binding uses for this sensor.
 const Kind = "http-json"
 
+// Doc is this kind as the chat and the Integrity page describe it.
+var Doc = model.KindDoc{
+	Name: Kind,
+	Doc:  "GET a JSON API and pick one number out of the answer with a small path language",
+	Params: map[string]string{
+		"url":        "what to GET (required)",
+		"secret":     "NAME of a mounted secret, sent as a bearer token to that host only",
+		"user_agent": "User-Agent header (met.no requires one)",
+		"path":       "which values: dot-separated keys, * for every element, [key=value] to filter, N or -N to index; empty is the whole document",
+		"minus":      "a second path into the same document, subtracted before scale",
+		"limit":      "keep the first N matches",
+		"tail":       "keep the last N matches (not with limit)",
+		"reduce":     "first|last|min|max|sum|avg|count (default first)",
+		"as":         "number|bool|age_hours|age_days|equals:<text> (default number)",
+		"scale":      "multiply the result",
+		"empty":      "the value when nothing matches (default: an error)",
+	},
+}
+
 const (
 	// Timeout bounds one read, connect to last byte.
 	Timeout = 10 * time.Second

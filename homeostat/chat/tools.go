@@ -414,11 +414,7 @@ func (t *turn) listBudgets(json.RawMessage) (string, string) {
 
 // selfReport is the sensor kind every deployment has: the owner
 // reports, nothing is polled.
-var selfReport = Kind{
-	Name:   sensor.SelfReport,
-	Doc:    "the owner reports the value (a Done tap or a form); never polled",
-	Params: map[string]string{"done_value": "the value a Done tap reports (default 0)"},
-}
+var selfReport = sensor.SelfReportDoc
 
 func (c *Chat) sensorKinds() []Kind {
 	ks := slices.Clone(c.kinds.Sensors)

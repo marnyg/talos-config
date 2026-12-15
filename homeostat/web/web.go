@@ -40,10 +40,20 @@ var templateFS embed.FS
 var staticFS embed.FS
 
 // Kinds are the sensor and effector kinds built into this binary: what
-// git allows the system to read and to do (invariant 4).
+// git allows the system to read and to do (invariant 4), as each kind's
+// package describes it.
 type Kinds struct {
-	Sensors   []string
-	Effectors []string
+	Sensors   []model.KindDoc
+	Effectors []model.KindDoc
+}
+
+// names are the kind names of ks.
+func names(ks []model.KindDoc) []string {
+	out := make([]string, len(ks))
+	for i, k := range ks {
+		out[i] = k.Name
+	}
+	return out
 }
 
 // Options wires the surface. Store, Engine and Verifier are required;

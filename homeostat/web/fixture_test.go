@@ -13,9 +13,15 @@ import (
 	"time"
 
 	"github.com/marnyg/talos-config/homeostat/authz"
+	"github.com/marnyg/talos-config/homeostat/effector/ntfy"
+	"github.com/marnyg/talos-config/homeostat/effector/task"
 	"github.com/marnyg/talos-config/homeostat/engine"
 	"github.com/marnyg/talos-config/homeostat/ledger"
 	"github.com/marnyg/talos-config/homeostat/model"
+	"github.com/marnyg/talos-config/homeostat/sensor"
+	"github.com/marnyg/talos-config/homeostat/sensor/httpjson"
+	"github.com/marnyg/talos-config/homeostat/sensor/prom"
+	"github.com/marnyg/talos-config/homeostat/sensor/self"
 )
 
 var t0 = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -131,8 +137,9 @@ func newFixture(t *testing.T) *fixture {
 		Store:    led,
 		Verifier: verifier{t},
 		Secrets:  secrets{"prom-token", "openrouter"},
-		Kinds:    Kinds{Sensors: []string{"http-json", "internal", "prometheus", "self-report"}, Effectors: []string{"notify", "task"}},
-		Now:      func() time.Time { return f.now },
+		Kinds: Kinds{Sensors: []model.KindDoc{httpjson.Doc, self.Doc, prom.Doc, sensor.SelfReportDoc},
+			Effectors: []model.KindDoc{ntfy.Doc, task.Doc}},
+		Now: func() time.Time { return f.now },
 	})
 	f.mux = http.NewServeMux()
 	w.Mount(f.mux)

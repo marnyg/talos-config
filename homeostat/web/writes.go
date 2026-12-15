@@ -161,7 +161,7 @@ func (w *Web) flag(typ string) writeFunc {
 // that the loop has been observed at all, so the owner has seen what
 // it would do (invariant 9).
 func (w *Web) cannotGoLive(r *http.Request, l model.Loop, st model.State) string {
-	if len(w.o.Kinds.Sensors) > 0 && !slices.Contains(w.o.Kinds.Sensors, l.Sensor.Kind) {
+	if len(w.o.Kinds.Sensors) > 0 && !slices.Contains(names(w.o.Kinds.Sensors), l.Sensor.Kind) {
 		return fmt.Sprintf("%s stays in shadow: its sensor kind %q is not built into this server.", l.ID, l.Sensor.Kind)
 	}
 	if st.Runtime[l.ID].SensorFailing {
@@ -255,11 +255,11 @@ func (w *Web) parseSpec(r *http.Request, text string) (model.Loop, []string) {
 		return l, []string{"There is text after the spec's closing brace."}
 	}
 	errs := splitErr(l.Validate())
-	if k := w.o.Kinds.Sensors; len(k) > 0 && l.Sensor.Kind != "" && !slices.Contains(k, l.Sensor.Kind) {
+	if k := names(w.o.Kinds.Sensors); len(k) > 0 && l.Sensor.Kind != "" && !slices.Contains(k, l.Sensor.Kind) {
 		errs = append(errs, fmt.Sprintf("Sensor kind %q is not built in; this server has %s.", l.Sensor.Kind, strings.Join(k, ", ")))
 	}
 	for i, g := range l.Grants {
-		if k := w.o.Kinds.Effectors; len(k) > 0 && g.Effector != "" && !slices.Contains(k, g.Effector) {
+		if k := names(w.o.Kinds.Effectors); len(k) > 0 && g.Effector != "" && !slices.Contains(k, g.Effector) {
 			errs = append(errs, fmt.Sprintf("Grant %d: effector %q is not built in; this server has %s.", i+1, g.Effector, strings.Join(k, ", ")))
 		}
 	}

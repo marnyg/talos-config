@@ -33,11 +33,15 @@ type TierUse struct {
 	Grants []string
 }
 
-// KindUse is a kind and whether it is built into this binary.
+// KindUse is a kind, what its package says it does, whether it is
+// built into this binary, and how many loops or grants use it.
 type KindUse struct {
-	Name    string
-	BuiltIn bool
-	Used    int
+	Name     string
+	Doc      string
+	Params   map[string]string
+	Actuates bool
+	BuiltIn  bool
+	Used     int
 }
 
 // SpendRow is model spend by model and role.
@@ -190,13 +194,15 @@ func (w *Web) footprint(p *integrityPage, st model.State) {
 
 // kindUses lists every kind built in, then any a loop names that is
 // not (it can never work: invariant 4).
-func kindUses(built []string, used map[string]int) []KindUse {
+func kindUses(built []model.KindDoc, used map[string]int) []KindUse {
 	var out []KindUse
-	for _, k := range slices.Sorted(slices.Values(built)) {
-		out = append(out, KindUse{Name: k, BuiltIn: true, Used: used[k]})
+	sorted := slices.SortedFunc(slices.Values(built), func(a, b model.KindDoc) int { return strings.Compare(a.Name, b.Name) })
+	for _, k := range sorted {
+		out = append(out, KindUse{Name: k.Name, Doc: k.Doc, Params: k.Params, Actuates: k.Actuates, BuiltIn: true, Used: used[k.Name]})
 	}
+	ns := names(built)
 	for _, k := range slices.Sorted(maps.Keys(used)) {
-		if !slices.Contains(built, k) {
+		if !slices.Contains(ns, k) {
 			out = append(out, KindUse{Name: k, BuiltIn: len(built) == 0, Used: used[k]})
 		}
 	}

@@ -474,7 +474,7 @@ func (w *Web) loop(rw http.ResponseWriter, r *http.Request) {
 	// Sensor.
 	rt := st.Runtime[id]
 	sv := SensorView{Kind: l.Sensor.Kind, Secret: l.Sensor.Params["secret"], Failing: rt.SensorFailing,
-		BuiltIn: len(w.o.Kinds.Sensors) == 0 || slices.Contains(w.o.Kinds.Sensors, l.Sensor.Kind)}
+		BuiltIn: len(w.o.Kinds.Sensors) == 0 || slices.Contains(names(w.o.Kinds.Sensors), l.Sensor.Kind)}
 	if l.Sensor.Every > 0 {
 		sv.Every = dur(l.Sensor.Every.D())
 	}

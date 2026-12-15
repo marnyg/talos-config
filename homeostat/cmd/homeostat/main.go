@@ -1,13 +1,12 @@
 // Command homeostat serves the homeostat: one ledger in SQLite, the
-// deterministic tick on a timer, and (from wave 3) the web pages and
-// the chat. It is the only place the packages are wired together.
+// deterministic tick on a timer, the web pages with every write, and
+// the chat. The wiring is package app (so homeostat/e2e can boot the
+// same program); this file is flags, the ticker, the listener and a
+// clean stop.
 //
-// What the process can reach is what is mounted under -secrets
-// (invariant 4): the sensors and effectors resolve credentials there by
-// NAME, and nothing here adds a credential of its own. The tick gets no
-// model hook (engine.Options.Word stays nil), so it runs with every
-// model unreachable (invariant 12); the llm client is wired with the
-// token budget as its gate and the ledger as its meter (invariant 8).
+// There is no flag that makes a person without the identity bridge
+// (invariant 2): for local use, run cmd/devbridge and point -bridge at
+// it (README.md).
 package main
 
 import (
@@ -17,28 +16,16 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/marnyg/talos-config/homeostat/effector"
-	"github.com/marnyg/talos-config/homeostat/effector/agent"
-	"github.com/marnyg/talos-config/homeostat/effector/ntfy"
-	"github.com/marnyg/talos-config/homeostat/effector/task"
-	"github.com/marnyg/talos-config/homeostat/engine"
-	"github.com/marnyg/talos-config/homeostat/ledger"
+	"github.com/marnyg/talos-config/homeostat/cmd/homeostat/app"
 	"github.com/marnyg/talos-config/homeostat/llm"
-	"github.com/marnyg/talos-config/homeostat/model"
 	"github.com/marnyg/talos-config/homeostat/seed"
-	"github.com/marnyg/talos-config/homeostat/sensor"
-	"github.com/marnyg/talos-config/homeostat/sensor/httpjson"
-	"github.com/marnyg/talos-config/homeostat/sensor/prom"
-	"github.com/marnyg/talos-config/homeostat/sensor/self"
 )
 
 // config is every flag. Defaults name the in-cluster services, so the
@@ -53,7 +40,9 @@ type config struct {
 	parentPublic     string
 	tasks            string
 	tasksPublic      string
-	bridge, group    string // the identity bridge the web package verifies writes with (wave 3)
+	bridge, group    string // the identity bridge every write is verified with
+	openrouter       string // the model API's base URL
+	chat             bool
 	modelSimple      string
 	modelComplex     string
 	seed             seed.Config
@@ -76,6 +65,8 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	fs.StringVar(&c.tasksPublic, "tasks-public", "http://tasks.gw.mesh.internal", "tasks app base URL as the owner reaches it")
 	fs.StringVar(&c.bridge, "bridge", "http://siwe-oidc.sso.svc.cluster.local/authz", "identity bridge authz endpoint that verifies a write's gateway token")
 	fs.StringVar(&c.group, "group", "admins", "group the bridge must place a writer in")
+	fs.StringVar(&c.openrouter, "openrouter", llm.DefaultBaseURL, "model API base URL (OpenRouter's, OpenAI-compatible)")
+	fs.BoolVar(&c.chat, "chat", true, "serve the chat (/chat/...) and show its panel on every page")
 	fs.StringVar(&c.modelSimple, "model-simple", llm.DefaultRoles().Simple, "OpenRouter model id for the simple role")
 	fs.StringVar(&c.modelComplex, "model-complex", llm.DefaultRoles().Complex, "OpenRouter model id for the complex role")
 	fs.Float64Var(&c.seed.Lat, "lat", 0, "seed: latitude of the snow forecast (0,0 = not offered)")
@@ -93,83 +84,15 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	return c, nil
 }
 
-// app is the wired process, minus the listener and the ticker.
-type app struct {
-	store   *ledger.Ledger
-	secrets sensor.DirSecrets
-	engine  *engine.Engine
-	llm     *llm.Client
-	mux     *http.ServeMux
-}
-
-// newApp opens the ledger and wires everything. ctx bounds the model
-// gate's reads; loc is where "today" begins.
-func newApp(ctx context.Context, c config, loc *time.Location) (*app, error) {
-	if err := os.MkdirAll(c.data, 0o755); err != nil {
-		return nil, err
+// appConfig is the wiring's config from the flags.
+func (c config) appConfig(loc *time.Location) app.Config {
+	return app.Config{
+		Data: c.data, Secrets: c.secrets, Public: c.public,
+		Ntfy: c.ntfy, Parent: c.parent, ParentPublic: c.parentPublic, Tasks: c.tasks, TasksPublic: c.tasksPublic,
+		Bridge: c.bridge, Group: c.group,
+		OpenRouter: c.openrouter, ModelSimple: c.modelSimple, ModelComplex: c.modelComplex,
+		Chat: c.chat, Seed: c.seed, Location: loc,
 	}
-	store, err := ledger.Open(filepath.Join(c.data, "homeostat.db"))
-	if err != nil {
-		return nil, err
-	}
-	secrets := sensor.DirSecrets(c.secrets)
-
-	sensors := sensor.Registry{
-		httpjson.Kind: httpjson.New(),
-		prom.Kind:     prom.New(),
-		self.Kind:     self.New(store, loc),
-	}
-	tasks := task.New(c.tasks, c.tasksPublic)
-	tasks.Homeostat = c.public
-	effectors := effector.Registry{
-		ntfy.Kind:  ntfy.New(c.ntfy, c.public),
-		agent.Kind: agent.New(c.parent, c.parentPublic),
-		task.Kind:  tasks,
-	}
-	eng := engine.New(engine.Options{
-		Store:     store,
-		Sensors:   sensors,
-		Effectors: effectors,
-		Secrets:   secrets,
-		Location:  loc,
-		// No Word: the tick stays model-free (invariant 12).
-	})
-
-	ai := &llm.Client{
-		Key:   func() (string, error) { return secrets.Secret(seed.SecretOpenRouter) },
-		Roles: llm.Roles{Simple: c.modelSimple, Complex: c.modelComplex},
-		// Gate reads the tokens loop, which may sense; bound it.
-		Gate: func() bool {
-			gctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			return eng.ModelsAllowed(gctx, time.Now())
-		},
-		// Meter must land even when the caller's request was cancelled:
-		// the provider already spent the tokens.
-		Meter: func(m model.Metered) {
-			mctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if _, err := store.Append(mctx, model.Event{
-				Type: model.EvMetered, Level: model.Regulate, Actor: model.System("llm"), Payload: model.MustPayload(m),
-			}); err != nil {
-				slog.Error("homeostat: meter", "model", m.Model, "err", err)
-			}
-		},
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
-
-	// WAVE 3: web — web.New(web.Options{Store: store, Engine: eng,
-	// Secrets: secrets, Public: c.public, Bridge: c.bridge, Group: c.group,
-	// ChatPanel: true, ...}).Mount(mux). Every write endpoint and the
-	// bridge verifier live there.
-
-	// WAVE 3: chat — chat.New(chat.Options{LLM: ai, Store: store,
-	// Engine: eng, ...}).Mount(mux). Until then the client is wired but
-	// unused.
-
-	return &app{store: store, secrets: secrets, engine: eng, llm: ai, mux: mux}, nil
 }
 
 func main() {
@@ -191,11 +114,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
-	a, err := newApp(ctx, c, time.Local)
+	a, err := app.New(c.appConfig(time.Local))
 	if err != nil {
 		log.Fatal(err)
 	}
-	if n, err := seed.Install(ctx, a.store, c.seed); err != nil {
+	if n, err := a.Install(ctx); err != nil {
 		log.Printf("homeostat: seed: %v (added %d)", err, n)
 	} else if n > 0 {
 		log.Printf("homeostat: seed: raised %d proposals", n)
@@ -203,13 +126,13 @@ func main() {
 
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() { defer wg.Done(); a.engine.Run(ctx, c.tick) }()
+	go func() { defer wg.Done(); a.Engine.Run(ctx, c.tick) }()
 
-	srv := &http.Server{Addr: c.listen, Handler: a.mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: c.listen, Handler: a.Handler, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.ListenAndServe() }()
-	log.Printf("homeostat: listening on %s, data in %s, tick %s, secrets in %s (%d mounted)",
-		c.listen, c.data, c.tick, c.secrets, len(a.secrets.Names()))
+	log.Printf("homeostat: listening on %s, data in %s, tick %s, secrets in %s (%d mounted), chat %v",
+		c.listen, c.data, c.tick, c.secrets, len(a.Secrets.Names()), c.chat)
 
 	failed := false
 	select {
@@ -225,7 +148,7 @@ func main() {
 		log.Printf("homeostat: shutdown: %v", err)
 	}
 	wg.Wait() // the ticker sees ctx and returns after its current tick
-	if err := a.store.Close(); err != nil {
+	if err := a.Close(); err != nil {
 		log.Printf("homeostat: close ledger: %v", err)
 	}
 	log.Print("homeostat: stopped")

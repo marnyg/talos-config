@@ -65,17 +65,9 @@ type Kinds struct {
 	Effectors []Kind
 }
 
-// Kind is one sensor or effector kind.
-type Kind struct {
-	Name string `json:"name"`
-	// Doc is one line on what the kind does.
-	Doc string `json:"doc,omitempty"`
-	// Params maps each param to what it means. A credential param
-	// takes a secret NAME, never a value.
-	Params map[string]string `json:"params,omitempty"`
-	// Actuates is false for an effector that only tells the human.
-	Actuates bool `json:"actuates,omitempty"`
-}
+// Kind is one sensor or effector kind, as its package describes it
+// (httpjson.Doc, ntfy.Doc, ...).
+type Kind = model.KindDoc
 
 // store is all of model.Store this package may touch: no Decree,
 // Decide or Witness (invariants 2 and 7).

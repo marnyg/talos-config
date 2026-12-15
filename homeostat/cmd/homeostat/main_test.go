@@ -5,13 +5,15 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/marnyg/talos-config/homeostat/seed"
+	"github.com/marnyg/talos-config/homeostat/cmd/homeostat/app"
 )
 
 func TestFlagDefaults(t *testing.T) {
@@ -25,6 +27,8 @@ func TestFlagDefaults(t *testing.T) {
 		{"model-complex", c.modelComplex, "anthropic/claude-fable-5.2"},
 		{"group", c.group, "admins"},
 		{"tick", c.tick.String(), time.Minute.String()},
+		{"openrouter", c.openrouter, "https://openrouter.ai/api/v1"},
+		{"chat", fmt.Sprint(c.chat), "true"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("-%s = %q, want %q", tc.name, tc.got, tc.want)
@@ -45,33 +49,68 @@ func TestFlagErrors(t *testing.T) {
 }
 
 func TestBoot(t *testing.T) {
-	c, err := parseFlags([]string{"-data", t.TempDir(), "-secrets", t.TempDir()}, io.Discard)
+	c, err := parseFlags([]string{"-data", t.TempDir(), "-secrets", t.TempDir(), "-bridge", "http://127.0.0.1:1/authz"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	a, err := newApp(ctx, c, time.UTC)
+	a, err := app.New(c.appConfig(time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.store.Close()
+	defer a.Close()
 
-	n, err := seed.Install(ctx, a.store, c.seed)
+	n, err := a.Install(ctx)
 	if err != nil || n == 0 {
-		t.Fatalf("seed.Install = %d, %v; want some proposals", n, err)
+		t.Fatalf("Install = %d, %v; want some proposals", n, err)
 	}
-	if again, err := seed.Install(ctx, a.store, c.seed); err != nil || again != 0 {
-		t.Fatalf("second seed.Install = %d, %v; want 0 (idempotent boot)", again, err)
+	if again, err := a.Install(ctx); err != nil || again != 0 {
+		t.Fatalf("second Install = %d, %v; want 0 (idempotent boot)", again, err)
 	}
 
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/healthz = %d", rec.Code)
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/healthz", http.StatusOK},
+		{http.MethodGet, "/", http.StatusOK},
+		{http.MethodGet, "/decisions", http.StatusOK},
+		{http.MethodGet, "/chat/chat.js", http.StatusOK},
+		// No token: refused before the bridge is asked.
+		{http.MethodPost, "/decisions/seed-budgets", http.StatusUnauthorized},
+		{http.MethodPost, "/chat/reset", http.StatusUnauthorized},
+	} {
+		rec := httptest.NewRecorder()
+		a.Handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != tc.want {
+			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
 	}
 
 	// No openrouter secret is mounted: the key fails by name, before any request.
-	if _, err := a.llm.Key(); err == nil {
+	if _, err := a.LLM.Key(); err == nil {
 		t.Fatal("llm key with nothing mounted: want an error")
+	}
+}
+
+func TestChatOff(t *testing.T) {
+	c, err := parseFlags([]string{"-data", t.TempDir(), "-secrets", t.TempDir(), "-chat=false"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.New(c.appConfig(time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	rec := httptest.NewRecorder()
+	a.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chat/panel", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("/chat/panel with -chat=false = %d, want 404", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	a.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if strings.Contains(rec.Body.String(), "/chat/panel") {
+		t.Error("the layout loads a chat panel with -chat=false")
 	}
 }

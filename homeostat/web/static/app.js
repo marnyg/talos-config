@@ -3,7 +3,11 @@
 //   nearest [data-swap-target] is replaced by the fragment the server
 //   answers; a refusal is shown as text under the form, never as HTML.
 // - data-confirm on a form or its button asks first.
-// - The chat panel, when the layout has one, is loaded into its aside.
+// - The chat panel, when the layout has one, is loaded into its aside,
+//   and its script (/chat/chat.js) is loaded after it: a <script> set
+//   with innerHTML does not run. A proposal card inside the panel is
+//   web's own fragment, so its forms are handled by the submit listener
+//   above like any other.
 "use strict";
 
 document.addEventListener("submit", async (e) => {
@@ -61,6 +65,13 @@ const chat = document.querySelector("aside[data-src]");
 if (chat) {
   fetch(chat.dataset.src, { credentials: "same-origin" })
     .then((r) => (r.ok ? r.text() : Promise.reject(r.status)))
-    .then((html) => (chat.innerHTML = html))
+    .then((html) => {
+      chat.innerHTML = html;
+      if (!chat.querySelector("form.chat-form")) return; // not signed in: nothing to run
+      const s = document.createElement("script");
+      s.src = "/chat/chat.js";
+      s.defer = true;
+      document.head.appendChild(s);
+    })
     .catch(() => (chat.textContent = "The chat is not available right now."));
 }
