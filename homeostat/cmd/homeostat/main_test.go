@@ -29,6 +29,8 @@ func TestFlagDefaults(t *testing.T) {
 		{"tick", c.tick.String(), time.Minute.String()},
 		{"openrouter", c.openrouter, "https://openrouter.ai/api/v1"},
 		{"chat", fmt.Sprint(c.chat), "true"},
+		{"ha", c.ha, "http://homeassistant.homeassistant.svc:8123"},
+		{"vacuum", c.seed.Vacuum, ""},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("-%s = %q, want %q", tc.name, tc.got, tc.want)
@@ -41,6 +43,8 @@ func TestFlagErrors(t *testing.T) {
 		{"-tick", "0s"},
 		{"stray"},
 		{"-lat", "north"},
+		{"-vacuum", "robot"},
+		{"-vacuum", "light.hall"},
 	} {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("parseFlags(%q): want an error", args)

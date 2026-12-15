@@ -34,6 +34,10 @@ type Config struct {
 	// Account is the bank account the cash buffer is, as finance-read's
 	// /v1/balances names it in its "account" field.
 	Account string
+	// Vacuum is the robot vacuum's Home Assistant entity id
+	// (vacuum.<name>), as the owner reads it in Home Assistant: the
+	// floors loop (floors.go).
+	Vacuum string
 }
 
 // The services of this cluster the seed binds to.
@@ -267,6 +271,8 @@ func Proposals(cfg Config) []model.Proposal {
 			Effect:   []model.Event{set(snow), set(car)},
 		})
 	}
+
+	out = append(out, floors(cfg)...)
 
 	// ---- cluster -----------------------------------------------------
 	out = append(out, loopProposal("Watch days left on the bank login?", model.Loop{

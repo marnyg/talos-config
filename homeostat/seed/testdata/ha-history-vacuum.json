@@ -1,0 +1,19 @@
+[
+  [
+    {"entity_id": "vacuum.robot", "state": "docked", "attributes": {}, "last_changed": "2026-12-05T12:00:00+00:00", "last_updated": "2026-12-05T12:00:00+00:00"},
+    {"state": "cleaning", "last_changed": "2026-12-12T09:00:04.512331+00:00"},
+    {"state": "returning", "last_changed": "2026-12-12T10:11:42.017002+00:00"},
+    {"state": "docked", "last_changed": "2026-12-12T10:14:09.880417+00:00"},
+    {"state": "cleaning", "last_changed": "2026-12-13T09:00:03.101928+00:00"},
+    {"state": "paused", "last_changed": "2026-12-13T09:41:17.402200+00:00"},
+    {"state": "cleaning", "last_changed": "2026-12-13T09:44:55.000101+00:00"},
+    {"state": "returning", "last_changed": "2026-12-13T10:00:00.000000+00:00"},
+    {"state": "docked", "last_changed": "2026-12-13T10:02:31.650044+00:00"},
+    {"state": "unavailable", "last_changed": "2026-12-14T03:12:40.110920+00:00"},
+    {"state": "docked", "last_changed": "2026-12-14T03:13:58.725519+00:00"},
+    {"state": "cleaning", "last_changed": "2026-12-14T09:00:02.338190+00:00"},
+    {"state": "docked", "last_changed": "2026-12-14T09:03:29.904071+00:00"},
+    {"state": "error", "last_changed": "2026-12-15T04:30:00.200000+00:00"},
+    {"entity_id": "vacuum.robot", "state": "docked", "attributes": {}, "last_changed": "2026-12-15T06:05:12.481100+00:00", "last_updated": "2026-12-15T06:05:12.481100+00:00"}
+  ]
+]
