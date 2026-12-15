@@ -63,8 +63,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: homeostat
-          # homeostat/build.sh prints the digest; pin it here. (98f0f9e)
-          image: ghcr.io/marnyg/homeostat@sha256:91ba1182640b857b89785e492b8b1888f31cefe200b3469860b231144f7cd3c3
+          # homeostat/build.sh prints the digest; pin it here. (b0bc12d)
+          image: ghcr.io/marnyg/homeostat@sha256:5f16234839c10848e91a3be6f58ca79c38a173deaeb4da9843e01c4be170a82c
           args:
             - -data
             - /var/lib/homeostat
