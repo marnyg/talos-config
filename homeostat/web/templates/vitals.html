@@ -1,0 +1,26 @@
+{{define "content"}}
+<h1 class="sr-only">Vitals</h1>
+{{if .Open}}<p class="banner"><a href="/decisions"><strong>{{.Open}}</strong> open decision{{if ne .Open 1}}s{{end}} waiting for you{{if .Later}} ({{.Later}} put off){{end}} →</a></p>
+{{else if .Later}}<p class="banner quiet"><a href="/decisions">No open decisions; {{.Later}} put off →</a></p>
+{{else}}<p class="muted">No open decisions.</p>{{end}}
+
+{{if .Empty}}<section class="card"><h2>No loops yet</h2>
+<p>Nothing is regulated. Loops arrive as proposals on <a href="/decisions">Decisions</a>; you can also <a href="/loops">write one by hand</a>.</p></section>{{end}}
+
+{{if .Budgets}}<section class="group budgets">
+  <h2>Budgets</h2>
+  <p class="muted">What acts spend. An act that would push a budget past its edge is not taken.</p>
+  {{range .Budgets}}{{template "row" .}}{{end}}
+</section>{{end}}
+
+{{range .Groups}}<section class="group">
+  <h2>{{.Name}}</h2>
+  {{range .Rows}}{{template "row" .}}{{end}}
+</section>{{end}}
+
+<details class="legend"><summary>How to read a loop</summary>
+<p>The bar runs from comfort (left) through tolerated to breach (right); the mark is where the variable is now. A hollow mark is a guess: its last reading is old (confidence under half).</p>
+<p><strong>shadow</strong>: records what it would do, does nothing. <strong>paused</strong> or <strong>dormant</strong>: not acted on now. <strong>sensor failing</strong>: the value shown is the last one that could be read.</p>
+</details>
+<p class="muted"><a href="/loops">Write a loop by hand</a> — the escape hatch; loops normally arrive as proposals.</p>
+{{end}}

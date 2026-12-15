@@ -1,0 +1,95 @@
+{{define "content"}}
+<p class="crumbs muted"><a href="/">Vitals</a> · {{.Domain}}</p>
+<h1>{{.Title}} <code class="id">{{.ID}}</code></h1>
+{{if .Retired}}<p class="banner quiet">Retired: no longer read or acted on. Its history stays below.</p>
+{{else}}{{template "row" .Row}}{{end}}
+
+{{with .Loop.Why}}<section><h2>Why it exists</h2><p>{{.}}</p></section>{{end}}
+
+{{if .Proposals}}<section><h2>Waiting for you</h2><ul>{{range .Proposals}}<li><a href="/decisions#p-{{.ID}}">{{.Title}}</a></li>{{end}}</ul></section>{{end}}
+
+{{if not .Retired}}<section class="controls">
+  <h2>Controls</h2>
+  <div class="actions">
+    <form method="post" action="/loops/{{.ID}}/shadow">
+      <input type="hidden" name="back" value="/loops/{{.ID}}">
+      {{if .Shadow}}<input type="hidden" name="on" value="0"><button class="primary" data-confirm="Take {{.ID}} out of shadow? It starts acting on its grants.">Take out of shadow</button>
+      {{else}}<input type="hidden" name="on" value="1"><button>Put in shadow</button>{{end}}
+    </form>
+    <form method="post" action="/loops/{{.ID}}/pause">
+      <input type="hidden" name="back" value="/loops/{{.ID}}">
+      {{if .Paused}}<input type="hidden" name="on" value="0"><button>Resume</button>
+      {{else}}<input type="hidden" name="on" value="1"><button>Pause</button>{{end}}
+    </form>
+    <a class="button" href="/loops?from={{.ID}}">Edit the spec</a>
+  </div>
+  {{if .SelfReport}}<form method="post" action="/loops/{{.ID}}/report" class="report">
+    <input type="hidden" name="back" value="/loops/{{.ID}}">
+    <label for="report-value">Report a reading{{with .Loop.Unit}} ({{.}}){{end}}</label>
+    <div class="actions">
+      <input id="report-value" type="text" name="value" inputmode="decimal" required>
+      <label class="check"><input type="checkbox" name="reset"> drift counts from now</label>
+      <button>Report</button>
+    </div>
+    <p class="muted">“Done now” reports {{.DoneValue}} and resets the drift.</p>
+  </form>{{end}}
+  <details class="danger"><summary>Retire this loop</summary>
+    <form method="post" action="/loops/{{.ID}}/retire">
+      <p>Retiring stops reading and acting on {{.Title}}. Its history stays in the ledger; writing the spec again brings it back, in shadow.</p>
+      <button data-confirm="Retire {{.ID}}?">Retire {{.ID}}</button>
+    </form>
+  </details>
+</section>{{end}}
+
+<section>
+  <h2>Sensor</h2>
+  <dl class="facts">
+    <dt>kind</dt><dd><code>{{.Sensor.Kind}}</code>{{if not .Sensor.BuiltIn}} <span class="flag flag-failing">not built into this server</span>{{end}}</dd>
+    {{with .Sensor.Every}}<dt>read every</dt><dd>{{.}}</dd>{{end}}
+    {{range .Sensor.Params}}<dt>{{.Label}}</dt><dd><code>{{.Value}}</code></dd>{{end}}
+    {{with .Sensor.Secret}}<dt>secret</dt><dd><code>{{.}}</code> (by name){{with $.Sensor.Mounted}} — {{.}}{{end}}</dd>{{end}}
+    <dt>last reading</dt><dd>{{if .Sensor.Last}}{{.Sensor.Last}}, {{.Sensor.LastAge}} ({{when .Sensor.LastAt}}){{with .Sensor.LastBy}}, reported by {{.}}{{end}}{{else}}never{{end}}</dd>
+    {{with .Sensor.Confident}}<dt>confidence now</dt><dd>{{.}}</dd>{{end}}
+    <dt>health</dt><dd>{{if .Sensor.Failing}}<span class="flag flag-failing">failing</span> {{.Sensor.FailText}}{{else}}reading{{end}}</dd>
+  </dl>
+  {{if .Rules}}<h3>Context</h3><ul>{{range .Rules}}<li>{{.}}</li>{{end}}</ul>{{end}}
+</section>
+
+<section>
+  <h2>Observations</h2>
+  <figure>{{.Chart}}
+  <figcaption class="muted">Dots are readings; the line is what the loop believed in between{{if eq .Loop.Drift.Kind "linear"}} (growing {{num .Loop.Drift.Rate}} per day){{end}}. Bands: comfort, tolerated, breach.</figcaption></figure>
+</section>
+
+<section>
+  <h2>Grants</h2>
+  {{if .Grants}}<div class="scroll"><table>
+    <thead><tr><th>#</th><th>effector</th><th>may</th><th>predicted effect</th><th>costs</th><th>cooldown</th><th>last act</th></tr></thead>
+    <tbody>{{range .Grants}}<tr>
+      <td>{{.N}}</td><td><code>{{.Effector}}</code>{{range .Params}}<br><span class="muted">{{.Label}}: <code>{{.Value}}</code></span>{{end}}</td>
+      <td>{{.Tier}}</td><td>{{.Effect}}</td><td>{{.Cost}}</td><td>{{.Cooldown}}</td>
+      <td>{{.LastAct}}{{with .Cooling}}<br><span class="muted">{{.}}</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else if .Signal}}<p class="muted">A signal: observed, never acted on.</p>
+  {{else}}<p class="flag flag-failing">No grants: nothing can move this band. Its only act is to tell you.</p>{{end}}
+</section>
+
+<section>
+  <h2>{{if .Shadow}}What it would have done{{else}}Acts and outcomes{{end}}</h2>
+  {{if .Shadow}}<p class="muted">In shadow: each line is an act it recorded instead of taking.</p>{{end}}
+  {{if .Acts}}<ol class="acts">{{range .Acts}}<li class="act{{if .Shadow}} shadow{{end}}">
+    <div class="ev-head"><span class="seq">#{{.Seq}}</span> <time>{{when .At}}</time></div>
+    <div>{{.Words}}{{with .Text}} — “{{.}}”{{end}}</div>
+    {{if .Outcomes}}<ul class="outcomes">{{range .Outcomes}}<li><strong>{{.Result}}</strong>{{with .Ref}} — <code>{{.}}</code>{{end}}{{with .Detail}} — {{.}}{{end}} <span class="muted">{{.By}}, {{when .At}}</span></li>{{end}}</ul>
+    {{else if not .Shadow}}<p class="muted">No outcome recorded.</p>{{end}}
+  </li>{{end}}</ol>
+  {{else}}<p class="muted">{{if .Shadow}}Nothing yet: it has not been out of its band since it was written.{{else}}No acts yet.{{end}}</p>{{end}}
+</section>
+
+<section>
+  <h2>History</h2>
+  {{if .History}}<ol class="ledger">{{range .History}}{{template "event" .}}{{end}}</ol>{{else}}<p class="muted">Nothing yet.</p>{{end}}
+  <p class="muted"><a href="/integrity?loop={{.ID}}">Its whole ledger</a></p>
+</section>
+{{end}}
