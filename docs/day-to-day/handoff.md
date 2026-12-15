@@ -58,8 +58,12 @@
 - The forecast's coordinates are sealed (`owner.sealed.yaml`) and
   rounded to two decimals: the repo is public, and loop metadata is
   shown to hosted models.
-- Not mounted yet: `parent-token` (agent sessions fail plainly without
-  it; the chat refuses to offer a spawn).
+- **`parent-token` is sealed (016c9c5) and expires 2026-12-23**: it is
+  the owner's login at the parent carried by hand (what `sap login`
+  gets), 7 days at most, and the owner's whole identity there. After
+  that the agent grants and agents on demand fail plainly until a
+  fresh one is sealed. A durable, submit-only credential for the
+  homeostat is a change in sap; not filed.
 - `floors` will read 240 h (its whole window) until Home Assistant
   has recorded a cleaning run: the vacuum was added to it today.
 - Who signs an agent's merge (`geon.18`); a nudge hour needs a
@@ -71,8 +75,9 @@
 
 1. Owner, in the UI: decide `seed-floors`; watch the loops in shadow
    and take them out one by one.
-2. Owner: mint a parent token at `agents.gw/cli/authorize`; seal it
-   as `parent-token` (the command is in `secrets.sealed.yaml`).
+2. Before 2026-12-23: a durable credential for the homeostat at the
+   parent (sap), or reseal a fresh login token (the command is in
+   `secrets.sealed.yaml`; the token comes from the `sap login` flow).
 3. `geon.18` (who signs an agent's merge) before the code loops' agent
    grants are raised past `propose`.
 
