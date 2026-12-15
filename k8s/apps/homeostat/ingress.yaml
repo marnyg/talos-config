@@ -1,0 +1,31 @@
+# homeostat.gw.mesh.internal, behind the cluster's global admins gate
+# (global-auth-url; k8s/apps/media/ingress.yaml explains the mechanism):
+# only admin devices reach the pages. That gate covers reads; every
+# WRITE is verified again in-app against the identity bridge
+# (homeostat invariant 2), because pods reach the Service directly.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: homeostat
+  namespace: homeostat
+  annotations:
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: Homeostat
+    gethomepage.dev/group: Apps
+    gethomepage.dev/icon: mdi-sine-wave
+    gethomepage.dev/description: loops, bands, decisions
+    gethomepage.dev/pod-selector: app=homeostat
+    gethomepage.dev/weight: "33"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: homeostat.gw.mesh.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: homeostat
+                port:
+                  number: 8080

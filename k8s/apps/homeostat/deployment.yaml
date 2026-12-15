@@ -1,0 +1,126 @@
+# Homeostat: keeps declared variables of a life inside their bands
+# (homeostat/, epic geon). One static Go binary; the whole state is one
+# SQLite file — the ledger of decisions and acts, plus the prunable
+# observation series — on one Longhorn volume. Data-plane state under
+# root invariant 2's exception: payload, backed up with the volume,
+# nothing the control plane depends on.
+#
+# REACH (homeostat invariant 4): the Secret `homeostat-secrets`, mounted
+# as files under /var/run/homeostat/secrets, is the system's WHOLE
+# reach. Sensors and effectors name a credential; only a file here
+# answers. No decision, proposal or model output can reach a thing no
+# key here is for. Keys (each optional — a missing one leaves its loops
+# unsensed or its grants failing, never the pod down):
+#   openrouter     OpenRouter API key: the llm client and the token/credit loops
+#   finance-read   bearer for finance-read.finance.svc (ns finance: finance-read-token)
+#   health-read    bearer for health-read.health.svc
+#   parent-token   bearer for sap-parent.sap.svc (the agent effector)
+# Adding a key here widens what the homeostat can touch: that is a git
+# change, reviewed like one. Pods reach no other credential: the
+# ServiceAccount token is not mounted.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: homeostat
+  namespace: homeostat
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: homeostat
+  namespace: homeostat
+spec:
+  replicas: 1
+  # RWO volume + SQLite, one ticker: no rolling update, never two pods.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: homeostat
+  template:
+    metadata:
+      labels:
+        app: homeostat
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: homeostat
+          # Placeholder tag: the deploy step runs homeostat/build.sh and
+          # pins the printed image@sha256 digest here.
+          image: ghcr.io/marnyg/homeostat:dev
+          args:
+            - -data
+            - /var/lib/homeostat
+            - -listen
+            - :8080
+            - -tz
+            - Europe/Oslo
+            - -secrets
+            - /var/run/homeostat/secrets
+            - -public
+            - http://homeostat.gw.mesh.internal
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/homeostat
+            - name: secrets
+              mountPath: /var/run/homeostat/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: homeostat
+        - name: secrets
+          secret:
+            secretName: homeostat-secrets
+            # Optional: the pod boots with none of them; each missing
+            # key is a named failure on the Integrity page.
+            optional: true
+            # uid 65534 reads it through the fsGroup.
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: homeostat
+  namespace: homeostat
+spec:
+  selector:
+    app: homeostat
+  ports:
+    - port: 8080
+      targetPort: 8080
