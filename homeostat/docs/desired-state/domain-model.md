@@ -205,3 +205,41 @@ work. The system's part is to notice a loop that lacks a sensor
 - Only a verified person is recorded as a human: purpose through a
   decree, an outcome through a witness. The system and models append
   under their own names.
+
+## Adapt
+
+The adapt level (`homeostat/adapt`, hourly with `-adapt`) looks at how
+loops and nudges behaved and either **tunes** or **proposes**
+(invariant 3). It calls no model and judges the ledger as it stood at
+the start of the local day, so a second run that day adds nothing.
+
+- **Tuned** (a `tuned` event; `State.Apply` refuses any other field):
+  `drift.rate` of a linear loop with a polled sensor — never a
+  self-report, whose "days since" rate is 1 — toward the median daily
+  change of its readings over 14 days; `grant.effect` toward the share
+  of the grant's delivered live acts (28 days, at least 4) followed by
+  a return to band within its cooldown, smoothed by two acts' weight of
+  the current effect.
+- **Caps** on every tune: evidence must disagree by more than a
+  deadband; a step is at most ±20 %; the value stays within half and
+  twice what the last `loop.set` said; at most one `tuned` per loop per
+  week; each carries its `why`.
+- **Proposed** (never applied): retire a loop whose sensor has failed
+  for a week (not a budget, not one a context rule reads); move a
+  self-report loop's comfort to the median value at which the owner
+  reported its last 3–4 resets, when each was past comfort and the
+  median is short of viable (a `loop.set` with only that number
+  changed). At most **2** adapt proposals wait at once (open or put
+  off); a question already asked is not asked again, nor the same kind
+  for the same loop within 30 days.
+- **Reported only:** the hour the owner answers a loop's nudges. No
+  loop field holds an hour yet; the smallest carrier would be a grant's
+  earliest local time on the closed list.
+
+**Meta-loops.** `seed-self-health` offers four loops in `self`, each
+read by the `internal` sensor and counting loops in trouble (comfort
+0): `sensors-failing`, `flapping` (left their band more than 3 times
+in 7 days), `chronic` (out for 7 days despite live acts) and `starved`
+(out for 2 days without an act while others acted). The same sensor
+also reads `escalated` and `nudge_response` (the share of delivered
+nudges marked done within a day).
