@@ -7,7 +7,8 @@
      k8s/apps/tasks/, registered in k8s/clusters/homelab/cluster.yaml. -->
 
 An ECS-shaped, event-sourced task store with several **systems**
-(triage deck, dependency graph, kanban, groom queue, narrative) that
+(triage deck, dependency graph, kanban, groom queue, narrative,
+inbox) that
 read the same entities through different component sets. The event
 log is the only truth; everything else is rebuilt from it at boot.
 
@@ -64,6 +65,21 @@ log is the only truth; everything else is rebuilt from it at boot.
 - **Panel** — a fragment a system contributes to the task detail page
   (`web.RegisterPanel`). How dag puts its dependency editor on core's
   detail page without core importing dag: the arrow stays view → owner.
+- **Gloss** — a clause a system adds to the story of an event another
+  system owns and narrates (`web.RegisterGloss`), when it reduces that
+  event into its own kinds: inbox appends "from homeostat: <ref>" to
+  core's "created as …" line. The narrator stays the event's owner.
+- **Inbox** — the way in for work that does not come from this app's
+  own forms: `POST /inbox` `{title, body, from, ref}` → 201 `{id,
+  url}` (`url` is the task's path; the sender knows the public base).
+  Its caller today is the homeostat's `task` effector: one-off work
+  the owner approved lands here, because the homeostat keeps no queue
+  (its invariant 11). No auth of its own — see *Trust* below.
+- **Source** — where an inbox task came from: `inbox.Source{from,
+  ref}`, `from` a sender label (`homeostat`), `ref` the sender's
+  pointer back to why (the loop's URL). Provenance, not vocabulary, so
+  never a tag (invariant 7). Born in the task's one `core.Created`,
+  whose `source` object is opaque to core.
 - **Chrome** — keys a system contributes to every page's data
   (`web.RegisterChrome`), for what the shared layout shows but `web`
   does not own: core feeds the nav its scope selector this way.
@@ -74,15 +90,20 @@ log is the only truth; everything else is rebuilt from it at boot.
 
 | system    | owns (components)                                             | canonical events                                                          |
 |-----------|---------------------------------------------------------------|---------------------------------------------------------------------------|
-| core      | Title, Body, CreatedAt, Done, SleepUntil, NeedsGrooming, Tags | Created{title,body,tags}, Edited{field,value}, Done, Reopened, Snoozed{until}, Woken, FlaggedForGrooming, Groomed, Tagged{tag}, Untagged{tag} |
+| core      | Title, Body, CreatedAt, Done, SleepUntil, NeedsGrooming, Tags | Created{title,body,tags,source?}, Edited{field,value}, Done, Reopened, Snoozed{until}, Woken, FlaggedForGrooming, Groomed, Tagged{tag}, Untagged{tag} |
 | dag       | Edge{from,to,kind} (on edge entities)                         | Linked{from,to,kind}, Unlinked{from,to,kind} (both on the edge entity)    |
 | kanban    | Position{rank}                                                | Moved{rank}; reduces core.Done → drop Position                            |
+| inbox     | Source{from,ref}                                              | — (raises core.Created{…, source}; reduces it → Source when present)      |
 | triage    | —                                                             | — (raises core.Done / core.Snoozed / core.FlaggedForGrooming)             |
 | groom     | —                                                             | — (raises core.Edited / core.Groomed / dag.Linked)                        |
 | narrative | —                                                             | — (reads the log)                                                         |
 
 Cross-system reductions are allowed and expected: kanban reduces
 `core.Done` to drop its `Position`; core does not know kanban exists.
+Likewise inbox reduces `core.Created`: core carries `source` as an
+opaque blob it never reads, so a `Created` without one (every event
+logged before inbox, every browser-made task) replays exactly as
+before, and a build without inbox still replays a sourced one.
 
 **Ownership rule:** a component belongs to the lowest system in which
 every reader would be semantically wrong without it. If two siblings
@@ -141,7 +162,21 @@ never a sibling owner.
    user vocabulary, not a bag systems stash state in; a system that
    wants to tag programmatically declares its own kind.
 
+## Trust
+
+The app has no auth of its own. The admins gate is on the Ingress;
+in-cluster callers (the homeostat) reach `http://tasks.tasks.svc:8080`
+directly and are trusted by reachability, like every gated Service
+here (ntfy says the same). So `POST /inbox` is as open as every form
+endpoint to anything that can reach the Service; a NetworkPolicy, not
+app auth, is the lever if that ever needs narrowing.
+
 ## Ruled out
+
+- **Provenance as a tag** (`#homeostat`): breaks invariant 7, and
+  puts a fact about origin into the user's grouping vocabulary.
+- **Inbox's own event** (`inbox.Received` beside `core.Created`):
+  two events for one action (invariant 2); `Created{source}` is one.
 
 - **Component-delta events** (`ComponentSet{kind, json}`): loses
   intent; the narrative view would have to guess it back.
