@@ -47,8 +47,9 @@ variable is in its band, or some distance outside it.
 - **Band** — `comfort` and `viable` thresholds and a direction
   (`above`: high is bad; `below`: low is bad). The **excursion**
   `x = (value − comfort) / (viable − comfort)` (mirrored for `below`)
-  is ≤ 0 in comfort and ≥ 1 at a **breach**. **Hysteresis**: once out,
-  the loop is out until `x ≤ −hysteresis`.
+  is ≤ 0 in comfort and ≥ 1 at a **breach**. **Hysteresis** `h`, at
+  both edges: once out, the loop is out until `x ≤ −h`; once in breach,
+  in breach until `x ≤ 1 − h`.
 - **Urgency** — `weight · x²` for `x > 0`, else 0.
 - **Context rule** — a condition on another loop's estimate that
   `activate`s, `pause`s or `scale`s this loop ("active only while snow
@@ -64,9 +65,17 @@ variable is in its band, or some distance outside it.
   tell), `act-silent` (act, log only).
 - **Budget** — a loop in `self` whose variable is something acts
   consume: `attention` (nudges today), `tokens` (model spend),
-  later `money`. A grant's cost names budget loops.
+  later `money`. A grant's cost names budget loops. A budget's
+  estimate is its last reading plus the cost of the acts taken since
+  (not shadow, not failed), so it moves between readings. The loop id
+  `attention` is fixed: its cost is the arbiter's divisor.
 - **Arbiter** — the deterministic choice of acts for a tick.
 - **Shadow** — a loop whose acts are recorded as would-have-acted.
+- **Act** — one `acted` event, appended before the effector is called:
+  its seq is the act's identity (a notification's Done button names
+  it). What the effector did follows as an **outcome** (`delivered` or
+  `failed`, with what it made); what the human says follows as another
+  (`done`, `snoozed`, `ignored`), witnessed for a verified person.
 - **Ledger** — the append-only event log. Three **levels**: `purpose`
   (human only), `adapt`, `regulate`.
 - **Proposal** — a question to the owner with its evidence and its
@@ -89,28 +98,46 @@ variable is in its band, or some distance outside it.
    estimates: a loop with `activate` rules is dormant unless one
    holds; `pause` makes it dormant while it holds; `scale` multiplies
    both thresholds.
-4. **Band state** with hysteresis: `in`, `out`, `breach`. Entering
-   breach and returning to `in` are ledger events.
+4. **Band state** with hysteresis at both edges: `in`, `out`,
+   `breach`. Every change is a ledger event. Returning to `in` ends the
+   excursion: its count of acts, its escalation and its pending
+   approvals are forgotten, and its undecided `act-once` proposals
+   expire — a yes is for one excursion (an `act.once` for a loop in its
+   band is refused: "bathroom is back in its band; nothing to do").
 5. **Candidates.** For each active, non-paused loop that is out: each
    grant not in cooldown. If confidence < 0.5 and the sensor is
    `self-report`, the only candidate is a `notify` asking for a
-   reading.
+   reading. An approved `act.once` still pending goes first, whatever
+   the tier; it is held by escalation and by cooldown like any act.
 6. **Arbitrate.** Order candidates by `urgency × effect ÷ attention
    cost` (cost floor 0.1), highest first. Admit a candidate only if no
-   budget it costs would pass its viability edge; while a budget is
-   outside comfort, admit only loops with `x ≥ 0.5` or in breach. One
-   act per loop per tick.
-7. **Act** by tier: `remind` sends the notification only; `propose`
-   raises a proposal of kind `act-once` (once per excursion);
-   `act-inform` acts and notifies; `act-silent` acts. In shadow, every
-   one of these appends `acted` with `shadow: true` and does nothing
-   else.
-8. **Escalate.** After `escalate_after` (default 3) acts in one
-   excursion with no return to band, stop acting on that loop and
-   raise a `diagnose` proposal.
+   budget it costs would pass its viability edge (an unobserved budget
+   admits nothing that costs it); while a budget is outside comfort,
+   admit only loops with `x ≥ 0.5` or in breach — a human-approved
+   `act.once` skips this second rule, never the first. One act per loop
+   per tick.
+7. **Act** by tier: `remind` sends the notification only (a remind
+   grant on an actuating kind is delivered by `notify`); `propose`
+   raises a proposal of kind `act-once` (once per excursion); `act-inform`
+   acts, then — if the act was delivered — tells, as an act of its own
+   (`acted` with `inform`, on `notify`), so the attention it spends is in
+   the ledger; `act-silent` acts. A live act is `acted`, then one
+   effector call, then its `outcome`. In shadow, every one of these
+   appends `acted` with `shadow: true` and does nothing else.
+8. **Escalate.** Every `acted` counts toward `escalate_after` (default
+   3) — shadow and failed acts too, the tell of an act-inform not.
+   After that many in one excursion with no return to band, stop
+   acting on that loop and append `escalated`; a live loop also raises
+   a `diagnose` proposal (no effect: approving it says the owner saw
+   it). So an effector that always fails escalates, and a shadow loop
+   shows the bounded trace the live one would leave. Turning shadow
+   off is a fresh start: the count, the escalation and the "asked once"
+   mark reset.
 
 A tick never calls a model. Wording, when wanted, is asked for after
-arbitration and falls back to a template.
+arbitration and falls back to a template. Every id a tick raises is
+derived from its inputs, so two runs over the same ledger and readings
+write the same events.
 
 ## Models
 
@@ -120,7 +147,8 @@ wording and summaries; **complex** (`anthropic/claude-fable-5.2`) for
 drafting a loop from a conversation and for diagnosing. Both read
 through tools over estimates, observation values and the ledger; the
 only writing tool is `propose`. Every call is metered into the
-`tokens` loop.
+`tokens` loop, and none is made while `tokens` exists and is
+unobserved or in breach (invariant 8).
 
 ## Surfaces
 
@@ -166,4 +194,8 @@ work. The system's part is to notice a loop that lacks a sensor
 - A proposal's effect is a list of purpose events; a decision appends
   them unchanged, with the human as actor.
 - An act belongs to one loop and one grant; an outcome belongs to one
-  act.
+  act. An act has one effector outcome (`delivered`/`failed`) and
+  any number of human ones.
+- Only a verified person is recorded as a human: purpose through a
+  decree, an outcome through a witness. The system and models append
+  under their own names.
