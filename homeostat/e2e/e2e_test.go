@@ -196,6 +196,10 @@ type rig struct {
 	ntfy   *ntfy
 	or     *openrouter
 	http   *http.Client // does not follow redirects
+	// secrets is the mounted secrets directory; routes the fakes the
+	// app's client reaches by host name.
+	secrets string
+	routes  routes
 }
 
 func boot(t *testing.T) *rig {
@@ -218,6 +222,7 @@ func boot(t *testing.T) *rig {
 	if err := os.WriteFile(filepath.Join(secrets, seed.SecretOpenRouter), []byte("sk-test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	r.secrets, r.routes = secrets, routes{"openrouter.ai": ou}
 	a, err := app.New(app.Config{
 		Data: t.TempDir(), Secrets: secrets, Public: public,
 		Ntfy: nsrv.URL, Parent: "http://parent.invalid", ParentPublic: "http://agents.invalid",
@@ -226,7 +231,7 @@ func boot(t *testing.T) *rig {
 		ModelSimple: "test/simple", ModelComplex: "test/complex",
 		Chat:     true,
 		Location: time.UTC,
-		HTTP:     &http.Client{Transport: routes{"openrouter.ai": ou}},
+		HTTP:     &http.Client{Transport: r.routes},
 		Now:      r.clock.Now,
 	})
 	if err != nil {

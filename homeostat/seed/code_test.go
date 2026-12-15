@@ -183,6 +183,12 @@ func (f *fakeParent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"id":"s-1","status":"queued"}`))
 }
 
+func (f *fakeParent) seen() ([]map[string]string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]string(nil), f.bodies...), append([]string(nil), f.auth...)
+}
+
 func TestLockAgeAsksOnceThenOpensASession(t *testing.T) {
 	ctx := context.Background()
 	clock := now
@@ -245,20 +251,21 @@ func TestLockAgeAsksOnceThenOpensASession(t *testing.T) {
 			ask = append(ask, p)
 		}
 	}
-	if len(ask) != 1 || len(parent.bodies) != 0 {
-		t.Fatalf("questions %d, sessions %d before approval; want 1 and 0", len(ask), len(parent.bodies))
+	if bodies, _ := parent.seen(); len(ask) != 1 || len(bodies) != 0 {
+		t.Fatalf("questions %d, sessions %d before approval; want 1 and 0", len(ask), len(bodies))
 	}
 	if _, err := l.Decide(ctx, owner, ask[0].ID, "approve", ""); err != nil {
 		t.Fatal(err)
 	}
 	tick(3 * time.Minute)
 	tick(4 * time.Minute)
-	if len(parent.bodies) != 1 {
-		t.Fatalf("sessions %d, want 1", len(parent.bodies))
+	bodies, auth := parent.seen()
+	if len(bodies) != 1 {
+		t.Fatalf("sessions %d, want 1", len(bodies))
 	}
-	b := parent.bodies[0]
-	if b["repo"] != repo || b["ref"] != "main" || b["branch"] != "agent/update-flake-lock" || parent.auth[0] != "Bearer tok-parent" {
-		t.Errorf("session %+v (auth %q)", b, parent.auth[0])
+	b := bodies[0]
+	if b["repo"] != repo || b["ref"] != "main" || b["branch"] != "agent/update-flake-lock" || auth[0] != "Bearer tok-parent" {
+		t.Errorf("session %+v (auth %q)", b, auth[0])
 	}
 	// The value, not the record: the age is in, the commit is not.
 	if !strings.Contains(b["prompt"], "last updated 40.00") || strings.Contains(b["prompt"], "flake.lock: update nixpkgs") ||
