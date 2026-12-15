@@ -19,6 +19,9 @@
 #   approval   machine approval + ADR-0015 boot-token enrollment; reinstall
 #   runway     ADR-0017/0018 cert lifetimes vs. sealed-hub starvation incl.
 #              the per-process speak-as bound and the 30 d nag
+#   homeostat  one loop + its budget (homeostat/, geon.6): hysteresis
+#              never flaps, chronic error escalates, shadow calls
+#              nothing, budgets hold, only a human writes purpose
 #
 # The protocol's models — authorize (verifyChain / authorize), clock and
 # rotation — moved to github.com/marnyg/sap with the protocol (ADR-0052,
@@ -42,7 +45,8 @@
 # ruled the same day and folded into ADR-0015/0017 + the glossary.)
 #
 # Depths: hub/approval verify at 12–15 steps; enroll's growing sets
-# verify at 8; authorize regenerates its whole scenario every step so
+# verify at 8; homeostat at 15 (~60 s; its random run takes 2000
+# samples, which every mutant in its header dies under); authorize regenerates its whole scenario every step so
 # depth 2 is exhaustive. Its budget is SIX minutes, not the five the
 # other models get (xrfm, 2026-10-21): no single law is the hog — the
 # larger scenario (pins, OWNER1_NEW as a signer) and the pin hop in
@@ -91,7 +95,7 @@ expect_violation() { # file invariant steps [samples]
 
 case "$mode" in
 run)
-  for f in approval runway; do
+  for f in approval runway homeostat; do
     echo "== $f (tests) =="
     quint test "$f.qnt"
   done
@@ -99,6 +103,8 @@ run)
     echo "== $f =="
     run_inv "$f" invAll 30
   done
+  echo "== homeostat =="
+  run_inv homeostat invAll 30 2000
   echo "== runway =="
   run_inv runway invAll 60 1000
   echo "== expected violations =="
@@ -109,6 +115,7 @@ verify)
   quint verify --invariant=invAll --max-steps=12 approval.qnt
   quint verify --invariant=invAll --max-steps=8 enroll.qnt
   quint verify --invariant=invAll --max-steps=10 runway.qnt
+  quint verify --invariant=invAll --max-steps=15 homeostat.qnt
   ;;
 *)
   echo "usage: $0 [run|verify]" >&2
