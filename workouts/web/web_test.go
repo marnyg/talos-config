@@ -286,3 +286,66 @@ func TestWeightUnitFormat(t *testing.T) {
 		t.Errorf("fmtPtr: %q %q", unitLb.fmtPtr(nil), unitLb.fmtPtr(&f))
 	}
 }
+
+func TestAPISummary(t *testing.T) {
+	s, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	loc := time.FixedZone("X", 3600)
+	h, err := New(s, t.TempDir(), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	h.now = func() time.Time { return now }
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	read := func() (map[string]any, string) {
+		t.Helper()
+		res, err := http.Get(srv.URL + "/api/summary")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("status %d", res.StatusCode)
+		}
+		if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("Cache-Control = %q", cc)
+		}
+		var m map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m, res.Header.Get("Content-Type")
+	}
+
+	m, ct := read()
+	if ct != "application/json" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if m["sessions_7d"] != 0.0 || m["sessions_28d"] != 0.0 || m["minutes_7d"] != 0.0 || m["days_since_last"] != -1.0 {
+		t.Fatalf("empty: %v", m)
+	}
+	if v, ok := m["last_finished_at"]; !ok || v != nil {
+		t.Fatalf("empty: last_finished_at = %v (present %v), want null", v, ok)
+	}
+
+	end := now.Add(-48 * time.Hour)
+	if err := s.PutWorkout(context.Background(), store.Workout{ID: "w", Name: "w", StartedAt: end.Add(-45 * time.Minute), EndedAt: &end}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutWorkout(context.Background(), store.Workout{ID: "live", Name: "live", StartedAt: now.Add(-5 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = read()
+	if m["sessions_7d"] != 1.0 || m["sessions_28d"] != 1.0 || m["minutes_7d"] != 45.0 || m["days_since_last"] != 2.0 {
+		t.Fatalf("one finished + one live: %v", m)
+	}
+	if m["last_finished_at"] != "2026-03-08T13:00:00+01:00" {
+		t.Fatalf("last_finished_at = %v", m["last_finished_at"])
+	}
+}

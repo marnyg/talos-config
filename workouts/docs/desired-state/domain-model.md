@@ -84,6 +84,15 @@ Folder ─┬─< Template ─< TemplateExercise ─< TemplateSet
   reproduces Strong's displayed numbers (60×8 → 74).
 - **PR** (derived) — a set whose est. 1RM / weight / volume beats
   every earlier set of that exercise; counted per workout in history.
+- **Training summary** (derived) — how training is going, as flat
+  numbers over **finished** workouts only (an in-progress one has no
+  `ended_at`; a cancelled one is deleted): sessions finished in the
+  last 7 and 28 days, minutes trained in the last 7, and the time since
+  the last finish in days (hours/24, `-1` when none). A workout falls in
+  a window by when it *ended*; a window is calendar days in the app's
+  `-tz`, inclusive at the cutoff. Served as `GET /api/summary` for
+  in-cluster readers (the homeostat's `training` loop) that extract one
+  dotted path per request and cannot compute.
 - **Setting** — key/value: units (`kg`/`lb`, `km`/`mi`, `cm`/`in`),
   first weekday, default rest timer, available bars/plates, xRM
   formula. Single user, so no owner column anywhere. `weight_unit`

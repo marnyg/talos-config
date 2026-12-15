@@ -40,11 +40,12 @@ type Handler struct {
 	// own parse (templates are immutable once executed).
 	tpl map[weightUnit]map[string]*template.Template
 	mux *http.ServeMux
+	now func() time.Time // the clock /api/summary reads; tests inject one
 }
 
 // New builds the handler. media is the directory of exercise media.
 func New(s *store.Store, media string, loc *time.Location) (*Handler, error) {
-	h := &Handler{s: s, media: media, loc: loc, mux: http.NewServeMux()}
+	h := &Handler{s: s, media: media, loc: loc, mux: http.NewServeMux(), now: time.Now}
 	if err := h.parseTemplates(); err != nil {
 		return nil, err
 	}
@@ -236,6 +237,9 @@ func (h *Handler) routes() {
 	m.HandleFunc("POST /measure/{metric}/{id}/delete", h.metricDelete)
 	m.HandleFunc("GET /profile", h.profile)
 	m.HandleFunc("POST /settings", h.settings)
+
+	// Read-only JSON for in-cluster readers (the homeostat's training loop).
+	m.HandleFunc("GET /api/summary", h.apiSummary)
 
 	// JSON API for the live screen.
 	m.HandleFunc("POST /api/sets/{id}", h.apiSetUpdate)
@@ -932,6 +936,37 @@ func (h *Handler) settings(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
+}
+
+// summaryJSON is flat on purpose: its reader extracts one dotted path
+// per GET and cannot compute, so every number it may want is a field.
+type summaryJSON struct {
+	Sessions7d     int     `json:"sessions_7d"`
+	Sessions28d    int     `json:"sessions_28d"`
+	DaysSinceLast  float64 `json:"days_since_last"`  // hours/24; -1 when none
+	LastFinishedAt *string `json:"last_finished_at"` // RFC 3339 in -tz; null when none
+	Minutes7d      int     `json:"minutes_7d"`
+}
+
+func (h *Handler) apiSummary(w http.ResponseWriter, r *http.Request) {
+	now := h.now()
+	sum, err := h.s.Summary(r.Context(), now, h.loc)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	out := summaryJSON{
+		Sessions7d:    sum.Sessions7d,
+		Sessions28d:   sum.Sessions28d,
+		DaysSinceLast: sum.DaysSinceLast(now),
+		Minutes7d:     int(math.Round(sum.Minutes7d)),
+	}
+	if sum.LastFinishedAt != nil {
+		ts := sum.LastFinishedAt.In(h.loc).Format(time.RFC3339)
+		out.LastFinishedAt = &ts
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, out)
 }
 
 type setJSON struct {
