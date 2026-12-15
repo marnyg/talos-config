@@ -29,10 +29,18 @@ func TestFlagDefaults(t *testing.T) {
 		{"tick", c.tick.String(), time.Minute.String()},
 		{"openrouter", c.openrouter, "https://openrouter.ai/api/v1"},
 		{"chat", fmt.Sprint(c.chat), "true"},
+		{"adapt", fmt.Sprint(c.adapt), "true"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("-%s = %q, want %q", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+func TestAdaptCanBeTurnedOff(t *testing.T) {
+	c, err := parseFlags([]string{"-adapt=false"}, io.Discard)
+	if err != nil || c.adapt {
+		t.Fatalf("-adapt=false: %v %v", c.adapt, err)
 	}
 }
 
