@@ -1,0 +1,4 @@
+{"status":"success","data":{"resultType":"vector","result":[
+ {"metric":{"instance":"node-1"},"value":[1797336000,"0.42"]},
+ {"metric":{"instance":"node-2"},"value":[1797336000,"0.17"]},
+ {"metric":{"instance":"node-3"},"value":[1797336000,"0.81"]}]}}
