@@ -2,8 +2,9 @@
 // effect is an agent.once (model/agent.go). The model drafts the brief;
 // the owner approves it as a decision (invariant 7). A draft is refused
 // when the deployment could not carry it out — no agent kind built in,
-// or the parent's token not mounted (invariant 4) — so the owner is
-// never handed a card that can only fail.
+// or the parent's token not mounted (invariant 4), or a repository the
+// forge does not know by that name — so the owner is never handed a
+// card that can only fail.
 package chat
 
 import (
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/marnyg/talos-config/homeostat/effector/agent"
 	"github.com/marnyg/talos-config/homeostat/model"
@@ -35,6 +37,15 @@ func (c *Chat) spawnable(a proposeArgs) error {
 	}
 	if !slices.Contains(c.secretNames(), agent.DefaultSecret) {
 		return fmt.Errorf("secret %q is not mounted: the parent would refuse the session; tell the owner it must be mounted first", agent.DefaultSecret)
+	}
+	// The forge's name, not GitHub's: the first session was sent to the
+	// other one and failed at its clone (2026-12-16). A payload that does
+	// not decode is agentEffect's to refuse.
+	var p struct {
+		Repo string `json:"repo"`
+	}
+	if len(c.repos) > 0 && json.Unmarshal(a.Effect[0].Payload, &p) == nil && !slices.Contains(c.repos, p.Repo) {
+		return fmt.Errorf("agent.once: repo %q: agents can be opened on: %s", p.Repo, strings.Join(c.repos, ", "))
 	}
 	return nil
 }

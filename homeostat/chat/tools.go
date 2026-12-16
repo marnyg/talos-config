@@ -67,7 +67,7 @@ func (c *Chat) toolsFor(role string) map[string]tool {
 			run:  (*turn).listBudgets,
 		},
 		"list_capabilities": {
-			spec: llm.ToolSpec{Name: "list_capabilities", Description: "What a loop can bind to: the sensor kinds and effector kinds built into this deployment, with their params, and the NAMES of the mounted secrets a param may name. Nothing else exists."},
+			spec: llm.ToolSpec{Name: "list_capabilities", Description: "What a loop can bind to: the sensor kinds and effector kinds built into this deployment, with their params, and the NAMES of the mounted secrets a param may name; and the repositories an agent can be opened on (agent_repos), as the forge names them. Nothing else exists."},
 			run:  (*turn).listCapabilities,
 		},
 		"propose": {
@@ -437,7 +437,8 @@ func (t *turn) listCapabilities(json.RawMessage) (string, string) {
 		Sensors   []Kind   `json:"sensor_kinds"`
 		Effectors []Kind   `json:"effector_kinds"`
 		Secrets   []string `json:"secret_names"`
-	}{t.c.sensorKinds(), t.c.kinds.Effectors, t.c.secretNames()}), "read what loops can bind to"
+		Repos     []string `json:"agent_repos,omitempty"`
+	}{t.c.sensorKinds(), t.c.kinds.Effectors, t.c.secretNames(), t.c.repos}), "read what loops can bind to"
 }
 
 func (t *turn) handOff(raw json.RawMessage) (string, string) {

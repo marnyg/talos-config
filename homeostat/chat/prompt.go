@@ -85,6 +85,9 @@ func (c *Chat) systemPrompt(st model.State, now time.Time, role string) string {
 	for _, v := range st.Values {
 		fmt.Fprintf(&b, "- %s (value %d)\n", v.Text, v.Seq)
 	}
+	if len(c.repos) > 0 {
+		fmt.Fprintf(&b, "\nAgents can be opened on: %s (the forge's names; a spawn-agent's repo must be one of these, exactly).\n", strings.Join(c.repos, ", "))
+	}
 	fmt.Fprintf(&b, "\nNow is %s.\n\n", now.In(c.loc).Format("Monday 2006-01-02 15:04 MST"))
 	switch {
 	case c.llm.OneModel():

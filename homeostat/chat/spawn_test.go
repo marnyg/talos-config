@@ -122,3 +122,38 @@ func TestSystemPromptOffersAgentsOnDemand(t *testing.T) {
 		}
 	}
 }
+
+// The forge names this repository mar/talos-config, GitHub
+// marnyg/talos-config; the first session was sent to GitHub's name and
+// failed at its clone. With the forge's names known, the chat says them
+// and refuses any other, in words the model can act on.
+func TestSpawnNamesOnlyTheForgesRepos(t *testing.T) {
+	r := spawnRig(t, step{text: "ok"})
+	r.chat.repos = []string{"mar/talos-config"}
+	once := func(repo string) proposeArgs {
+		return proposeArgs{Kind: "spawn-agent", Title: "q", Why: "w", Effect: []effectArg{{Type: model.EvAgentOnce,
+			Payload: json.RawMessage(`{"prompt":"Bump Go and open a PR.","repo":"` + repo + `"}`)}}}
+	}
+	_, err := r.chat.draft(context.Background(), once("marnyg/talos-config"), t0, model.Model(complexID))
+	if err == nil || !strings.Contains(err.Error(), "agents can be opened on: mar/talos-config") {
+		t.Errorf("GitHub's name: %v", err)
+	}
+	if _, err := r.chat.draft(context.Background(), once("mar/talos-config"), t0, model.Model(complexID)); err != nil {
+		t.Errorf("the forge's name: %v", err)
+	}
+	if p := r.chat.systemPrompt(model.NewState(), t0, llm.RoleSimple); !strings.Contains(p, "Agents can be opened on: mar/talos-config") {
+		t.Errorf("system prompt does not name the forge's repos")
+	}
+	reply, _ := (&turn{c: r.chat}).listCapabilities(nil)
+	if !strings.Contains(reply, `"agent_repos":["mar/talos-config"]`) {
+		t.Errorf("list_capabilities: %s", reply)
+	}
+	// With no list, nothing is checked and nothing is said.
+	r.chat.repos = nil
+	if _, err := r.chat.draft(context.Background(), once("marnyg/talos-config"), t0, model.Model(complexID)); err != nil {
+		t.Errorf("unchecked: %v", err)
+	}
+	if p := r.chat.systemPrompt(model.NewState(), t0, llm.RoleSimple); strings.Contains(p, "Agents can be opened on") {
+		t.Errorf("system prompt names repos it was not given")
+	}
+}

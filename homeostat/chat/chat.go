@@ -52,6 +52,11 @@ type Options struct {
 	Kinds Kinds
 	// Secrets lists the mounted secret NAMES (sensor.DirSecrets does).
 	Secrets interface{ Names() []string }
+	// Repos are the repositories an agent can be opened on, "owner/name"
+	// as the parent's forge names them (they need not be GitHub's
+	// names). Empty means unchecked; otherwise a spawn-agent draft must
+	// name one of them.
+	Repos []string
 	// Location is for times shown to the model and the owner; nil means UTC.
 	Location *time.Location
 	// Now is the clock; nil means time.Now.
@@ -86,6 +91,7 @@ type Chat struct {
 	verifier authz.Verifier
 	kinds    Kinds
 	secrets  interface{ Names() []string }
+	repos    []string
 	loc      *time.Location
 	now      func() time.Time
 
@@ -116,7 +122,7 @@ func New(o Options) *Chat {
 	}
 	return &Chat{
 		engine: o.Engine, store: o.Store, llm: o.LLM, verifier: o.Verifier,
-		kinds: o.Kinds, secrets: o.Secrets, loc: o.Location, now: o.Now,
+		kinds: o.Kinds, secrets: o.Secrets, repos: o.Repos, loc: o.Location, now: o.Now,
 		convs: map[string]*conv{},
 	}
 }

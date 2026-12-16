@@ -232,12 +232,23 @@ func New(c Config) (*App, error) {
 			Verifier: verifier,
 			Kinds:    chat.Kinds{Sensors: sdocs, Effectors: edocs},
 			Secrets:  secrets,
+			Repos:    agentRepos(c.Seed.ForgeRepo),
 			Location: c.Location,
 			Now:      c.Now,
 		}).Mount(mux)
 	}
 
 	return &App{Store: store, Secrets: secrets, Engine: eng, LLM: ai, Handler: mux, seed: c.Seed}, nil
+}
+
+// agentRepos is the list of repositories an agent can be opened on:
+// the forge's name of this one, if it is set (one forge, one repository
+// today).
+func agentRepos(forge string) []string {
+	if forge == "" {
+		return nil
+	}
+	return []string{forge}
 }
 
 // Install raises the seed proposals the ledger has not seen; it is safe
