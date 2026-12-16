@@ -83,6 +83,8 @@ func (r *run) agents(rep *Report) error {
 
 // agentRequest is the session as the agent effector takes it: a grant
 // whose params are the approved payload, and nothing about any loop.
+// Verbatim: the owner approved this exact prompt on a card, so a "{x}"
+// in it is text, not a placeholder to fill.
 func agentRequest(a model.AgentRun) effector.Request {
 	p := map[string]string{"prompt": a.Prompt, "repo": a.Repo}
 	for k, v := range map[string]string{"ref": a.Ref, "branch": a.Branch, "title": a.Title} {
@@ -91,10 +93,11 @@ func agentRequest(a model.AgentRun) effector.Request {
 		}
 	}
 	return effector.Request{
-		Grant: model.Grant{Effector: agentKind, Params: p, Tier: model.ActSilent},
-		Loop:  model.Loop{Title: a.Title},
-		Text:  a.Title,
-		Act:   a.Seq,
+		Grant:    model.Grant{Effector: agentKind, Params: p, Tier: model.ActSilent},
+		Loop:     model.Loop{Title: a.Title},
+		Text:     a.Title,
+		Act:      a.Seq,
+		Verbatim: true,
 	}
 }
 
