@@ -66,6 +66,8 @@ The Secret `homeostat-secrets` is mounted at `-secrets`. Each key is a file, and
 
 Adding a key widens what the homeostat can touch. That is a git change and is reviewed like one.
 
+The `tokens` budget reads the OpenRouter key's daily usage (`/key`, `data.usage_daily`), and that key is shared with its other users, so the budget counts their spend as well as the homeostat's: a busy day elsewhere can breach it and stop the chat. The homeostat's own spend is what it meters into the ledger on every model call; the internal sensor's `usd` metric sums that, and a loop that should judge only the homeostat binds to it instead.
+
 ## First deploy
 
 The manifests are in `k8s/apps/homeostat/` and are not yet in `k8s/clusters/homelab/cluster.yaml`.
