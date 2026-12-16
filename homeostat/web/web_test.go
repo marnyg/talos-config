@@ -171,6 +171,11 @@ func TestVitalsTellsEveryStateApart(t *testing.T) {
 	if b, h := strings.Index(body, "Budgets"), strings.Index(body, ">household<"); b < 0 || h < 0 || b > h {
 		t.Errorf("budgets (%d) must come before the domains (%d)", b, h)
 	}
+	// snow is a signal left in shadow: with no grant, shadow means
+	// nothing, so no badge.
+	if r := row("snow"); strings.Contains(r, ">shadow<") {
+		t.Errorf("a loop with no grant shows a shadow badge:\n%s", r)
+	}
 	if !strings.Contains(row("tokens"), "Token spend") {
 		t.Error("the budget loop is not shown")
 	}
@@ -244,6 +249,7 @@ func TestPagesRender(t *testing.T) {
 		{"/loops/backup", []string{"failing", "connection refused"}},
 		{"/loops/haircut", []string{"What it would have done", "would have reminded via notify", "Haircut is due", "Take out of shadow"}},
 		{"/loops/bank", []string{"never"}},
+		{"/loops/snow", []string{"Snow forecast", "Pause"}},
 		{"/integrity", []string{"prom-token", "disk (sensor)", "openrouter", "used by no loop", "remind", "self-report", "Sleep before chores.", "0.0012", "deepseek/x", "ledger.jsonl", "laptop (person)", "system: engine"}},
 		{"/integrity?actor=human", []string{"laptop (person)"}},
 		{"/integrity?at=1", []string{"As of event 1", "created since"}},
@@ -262,6 +268,10 @@ func TestPagesRender(t *testing.T) {
 				t.Errorf("GET %s lacks %q", p.path, w)
 			}
 		}
+	}
+	// A loop with no grant has no shadow control: shadow means nothing there.
+	if _, body := f.get("/loops/snow"); strings.Contains(body, "out of shadow") || strings.Contains(body, "Put in shadow") || strings.Contains(body, ">shadow<") {
+		t.Errorf("/loops/snow offers shadow on a loop that cannot act")
 	}
 	if code, _ := f.get("/loops/nope"); code != http.StatusNotFound {
 		t.Errorf("unknown loop: %d", code)
