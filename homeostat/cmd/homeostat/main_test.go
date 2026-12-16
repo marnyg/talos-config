@@ -30,6 +30,7 @@ func TestFlagDefaults(t *testing.T) {
 		{"openrouter", c.openrouter, "https://openrouter.ai/api/v1"},
 		{"chat", fmt.Sprint(c.chat), "true"},
 		{"repo", c.seed.Repo, "marnyg/talos-config"},
+		{"forge-repo", c.seed.ForgeRepo, "mar/talos-config"},
 		{"ha", c.ha, "http://homeassistant.homeassistant.svc:8123"},
 		{"vacuum", c.seed.Vacuum, ""},
 		{"adapt", fmt.Sprint(c.adapt), "true"},

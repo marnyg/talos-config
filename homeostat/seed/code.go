@@ -24,12 +24,18 @@ import (
 // GitHubAPI is GitHub's REST API.
 const GitHubAPI = "https://api.github.com"
 
-// codeProposals are the code domain's cards, if the owner named a repo.
+// codeProposals are the code domain's cards, if the owner named the
+// repository twice: as GitHub knows it (the sensors read GitHub's API)
+// and as the parent's forge knows it (the agent clones from there).
+// They are different names for the same repository here —
+// marnyg/talos-config and mar/talos-config — and the first agent
+// session failed at its clone because one was used for both
+// (2026-12-16).
 func codeProposals(cfg Config) []model.Proposal {
-	if cfg.Repo == "" {
+	if cfg.Repo == "" || cfg.ForgeRepo == "" {
 		return nil
 	}
-	return []model.Proposal{mainDeployable(cfg.Repo), lockAge(cfg.Repo)}
+	return []model.Proposal{mainDeployable(cfg.Repo, cfg.ForgeRepo), lockAge(cfg.Repo, cfg.ForgeRepo)}
 }
 
 // mainDeployable is 1 while no check run on main's latest commit has
@@ -38,7 +44,7 @@ func codeProposals(cfg Config) []model.Proposal {
 // populate check runs only (the combined status stays "pending" with no
 // statuses). A run still in progress, skipped or neutral is not a
 // failure; one failure is enough to say main is not deployable.
-func mainDeployable(repo string) model.Proposal {
+func mainDeployable(repo, forge string) model.Proposal {
 	l := model.Loop{
 		ID: "main-deployable", Domain: model.Code,
 		Title: "Main is deployable",
@@ -54,8 +60,8 @@ func mainDeployable(repo string) model.Proposal {
 		}),
 		Drift: model.Drift{Kind: model.Hold, StaleAfter: d(time.Hour)},
 		Band:  band(1, 0, 0),
-		Grants: append(nudge(12*time.Hour, "x"), agentGrant(repo, "agent/fix-main", "Fix main: a check is red",
-			"The latest commit on main of "+repo+" has a failing CI check (GitHub Actions, .github/workflows/verify.yml). "+
+		Grants: append(nudge(12*time.Hour, "x"), agentGrant(forge, "agent/fix-main", "Fix main: a check is red",
+			"The latest commit on main of "+forge+" has a failing CI check (GitHub Actions, .github/workflows/verify.yml). "+
 				"Find which check fails and why. Fix the cause on a new branch, run the failing check locally where you can, "+
 				"and open a pull request against main that makes it green. Do not merge it and do not push to main: the owner "+
 				"reviews and signs every merge. If the cause is outside the repository (a flaky runner, an upstream outage), "+
@@ -67,7 +73,7 @@ func mainDeployable(repo string) model.Proposal {
 }
 
 // lockAge is days since flake.lock last changed on the default branch.
-func lockAge(repo string) model.Proposal {
+func lockAge(repo, forge string) model.Proposal {
 	l := model.Loop{
 		ID: "lock-age", Domain: model.Code,
 		Title: "Lock file age",
@@ -81,8 +87,8 @@ func lockAge(repo string) model.Proposal {
 		// Between reads it ages a day a day.
 		Drift: model.Drift{Kind: model.Linear, Rate: 1, StaleAfter: d(day)},
 		Band:  band(30, 90, 0.1),
-		Grants: append(nudge(day, "lock"), agentGrant(repo, "agent/update-flake-lock", "Update flake.lock",
-			"flake.lock in "+repo+" was last updated {value} days ago. On a new branch, run nix flake update, then run "+
+		Grants: append(nudge(day, "lock"), agentGrant(forge, "agent/update-flake-lock", "Update flake.lock",
+			"flake.lock in "+forge+" was last updated {value} days ago. On a new branch, run nix flake update, then run "+
 				"the checks .github/workflows/verify.yml runs (and the repository's own pre-push gates where they apply). "+
 				"Fix what the update breaks, or hold back the one input that breaks it and say which. Open a pull request "+
 				"against main listing which inputs moved. Do not merge it and do not push to main.")),

@@ -39,8 +39,11 @@ type Config struct {
 	// floors loop (floors.go).
 	Vacuum string
 	// Repo is the code domain's repository on GitHub, "owner/name":
-	// the main-deployable and lock-age loops (code.go).
+	// the main-deployable and lock-age loops read it (code.go).
 	Repo string
+	// ForgeRepo is the same repository as the parent's forge names it,
+	// "owner/name": what an agent session clones and opens its PR on.
+	ForgeRepo string
 }
 
 // The services of this cluster the seed binds to.

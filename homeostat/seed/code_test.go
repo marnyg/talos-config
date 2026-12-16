@@ -33,11 +33,15 @@ import (
 
 const repo = "marnyg/talos-config"
 
+// forge is the same repository as the parent's forge names it: a
+// different owner, which is the point.
+const forge = "mar/talos-config"
+
 func codeLoops(t *testing.T) (map[string]model.Proposal, map[model.LoopID]model.Loop) {
 	t.Helper()
 	ps := map[string]model.Proposal{}
 	var list []model.Proposal
-	for _, p := range Proposals(Config{Repo: repo}) {
+	for _, p := range Proposals(Config{Repo: repo, ForgeRepo: forge}) {
 		if p.ID == "seed-main-deployable" || p.ID == "seed-lock-age" {
 			ps[p.ID] = p
 			list = append(list, p)
@@ -74,11 +78,11 @@ func TestCodeProposals(t *testing.T) {
 		}
 		p := a.Params
 		if a.Effector != agent.Kind || a.Tier != model.Propose || a.Cost[Attention] != 1 || a.Cooldown <= 0 ||
-			p["repo"] != repo || p["ref"] != "main" || !strings.HasPrefix(p["branch"], "agent/") || p["title"] == "" ||
+			p["repo"] != forge || p["ref"] != "main" || !strings.HasPrefix(p["branch"], "agent/") || p["title"] == "" ||
 			p["secret"] != agent.DefaultSecret {
 			t.Errorf("%s: agent grant %+v", id, a)
 		}
-		for _, want := range []string{repo, "pull request", "Do not merge"} {
+		for _, want := range []string{forge, "pull request", "Do not merge"} {
 			if !strings.Contains(p["prompt"], want) {
 				t.Errorf("%s: prompt lacks %q", id, want)
 			}
@@ -102,7 +106,7 @@ func TestCodeProposals(t *testing.T) {
 	}
 	// Approvable on a fresh ledger, budgets first.
 	ctx, l, owner := context.Background(), open(t), authz.ForTest(t, "phone")
-	if _, err := Install(ctx, l, Config{Repo: repo}); err != nil {
+	if _, err := Install(ctx, l, Config{Repo: repo, ForgeRepo: forge}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"seed-budgets", "seed-main-deployable", "seed-lock-age"} {
@@ -195,7 +199,7 @@ func TestLockAgeAsksOnceThenOpensASession(t *testing.T) {
 	at := func() time.Time { return clock }
 	l := open(t)
 	owner := authz.ForTest(t, "phone")
-	if _, err := Install(ctx, l, Config{Repo: repo}); err != nil {
+	if _, err := Install(ctx, l, Config{Repo: repo, ForgeRepo: forge}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"seed-budgets", "seed-lock-age"} {
@@ -264,12 +268,49 @@ func TestLockAgeAsksOnceThenOpensASession(t *testing.T) {
 		t.Fatalf("sessions %d, want 1", len(bodies))
 	}
 	b := bodies[0]
-	if b["repo"] != repo || b["ref"] != "main" || b["branch"] != "agent/update-flake-lock" || auth[0] != "Bearer tok-parent" {
+	if b["repo"] != forge || b["ref"] != "main" || b["branch"] != "agent/update-flake-lock" || auth[0] != "Bearer tok-parent" {
 		t.Errorf("session %+v (auth %q)", b, auth[0])
 	}
 	// The value, not the record: the age is in, the commit is not.
 	if !strings.Contains(b["prompt"], "last updated 40.00") || strings.Contains(b["prompt"], "flake.lock: update nixpkgs") ||
 		strings.Contains(b["prompt"], "owner@example.invalid") {
 		t.Errorf("prompt %q", b["prompt"])
+	}
+}
+
+// The sensors read GitHub under GitHub's name; the agent is sent to the
+// forge under the forge's name. One name for both sent the first real
+// session to a repository that does not exist (2026-12-16).
+func TestCodeLoopsNameTheRepoTwice(t *testing.T) {
+	if len(Proposals(Config{Repo: repo})) != len(Proposals(Config{})) {
+		t.Error("the code loops must not be offered without the forge's name")
+	}
+	seen := 0
+	for _, p := range Proposals(Config{Repo: repo, ForgeRepo: forge}) {
+		if p.ID != "seed-main-deployable" && p.ID != "seed-lock-age" {
+			continue
+		}
+		var l model.Loop
+		if err := json.Unmarshal(p.Effect[0].Payload, &l); err != nil {
+			t.Fatal(err)
+		}
+		if u := l.Sensor.Params["url"]; !strings.Contains(u, "/repos/"+repo+"/") {
+			t.Errorf("%s: the sensor must read GitHub's %s: %s", l.ID, repo, u)
+		}
+		for _, g := range l.Grants {
+			if g.Effector != agent.Kind {
+				continue
+			}
+			seen++
+			if g.Params["repo"] != forge {
+				t.Errorf("%s: the agent must be sent to %s, not %q", l.ID, forge, g.Params["repo"])
+			}
+			if strings.Contains(g.Params["prompt"], repo) {
+				t.Errorf("%s: the prompt names GitHub's %s; the agent works on the forge", l.ID, repo)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("%d agent grants checked, want 2", seen)
 	}
 }

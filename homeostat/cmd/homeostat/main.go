@@ -79,6 +79,7 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	fs.Float64Var(&c.seed.Lon, "lon", 0, "seed: longitude of the snow forecast")
 	fs.StringVar(&c.seed.Account, "account", "", "seed: the bank account the cash buffer is, as finance-read names it (empty = not offered)")
 	fs.StringVar(&c.seed.Repo, "repo", "marnyg/talos-config", "seed: the code domain's repository on GitHub, owner/name (empty = main-deployable and lock-age are not offered)")
+	fs.StringVar(&c.seed.ForgeRepo, "forge-repo", "mar/talos-config", "seed: the same repository as the parent's forge names it, owner/name: what an agent clones and opens its PR on (empty = the code loops are not offered)")
 	fs.StringVar(&c.seed.Vacuum, "vacuum", "", "seed: the robot vacuum's Home Assistant entity id, vacuum.<name> (empty = the floors loop is not offered)")
 	fs.BoolVar(&c.adapt, "adapt", true, "run the adapt level once an hour: tune drift rates and grant effects, propose the rest (invariant 3)")
 	if err := fs.Parse(args); err != nil {
@@ -89,6 +90,9 @@ func parseFlags(args []string, out io.Writer) (config, error) {
 	}
 	if v := c.seed.Vacuum; v != "" && !vacuumID.MatchString(v) {
 		return c, fmt.Errorf("-vacuum %q: want a Home Assistant entity id vacuum.<name>", v)
+	}
+	if v := c.seed.ForgeRepo; v != "" && !model.ValidRepo(v) {
+		return c, fmt.Errorf("-forge-repo %q: want owner/name", v)
 	}
 	if v := c.seed.Repo; v != "" && !model.ValidRepo(v) {
 		return c, fmt.Errorf("-repo %q: want a GitHub repository owner/name", v)
