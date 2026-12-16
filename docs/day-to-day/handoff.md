@@ -87,6 +87,26 @@
   open questions and broken windows are in `/tmp/swarm/h-*.md` (not
   in git).
 
+- **One model since 2026-12-16** (the owner's change of mind):
+  `deepseek/deepseek-v4.1-flash-1214` for both roles; the chat offers
+  no hand-off while the two ids are equal (26cf8e3).
+- **Broken windows fixed at the end of the session** (b2be867,
+  26cf8e3): tasks' timestamps sort as text (not redeployed: it rides
+  the next tasks build); one list of vendored Go modules in the
+  pre-push hook, checked against CI's matrix; ADR-0043's status; an
+  approved agent prompt is sent verbatim; `main-deployable` counts any
+  non-green conclusion (path language: `[k!=v]`, chained filters); no
+  shadow badge on a loop with no grants; the chat knows the forge's
+  repository names. The gate was found NOT to read the network.
+  The LIVE `main-deployable` loop still has the old sensor params
+  (the new ones are in `/tmp/swarm/h-windows.md` and in
+  `seed.MainDeployablePath`).
+- Everything else the workers left open is on `geon.21` (debt),
+  verbatim. `e6rx.16`–`.22` are closed.
+- `herdr-web-browser` cannot be fixed by a rebuild: its plugin
+  directory is gone from `~/.config/herdr/plugins/github/`; the symlink
+  and the block in `~/.pi/agent/AGENTS.md` point at nothing.
+
 ### Suggested next steps
 
 1. Owner, in the UI: decide `seed-floors`; watch the loops in shadow
