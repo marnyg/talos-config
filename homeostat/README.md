@@ -48,7 +48,7 @@ The design is in [`docs/desired-state/`](docs/desired-state/): the invariants, t
 | `-account` | empty | seed: the bank account the cash buffer is, as finance-read names it (empty means it is not offered) |
 | `-vacuum` | empty | seed: the robot vacuum's Home Assistant entity id, `vacuum.<name>` (empty means the `floors` loop is not offered) |
 | `-repo` | `marnyg/talos-config` | seed: the code domain's GitHub repository, `owner/name`, read without a token (empty means `main-deployable` and `lock-age` are not offered) |
-| `-forge-repo` | `mar/talos-config` | seed: the same repository as the parent's forge (Forgejo) names it, `owner/name`: what an agent session clones and opens its PR on (empty means the code loops are not offered) |
+| `-forge-repo` | `mar/talos-config` | seed: the same repository as the parent's forge (Forgejo) names it, `owner/name`: what an agent session clones and opens its PR on (empty means the code loops are not offered); also the one repository the chat may draft a `spawn-agent` card for (empty means unchecked) |
 
 No flag makes a person without the bridge. `authz.Bridge` is the only non-test way to make a Human (invariant 2).
 
