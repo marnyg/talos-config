@@ -38,12 +38,18 @@ func codeProposals(cfg Config) []model.Proposal {
 	return []model.Proposal{mainDeployable(cfg.Repo, cfg.ForgeRepo), lockAge(cfg.Repo, cfg.ForgeRepo)}
 }
 
-// mainDeployable is 1 while no check run on main's latest commit has
-// failed, 0 when one has. The check-runs endpoint, not the combined
-// status: this repository's workflows are GitHub Actions, which
-// populate check runs only (the combined status stays "pending" with no
-// statuses). A run still in progress, skipped or neutral is not a
-// failure; one failure is enough to say main is not deployable.
+// MainDeployablePath picks the conclusions of main's red check runs:
+// completed, and not success, skipped or neutral.
+const MainDeployablePath = "check_runs[status=completed][conclusion!=success][conclusion!=skipped][conclusion!=neutral].conclusion"
+
+// mainDeployable is 1 while no completed check run on main's latest
+// commit has ended badly, 0 when one has. The check-runs endpoint, not
+// the combined status: this repository's workflows are GitHub Actions,
+// which populate check runs only (the combined status stays "pending"
+// with no statuses). Badly is any conclusion but success, skipped or
+// neutral — failure, timed_out, cancelled, startup_failure,
+// action_required, stale all leave main undeployable. A run still in
+// progress is not red: it has no conclusion yet. One red run is enough.
 func mainDeployable(repo, forge string) model.Proposal {
 	l := model.Loop{
 		ID: "main-deployable", Domain: model.Code,
@@ -53,9 +59,9 @@ func mainDeployable(repo, forge string) model.Proposal {
 		Sensor: httpJSON(15*time.Minute, map[string]string{
 			"url":        GitHubAPI + "/repos/" + repo + "/commits/main/check-runs?per_page=100",
 			"user_agent": UserAgent,
-			// The first failed run, read as "is it a success" (no: 0);
-			// no failed run at all is empty: 1.
-			"path": "check_runs[conclusion=failure].conclusion", "limit": "1",
+			// The first red run, read as "is it a success" (no: 0); no
+			// red run at all is empty: 1.
+			"path": MainDeployablePath, "limit": "1",
 			"as": "equals:success", "empty": "1",
 		}),
 		Drift: model.Drift{Kind: model.Hold, StaleAfter: d(time.Hour)},
@@ -68,7 +74,7 @@ func mainDeployable(repo, forge string) model.Proposal {
 				"open no pull request and say so.")),
 	}
 	return codeProposal(l, "Watch whether main is deployable, and offer an agent to fix it when it is not?",
-		fmt.Sprintf("GitHub: check runs of the latest commit on %s's main, every %s; 1 while none has failed", repo, span(l.Sensor.Every.D())),
+		fmt.Sprintf("GitHub: check runs of the latest commit on %s's main, every %s; 1 while none that finished ended other than success, skipped or neutral", repo, span(l.Sensor.Every.D())),
 		"open an agent session to find why main is red and open a PR that fixes it")
 }
 

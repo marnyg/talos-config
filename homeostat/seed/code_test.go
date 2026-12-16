@@ -128,6 +128,11 @@ func TestCodeBindings(t *testing.T) {
 		{"main-deployable", "github-check-runs-red.json", "/repos/" + repo + "/commits/main/check-runs", map[string]string{"per_page": "100"}, 0},
 		// Skipped and in-progress runs are not failures.
 		{"main-deployable", "github-check-runs-green.json", "/repos/" + repo + "/commits/main/check-runs", nil, 1},
+		// Red is any completed run that is not success, skipped or neutral.
+		{"main-deployable", "github-check-runs-timed-out.json", "/repos/" + repo + "/commits/main/check-runs", nil, 0},
+		{"main-deployable", "github-check-runs-cancelled.json", "/repos/" + repo + "/commits/main/check-runs", nil, 0},
+		// A run still queued has no conclusion yet: not red.
+		{"main-deployable", "github-check-runs-in-progress.json", "/repos/" + repo + "/commits/main/check-runs", nil, 1},
 		// 2026-11-05 12:00 to now (2026-12-15 12:00).
 		{"lock-age", "github-commits-flake-lock.json", "/repos/" + repo + "/commits", map[string]string{"path": "flake.lock", "per_page": "1"}, 40},
 	} {
