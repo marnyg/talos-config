@@ -190,6 +190,7 @@ excursion before any session opens.
 | `attention` | self | internal: notifications today | 4 / 8 nudges | — (budget) |
 | `tokens` | self | OpenRouter `/key` `data.usage_daily` | 1 / 3 USD | — (budget) |
 | `credit` | self | OpenRouter `/credits`: total credits − total usage | 10 / 2 USD | notify, daily |
+| `parent-token` | self | parent `/api/me` `exp` as days left; counts down by itself once reads fail | 2 / 0.5 days | notify, daily |
 | `haircut`, `laundry` | household | self-report, linear drift | 35 / 56, 5 / 9 days | notify, daily |
 | `steps` | household | `health-read` `/v1/daily`: mean of the last 7 days with steps (`tail=7`, `avg`) | 7000 / 3000 steps/day | notify, daily |
 | `sleep` | household | `health-read` `/v1/sleep`: last night's `asleep_s`, in hours | 7 / 5.5 hours | notify, daily |

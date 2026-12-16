@@ -334,6 +334,7 @@ func Proposals(cfg Config) []model.Proposal {
 		Grants: nudge(6*time.Hour, "rotating_light"),
 	}))
 	out = append(out, selfHealth())
+	out = append(out, parentToken())
 	return out
 }
 

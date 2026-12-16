@@ -126,7 +126,7 @@ func TestProposalsAreWellFormed(t *testing.T) {
 	ls := loops(t, ps)
 	want := []model.LoopID{"attention", "tokens", "credit", "haircut", "laundry", "steps", "sleep", "training", "cash-buffer",
 		"snow-forecast", "car-parked-for-snow", "bank-login", "disk-headroom", "backup-age", "alerts-firing",
-		"sensors-failing", "flapping", "chronic", "starved"}
+		"sensors-failing", "flapping", "chronic", "starved", "parent-token"}
 	for _, id := range want {
 		if _, ok := ls[id]; !ok {
 			t.Errorf("no loop %s", id)
@@ -311,6 +311,9 @@ func TestBindings(t *testing.T) {
 	for id, l := range ls {
 		if l.Sensor.Kind == sensor.SelfReport || l.Sensor.Kind == self.Kind {
 			continue
+		}
+		if id == "parent-token" {
+			continue // its value depends on the clock: TestParentTokenBinding
 		}
 		if _, ok := bindings[id]; !ok {
 			t.Errorf("loop %s: its binding is not tested against a fixture", id)
