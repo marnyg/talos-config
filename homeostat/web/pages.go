@@ -42,9 +42,14 @@ type Row struct {
 	Observed   string
 	Confidence string // "" when the estimate is sure
 	SelfReport bool
-	Shadow     bool
-	Paused     bool
-	Signal     bool
+	// Shadow is "in shadow" where it means something: a loop with no
+	// grant (a budget, a signal) acts on nothing either way, so it shows
+	// no shadow badge and no shadow control (CanAct).
+	Shadow bool
+	// CanAct is true when the loop has a grant: something to act with.
+	CanAct bool
+	Paused bool
+	Signal bool
 	// Back is where a form in the row returns without app.js.
 	Back string
 }
@@ -54,7 +59,8 @@ func rowOf(v engine.Vital, now time.Time) Row {
 	r := Row{
 		ID: l.ID, Title: l.Title, Domain: l.Domain, Next: v.Next,
 		SelfReport: l.Sensor.Kind == "self-report",
-		Shadow:     l.Shadow, Paused: l.Paused, Signal: l.Band == nil,
+		Shadow:     l.Shadow && len(l.Grants) > 0, CanAct: len(l.Grants) > 0,
+		Paused: l.Paused, Signal: l.Band == nil,
 		Back: "/loops/" + string(l.ID),
 	}
 	if v.Estimate.Known {
@@ -90,7 +96,7 @@ func rowOf(v engine.Vital, now time.Time) Row {
 		r.Flags = append(r.Flags, Flag{text, cls})
 		classes = append(classes, cls)
 	}
-	if l.Shadow {
+	if r.Shadow {
 		add("shadow", "shadow")
 	}
 	if l.Paused {

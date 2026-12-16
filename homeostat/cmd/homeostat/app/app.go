@@ -188,7 +188,9 @@ func New(c Config) (*App, error) {
 		Key:     func() (string, error) { return secrets.Secret(seed.SecretOpenRouter) },
 		HTTP:    c.HTTP,
 		Roles:   llm.Roles{Simple: c.ModelSimple, Complex: c.ModelComplex},
-		// Gate reads the tokens loop, which may sense; bound it.
+		// Gate reads the tokens loop from the store only (a dry run
+		// never calls a sensor; engine's TestModelsAllowedNeverReadsASensor),
+		// so it costs no network per call. Bound it anyway: it is a query.
 		Gate: func() bool {
 			gctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -230,12 +232,23 @@ func New(c Config) (*App, error) {
 			Verifier: verifier,
 			Kinds:    chat.Kinds{Sensors: sdocs, Effectors: edocs},
 			Secrets:  secrets,
+			Repos:    agentRepos(c.Seed.ForgeRepo),
 			Location: c.Location,
 			Now:      c.Now,
 		}).Mount(mux)
 	}
 
 	return &App{Store: store, Secrets: secrets, Engine: eng, LLM: ai, Handler: mux, seed: c.Seed}, nil
+}
+
+// agentRepos is the list of repositories an agent can be opened on:
+// the forge's name of this one, if it is set (one forge, one repository
+// today).
+func agentRepos(forge string) []string {
+	if forge == "" {
+		return nil
+	}
+	return []string{forge}
 }
 
 // Install raises the seed proposals the ledger has not seen; it is safe

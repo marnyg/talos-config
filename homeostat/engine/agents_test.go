@@ -182,6 +182,42 @@ func TestAgentWithoutTokenFailsPlainly(t *testing.T) {
 	}
 }
 
+// The real agent effector: an approved prompt reaches the parent as the
+// owner read it on the card; "{value}" in it is not a placeholder.
+func TestAgentOnceSendsTheApprovedPromptVerbatim(t *testing.T) {
+	const approved = "Find why {title} reads {value}; open a PR."
+	var got struct{ Prompt string }
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":"s-1","status":"queued"}`))
+	}))
+	defer parent.Close()
+	r := newRig(t)
+	r.opts.Effectors[agentKind] = agent.New(parent.URL, "http://agents.example")
+	r.opts.Secrets = oneSecret{agent.DefaultSecret: "tok"}
+	r.eng = New(r.opts)
+	once := agentOnce("why")
+	var a model.AgentOnce
+	_ = json.Unmarshal(once.Payload, &a)
+	a.Prompt = approved
+	once.Payload = model.MustPayload(a)
+	r.decree(once)
+	r.tick(0)
+	if got.Prompt != approved {
+		t.Fatalf("prompt sent %q, want %q", got.Prompt, approved)
+	}
+}
+
+type oneSecret map[string]string
+
+func (s oneSecret) Secret(name string) (string, error) {
+	if v, ok := s[name]; ok {
+		return v, nil
+	}
+	return "", errors.New("not mounted")
+}
+
 // The approval lands, the process stops, a new one opens the same
 // ledger: the session is opened by the first tick after, once.
 func TestAgentOnceSurvivesARestart(t *testing.T) {

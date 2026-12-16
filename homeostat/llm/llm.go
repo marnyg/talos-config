@@ -32,7 +32,8 @@ const (
 )
 
 // Roles maps a role to an OpenRouter model id. An empty field falls back
-// to DefaultRoles.
+// to DefaultRoles. Both roles may name the same id: then there is one
+// model, and a caller has nothing to hand a turn to (see OneModel).
 type Roles struct {
 	Simple  string
 	Complex string
@@ -41,7 +42,7 @@ type Roles struct {
 func DefaultRoles() Roles {
 	return Roles{
 		Simple:  "deepseek/deepseek-v4.1-flash-1214",
-		Complex: "anthropic/claude-fable-5.2",
+		Complex: "deepseek/deepseek-v4.1-flash-1214", // one model since 2026-12-16 (owner)
 	}
 }
 
@@ -258,6 +259,14 @@ func (c *Client) call(ctx context.Context, req Request, onDelta func(Delta)) (Re
 		return out, redact(err, key)
 	}
 	return out, nil
+}
+
+// OneModel reports whether both roles resolve to the same model id, so
+// that handing a turn from one to the other would only pay for it twice.
+func (c *Client) OneModel() bool {
+	s, _ := c.modelFor(RoleSimple)
+	x, _ := c.modelFor(RoleComplex)
+	return s == x
 }
 
 func (c *Client) modelFor(role string) (string, error) {

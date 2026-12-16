@@ -9,6 +9,11 @@
 //	*          every element of an array, every member of an object
 //	[k=v]      keep array elements (or the object itself) whose member k
 //	           reads as v; "accounts[k=v]" is short for "accounts.[k=v]"
+//	[k!=v]     keep the objects [k=v] would drop: member k reads as
+//	           something else, or is absent
+//
+// Filters chain: "runs[status=completed][conclusion!=success]" is
+// "runs.[status=completed].[conclusion!=success]", every one must hold.
 //
 // Evaluation fans out: each segment maps every current node to zero or
 // more nodes. A node a segment does not fit is dropped, not an error;
@@ -38,6 +43,7 @@ type step struct {
 	isIdx  bool
 	value  string // stepFilter: the text it must read as
 	number *float64
+	not    bool // stepFilter: keep what does not read as value
 }
 
 type path []step
@@ -65,18 +71,38 @@ func parsePath(expr string) (path, error) {
 	segs = append(segs, expr[start:])
 	var p path
 	for i, s := range segs {
-		// "name[k=v]" is sugar for "name.[k=v]".
-		if j := strings.IndexByte(s, '['); j > 0 && strings.HasSuffix(s, "]") {
-			p = append(p, step{kind: stepKey, key: s[:j]})
-			s = s[j:]
+		// "name[k=v][j=w]" is sugar for "name.[k=v].[j=w]".
+		parts := []string{s}
+		if j := strings.IndexByte(s, '['); j >= 0 && strings.HasSuffix(s, "]") {
+			parts = nil
+			if j > 0 {
+				parts = append(parts, s[:j])
+			}
+			parts = append(parts, filters(s[j:])...)
 		}
-		st, err := parseStep(s)
-		if err != nil {
-			return nil, fmt.Errorf("path %q: segment %d: %w", expr, i+1, err)
+		for _, part := range parts {
+			st, err := parseStep(part)
+			if err != nil {
+				return nil, fmt.Errorf("path %q: segment %d: %w", expr, i+1, err)
+			}
+			p = append(p, st)
 		}
-		p = append(p, st)
 	}
 	return p, nil
+}
+
+// filters splits "[a=1][b!=2]" into "[a=1]" and "[b!=2]". A piece that
+// is not one bracketed filter is kept whole for parseStep to refuse.
+func filters(s string) []string {
+	var out []string
+	for s != "" {
+		end := strings.Index(s, "][")
+		if end < 0 {
+			return append(out, s)
+		}
+		out, s = append(out, s[:end+1]), s[end+1:]
+	}
+	return out
 }
 
 func parseStep(s string) (step, error) {
@@ -88,10 +114,12 @@ func parseStep(s string) (step, error) {
 	case strings.HasPrefix(s, "["):
 		inner, ok := strings.CutSuffix(s[1:], "]")
 		k, v, eq := strings.Cut(inner, "=")
-		if !ok || !eq || k == "" {
-			return step{}, fmt.Errorf("want [key=value]")
+		not := strings.HasSuffix(k, "!")
+		k = strings.TrimSuffix(k, "!")
+		if !ok || !eq || k == "" || strings.ContainsAny(inner, "[]") {
+			return step{}, fmt.Errorf("want [key=value] or [key!=value]")
 		}
-		st := step{kind: stepFilter, key: k, value: v}
+		st := step{kind: stepFilter, key: k, value: v, not: not}
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			st.number = &f
 		}
@@ -173,12 +201,17 @@ func (st step) apply(n any) []any {
 }
 
 // keeps reports whether n is an object whose member st.key reads as
-// st.value: the same text, or the same number.
+// st.value (the same text, or the same number) — or, for [k!=v], an
+// object whose member does not. A non-object is never kept.
 func (st step) keeps(n any) bool {
 	o, ok := n.(map[string]any)
 	if !ok {
 		return false
 	}
+	return st.matches(o) != st.not
+}
+
+func (st step) matches(o map[string]any) bool {
 	m, ok := o[st.key]
 	if !ok {
 		return false

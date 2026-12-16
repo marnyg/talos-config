@@ -2,9 +2,10 @@
 // at the parent actor (sap's agent/parent, in-cluster
 // http://sap-parent.sap.svc) with a prompt the grant spells out.
 //
-// The prompt is the grant's template with a handful of the loop's
-// values filled in — never a record a sensor read (invariant 6): the
-// session runs a hosted model. The credential is the NAME of a mounted
+// A loop's grant gives a template with a handful of the loop's values
+// filled in — never a record a sensor read (invariant 6): the session
+// runs a hosted model. An agent on demand (agent.once) gives the prompt
+// the owner approved on a card, sent verbatim. The credential is the NAME of a mounted
 // secret (invariant 4); its value appears only in the request header.
 package agent
 
@@ -120,8 +121,12 @@ func (e *Effector) Do(ctx context.Context, req effector.Request, s model.Secrets
 		return effector.Result{}, fmt.Errorf("agent: secret %q: not mounted or empty", name)
 	}
 
+	prompt := p["prompt"]
+	if !req.Verbatim {
+		prompt = Prompt(prompt, req) // a loop's grant: a template
+	}
 	body, err := json.Marshal(taskRequest{
-		Prompt: Prompt(p["prompt"], req),
+		Prompt: prompt,
 		Repo:   p["repo"],
 		Ref:    p["ref"],
 		Branch: p["branch"],

@@ -167,3 +167,25 @@ func TestErrors(t *testing.T) {
 		check(t, err, "submit session")
 	})
 }
+
+// An agent on demand: the owner approved this exact text on a card, so
+// it is sent as it stands, braces and all.
+func TestVerbatimPromptIsSentAsApproved(t *testing.T) {
+	const approved = "Rename {title} to {value} in the README; leave {x} alone."
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":"s-1","status":"queued"}`))
+	}))
+	defer srv.Close()
+	req := request(map[string]string{"prompt": approved, "repo": "mar/talos-config"})
+	req.Verbatim = true
+	if _, err := New(srv.URL, "").Do(context.Background(), req, secrets{DefaultSecret: token}); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"prompt":"Rename {title} to {value} in the README; leave {x} alone.","repo":"mar/talos-config"}`; got != want {
+		t.Errorf("body\n got %s\nwant %s", got, want)
+	}
+}

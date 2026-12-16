@@ -201,6 +201,26 @@ func TestModelsAllowed(t *testing.T) {
 	}
 }
 
+// The gate is asked before every model call, so it must not reach the
+// network: it reads only the store, even when the tokens sensor is due
+// (a tick reads it; the gate never does).
+func TestModelsAllowedNeverReadsASensor(t *testing.T) {
+	ctx := context.Background()
+	tok := loop("tokens", 1, 2)
+	tok.Domain, tok.Budget = model.Self, true
+	r := newRig(t, tok)
+	r.set("tokens", 0.5)
+	r.tick(0)
+	before := r.sens.reads
+	// An hour on, the per-minute sensor is long due.
+	if !r.eng.ModelsAllowed(ctx, t0.Add(time.Hour)) {
+		t.Fatal("tokens in band: refused")
+	}
+	if n := r.sens.reads - before; n != 0 {
+		t.Fatalf("the gate read a sensor %d times", n)
+	}
+}
+
 // R13: a change of shadow, either way, drops approved acts not yet
 // done and expires the loop's undecided act-once questions at the next
 // tick.

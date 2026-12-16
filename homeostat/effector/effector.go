@@ -30,6 +30,11 @@ type Request struct {
 	// Act is the seq of the acted event, appended before this call, for
 	// callbacks (a notification's "done" button names it).
 	Act int64
+	// Verbatim says the grant's params are text the owner approved
+	// exactly as it stands (an agent.once on a card): an effector sends
+	// it unchanged and fills no placeholder. Only the engine sets it;
+	// no ledger field reaches it.
+	Verbatim bool
 }
 
 // Result is what the act made.

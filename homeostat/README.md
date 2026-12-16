@@ -41,14 +41,14 @@ The design is in [`docs/desired-state/`](docs/desired-state/): the invariants, t
 | `-group` | `admins` | the group the bridge must place a writer in |
 | `-openrouter` | `https://openrouter.ai/api/v1` | the model API (OpenAI-compatible) |
 | `-model-simple` | `deepseek/deepseek-v4.1-flash-1214` | model id for the simple role |
-| `-model-complex` | `anthropic/claude-fable-5.2` | model id for the complex role |
+| `-model-complex` | `deepseek/deepseek-v4.1-flash-1214` | model id for the complex role; when it equals `-model-simple` the chat offers no hand-off |
 | `-chat` | `true` | serve `/chat/…` and show the chat panel on every page |
 | `-adapt` | `true` | run the adapt level hourly: tune drift rates and grant effects within caps, propose the rest (invariant 3) |
 | `-lat`, `-lon` | `0`, `0` | seed: where the snow forecast is for (0,0 means it is not offered) |
 | `-account` | empty | seed: the bank account the cash buffer is, as finance-read names it (empty means it is not offered) |
 | `-vacuum` | empty | seed: the robot vacuum's Home Assistant entity id, `vacuum.<name>` (empty means the `floors` loop is not offered) |
 | `-repo` | `marnyg/talos-config` | seed: the code domain's GitHub repository, `owner/name`, read without a token (empty means `main-deployable` and `lock-age` are not offered) |
-| `-forge-repo` | `mar/talos-config` | seed: the same repository as the parent's forge (Forgejo) names it, `owner/name`: what an agent session clones and opens its PR on (empty means the code loops are not offered) |
+| `-forge-repo` | `mar/talos-config` | seed: the same repository as the parent's forge (Forgejo) names it, `owner/name`: what an agent session clones and opens its PR on (empty means the code loops are not offered); also the one repository the chat may draft a `spawn-agent` card for (empty means unchecked) |
 
 No flag makes a person without the bridge. `authz.Bridge` is the only non-test way to make a Human (invariant 2).
 
@@ -65,6 +65,8 @@ The Secret `homeostat-secrets` is mounted at `-secrets`. Each key is a file, and
 | `ha-token` | a Home Assistant long-lived access token (profile → Security): the `ha-since` sensor and the `ha-service` effector, which may call only `vacuum.start`/`return_to_base`/`pause`/`stop`, `light.turn_on`/`turn_off` and `switch.turn_on`/`turn_off` (the list is code): `floors` |
 
 Adding a key widens what the homeostat can touch. That is a git change and is reviewed like one.
+
+The `tokens` budget reads the OpenRouter key's daily usage (`/key`, `data.usage_daily`), and that key is shared with its other users, so the budget counts their spend as well as the homeostat's: a busy day elsewhere can breach it and stop the chat. The homeostat's own spend is what it meters into the ledger on every model call; the internal sensor's `usd` metric sums that, and a loop that should judge only the homeostat binds to it instead.
 
 ## First deploy
 

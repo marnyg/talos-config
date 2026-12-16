@@ -122,6 +122,13 @@ func TestPaths(t *testing.T) {
 		{"finance-balances.json", P{"path": "-1.balance"}, 18250.5},
 		{"finance-balances.json", P{"path": "[account=Brukskonto].available", "reduce": "min"}, 5310.9},
 		{"finance-balances.json", P{"path": "[account=nobody].balance", "reduce": "count"}, 0},
+		// [k!=v] keeps what [k=v] drops, an absent member included; filters chain.
+		{"finance-balances.json", P{"path": "[account!=Buffer].balance", "reduce": "count"}, 3},
+		{"finance-balances.json", P{"path": "[account=Brukskonto][available!=5900].balance", "reduce": "sum"}, 13431.3},
+		{"finance-balances.json", P{"path": "*.[account!=Buffer][balance!=8120.4]", "reduce": "count"}, 2},
+		{"finance-balances.json", P{"path": "[available!=null]", "reduce": "count"}, 5},
+		{"finance-balances.json", P{"path": "[nothing!=x]", "reduce": "count"}, 6},
+		{"finance-balances.json", P{"path": "[account=Buffer][account!=Buffer]", "reduce": "count"}, 0},
 		{"finance-balances.json", P{"path": "[account=nobody].balance", "empty": "-1"}, -1},
 		// tail keeps the last N matches; limit the first N.
 		{"finance-balances.json", P{"path": "*.balance", "tail": "2", "reduce": "sum"}, 23561.4},
@@ -192,6 +199,8 @@ func TestErrors(t *testing.T) {
 		{P{"path": "data.usage", "empty": "none"}, `empty "none"`},
 		{P{"path": "data..usage"}, "segment 2: empty"},
 		{P{"path": "[usage]"}, "want [key=value]"},
+		{P{"path": "[!=x]"}, "want [key=value]"},
+		{P{"path": "data[a=1]b[c=2]"}, "want [key=value]"},
 		{P{"path": "data=usage"}, "stray"},
 	}
 	for _, c := range cases {

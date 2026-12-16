@@ -54,7 +54,7 @@ var Doc = model.KindDoc{
 		"url":        "what to GET (required)",
 		"secret":     "NAME of a mounted secret, sent as a bearer token to that host only",
 		"user_agent": "User-Agent header (met.no requires one)",
-		"path":       "which values: dot-separated keys, * for every element, [key=value] to filter, N or -N to index; empty is the whole document",
+		"path":       "which values: dot-separated keys, * for every element, [key=value] or [key!=value] to filter (they chain: a[x=1][y!=2]), N or -N to index; empty is the whole document",
 		"minus":      "a second path into the same document, subtracted before scale",
 		"limit":      "keep the first N matches",
 		"tail":       "keep the last N matches (not with limit)",

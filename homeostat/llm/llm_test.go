@@ -440,3 +440,21 @@ func TestUnknownRole(t *testing.T) {
 }
 
 func near(a, b float64) bool { d := a - b; return d < 1e-12 && d > -1e-12 }
+
+func TestOneModel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		roles Roles
+		want  bool
+	}{
+		{"defaults are one model", Roles{}, true},
+		{"same id named twice", Roles{Simple: "a/x", Complex: "a/x"}, true},
+		{"two ids", Roles{Simple: "a/x", Complex: "b/y"}, false},
+		{"one id against the default", Roles{Complex: "b/y"}, false},
+	} {
+		c := &Client{Roles: tc.roles}
+		if got := c.OneModel(); got != tc.want {
+			t.Errorf("%s: OneModel() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

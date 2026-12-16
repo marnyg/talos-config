@@ -11,11 +11,11 @@
 {{if not .Retired}}<section class="controls">
   <h2>Controls</h2>
   <div class="actions">
-    <form method="post" action="/loops/{{.ID}}/shadow">
+    {{if .CanAct}}<form method="post" action="/loops/{{.ID}}/shadow">
       <input type="hidden" name="back" value="/loops/{{.ID}}">
       {{if .Shadow}}<input type="hidden" name="on" value="0"><button class="primary" data-confirm="Take {{.ID}} out of shadow? It starts acting on its grants.">Take out of shadow</button>
       {{else}}<input type="hidden" name="on" value="1"><button>Put in shadow</button>{{end}}
-    </form>
+    </form>{{end}}
     <form method="post" action="/loops/{{.ID}}/pause">
       <input type="hidden" name="back" value="/loops/{{.ID}}">
       {{if .Paused}}<input type="hidden" name="on" value="0"><button>Resume</button>

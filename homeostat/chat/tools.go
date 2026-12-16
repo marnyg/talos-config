@@ -34,7 +34,9 @@ type tool struct {
 const handToComplex = "hand_to_complex"
 
 // toolsFor is the tool set of a role: the complex model gets no
-// hand-off, so a turn hands off at most once.
+// hand-off, so a turn hands off at most once; nor does anyone when both
+// roles are one model, where a hand-off would restart the turn on the
+// same model and pay for it twice.
 func (c *Chat) toolsFor(role string) map[string]tool {
 	ts := map[string]tool{
 		"list_loops": {
@@ -65,7 +67,7 @@ func (c *Chat) toolsFor(role string) map[string]tool {
 			run:  (*turn).listBudgets,
 		},
 		"list_capabilities": {
-			spec: llm.ToolSpec{Name: "list_capabilities", Description: "What a loop can bind to: the sensor kinds and effector kinds built into this deployment, with their params, and the NAMES of the mounted secrets a param may name. Nothing else exists."},
+			spec: llm.ToolSpec{Name: "list_capabilities", Description: "What a loop can bind to: the sensor kinds and effector kinds built into this deployment, with their params, and the NAMES of the mounted secrets a param may name; and the repositories an agent can be opened on (agent_repos), as the forge names them. Nothing else exists."},
 			run:  (*turn).listCapabilities,
 		},
 		"propose": {
@@ -81,7 +83,7 @@ func (c *Chat) toolsFor(role string) map[string]tool {
 			run: (*turn).propose,
 		},
 	}
-	if role == llm.RoleSimple {
+	if role == llm.RoleSimple && !c.llm.OneModel() {
 		ts[handToComplex] = tool{
 			spec: llm.ToolSpec{Name: handToComplex, Description: "Hand this turn to the stronger model. Use it for drafting or changing a loop and for diagnosing; call it before any other tool.",
 				Parameters: json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string","description":"why, in a few words"}},"required":["reason"]}`)},
@@ -435,7 +437,8 @@ func (t *turn) listCapabilities(json.RawMessage) (string, string) {
 		Sensors   []Kind   `json:"sensor_kinds"`
 		Effectors []Kind   `json:"effector_kinds"`
 		Secrets   []string `json:"secret_names"`
-	}{t.c.sensorKinds(), t.c.kinds.Effectors, t.c.secretNames()}), "read what loops can bind to"
+		Repos     []string `json:"agent_repos,omitempty"`
+	}{t.c.sensorKinds(), t.c.kinds.Effectors, t.c.secretNames(), t.c.repos}), "read what loops can bind to"
 }
 
 func (t *turn) handOff(raw json.RawMessage) (string, string) {

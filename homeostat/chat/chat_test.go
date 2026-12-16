@@ -781,3 +781,19 @@ func exprString(fset *token.FileSet, e ast.Expr) string {
 	}
 	return string(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset])
 }
+
+func TestOneModelOffersNoHandOff(t *testing.T) {
+	r := newRig(t, step{text: "Everything is in band."})
+	r.chat.llm.Roles = llm.Roles{Simple: simpleID, Complex: simpleID}
+	r.send("how are things?")
+	reqs := r.model.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("model calls: %d, want 1", len(reqs))
+	}
+	if slices.Contains(reqs[0].toolNames(), handToComplex) {
+		t.Errorf("one model was offered %s: %v", handToComplex, reqs[0].toolNames())
+	}
+	if sys := reqs[0].Messages[0].Content; strings.Contains(sys, handToComplex) || strings.Contains(sys, "stronger model") {
+		t.Errorf("one model's system prompt speaks of handing off:\n%s", sys)
+	}
+}
