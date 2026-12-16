@@ -24,7 +24,7 @@ func TestFlagDefaults(t *testing.T) {
 	for _, tc := range []struct{ name, got, want string }{
 		{"secrets", c.secrets, "/var/run/homeostat/secrets"},
 		{"model-simple", c.modelSimple, "deepseek/deepseek-v4.1-flash-1214"},
-		{"model-complex", c.modelComplex, "anthropic/claude-fable-5.2"},
+		{"model-complex", c.modelComplex, "deepseek/deepseek-v4.1-flash-1214"},
 		{"group", c.group, "admins"},
 		{"tick", c.tick.String(), time.Minute.String()},
 		{"openrouter", c.openrouter, "https://openrouter.ai/api/v1"},
