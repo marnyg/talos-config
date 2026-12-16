@@ -67,6 +67,15 @@
 - The token's days left is itself a loop now: `seed-parent-token`
   (7a9c410), offered and waiting for the owner. Epic `geon`'s built
   beads are closed (2026-12-16); `geon.18` stays open.
+- **The first agent session through the homeostat failed at its
+  clone** (2026-12-16, the owner's lock-age test): the loop sent
+  GitHub's name `marnyg/talos-config`; the forge has
+  `mar/talos-config`. Fixed in the seed (`-forge-repo`, 97d5db8), but
+  the two live loops keep the old name until the owner edits their
+  agent grant's `repo`. Not yet known: whether the forge bot may push
+  to `mar/talos-config` (it has only ever worked on `agents/scratch`
+  and `mar/advent_of_code`). The chat's spawn-agent has the same trap:
+  nothing tells the model the forge's names.
 - The `tokens` budget reads the OpenRouter key's daily usage, and the
   key is shared with Open WebUI and the sandbox agents: it sat at
   1.41 USD (out of comfort) with the homeostat's own spend under a
