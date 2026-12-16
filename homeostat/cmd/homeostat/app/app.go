@@ -188,7 +188,9 @@ func New(c Config) (*App, error) {
 		Key:     func() (string, error) { return secrets.Secret(seed.SecretOpenRouter) },
 		HTTP:    c.HTTP,
 		Roles:   llm.Roles{Simple: c.ModelSimple, Complex: c.ModelComplex},
-		// Gate reads the tokens loop, which may sense; bound it.
+		// Gate reads the tokens loop from the store only (a dry run
+		// never calls a sensor; engine's TestModelsAllowedNeverReadsASensor),
+		// so it costs no network per call. Bound it anyway: it is a query.
 		Gate: func() bool {
 			gctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
