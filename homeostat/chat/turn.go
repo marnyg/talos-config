@@ -1,5 +1,6 @@
 // One turn of the conversation: the owner's message, answered by the
-// simple model — or, after one hand-off, by the complex one — reading
+// simple model — or, after one hand-off, by the complex one; with one
+// model for both roles there is no hand-off — reading
 // through tools, streamed to the panel as server-sent events. The loop
 // is this package's rather than llm.RunTools because a hand-off ends a
 // role mid-turn and the panel shows each tool call as it happens.

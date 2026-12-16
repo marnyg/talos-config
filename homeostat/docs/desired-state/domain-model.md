@@ -155,10 +155,12 @@ write the same events.
 
 ## Models
 
-Two roles through OpenRouter: **simple**
-(`deepseek/deepseek-v4.1-flash-1214`) for answering status questions,
-wording and summaries; **complex** (`anthropic/claude-fable-5.2`) for
-drafting a loop from a conversation and for diagnosing. Both read
+Two roles through OpenRouter: **simple** for answering status
+questions, wording and summaries; **complex** for drafting a loop from
+a conversation and for diagnosing. Each role is one model id; both are
+`deepseek/deepseek-v4.1-flash-1214` since 2026-12-16 (owner). With one
+id for both, the chat has no hand-off: a turn is answered by the one
+model. Two different ids bring the hand-off back. Both read
 through tools over estimates, observation values and the ledger; the
 only writing tool is `propose`. Every call is metered into the
 `tokens` loop, and none is made while `tokens` exists and is

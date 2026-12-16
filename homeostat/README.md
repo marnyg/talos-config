@@ -41,7 +41,7 @@ The design is in [`docs/desired-state/`](docs/desired-state/): the invariants, t
 | `-group` | `admins` | the group the bridge must place a writer in |
 | `-openrouter` | `https://openrouter.ai/api/v1` | the model API (OpenAI-compatible) |
 | `-model-simple` | `deepseek/deepseek-v4.1-flash-1214` | model id for the simple role |
-| `-model-complex` | `anthropic/claude-fable-5.2` | model id for the complex role |
+| `-model-complex` | `deepseek/deepseek-v4.1-flash-1214` | model id for the complex role; when it equals `-model-simple` the chat offers no hand-off |
 | `-chat` | `true` | serve `/chat/…` and show the chat panel on every page |
 | `-adapt` | `true` | run the adapt level hourly: tune drift rates and grant effects within caps, propose the rest (invariant 3) |
 | `-lat`, `-lon` | `0`, `0` | seed: where the snow forecast is for (0,0 means it is not offered) |

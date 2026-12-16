@@ -34,7 +34,9 @@ type tool struct {
 const handToComplex = "hand_to_complex"
 
 // toolsFor is the tool set of a role: the complex model gets no
-// hand-off, so a turn hands off at most once.
+// hand-off, so a turn hands off at most once; nor does anyone when both
+// roles are one model, where a hand-off would restart the turn on the
+// same model and pay for it twice.
 func (c *Chat) toolsFor(role string) map[string]tool {
 	ts := map[string]tool{
 		"list_loops": {
@@ -81,7 +83,7 @@ func (c *Chat) toolsFor(role string) map[string]tool {
 			run: (*turn).propose,
 		},
 	}
-	if role == llm.RoleSimple {
+	if role == llm.RoleSimple && !c.llm.OneModel() {
 		ts[handToComplex] = tool{
 			spec: llm.ToolSpec{Name: handToComplex, Description: "Hand this turn to the stronger model. Use it for drafting or changing a loop and for diagnosing; call it before any other tool.",
 				Parameters: json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string","description":"why, in a few words"}},"required":["reason"]}`)},

@@ -86,9 +86,12 @@ func (c *Chat) systemPrompt(st model.State, now time.Time, role string) string {
 		fmt.Fprintf(&b, "- %s (value %d)\n", v.Text, v.Seq)
 	}
 	fmt.Fprintf(&b, "\nNow is %s.\n\n", now.In(c.loc).Format("Monday 2006-01-02 15:04 MST"))
-	if role == llm.RoleComplex {
+	switch {
+	case c.llm.OneModel():
+		// One model: no hand-off to speak of (toolsFor offers none).
+	case role == llm.RoleComplex:
 		b.WriteString(complexRole)
-	} else {
+	default:
 		b.WriteString(simpleRole)
 	}
 	return b.String()

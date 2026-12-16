@@ -121,11 +121,11 @@ decision inbox and a chat panel, at `homeostat.gw.mesh.internal`.
    itself; the Ingress gate alone is not enough, because pods reach
    the Service directly and the CNI enforces no NetworkPolicy.
 3. **Git bounds, the ledger chooses** (above).
-4. **Models propose.** Simple work (status questions, wording) goes to
-   `deepseek/deepseek-v4.1-flash-1214`, complex work (drafting a loop
-   from a conversation, diagnosing a loop) to
-   `anthropic/claude-fable-5.2`, both through OpenRouter; both ids are
-   flags. A model's only write is `propose`. Models are given derived
+4. **Models propose.** Simple work (status questions, wording) and
+   complex work (drafting a loop from a conversation, diagnosing a
+   loop) are two roles through OpenRouter, one model id per role, the
+   same one for both since 2026-12-16 (owner):
+   `deepseek/deepseek-v4.1-flash-1214`; both ids are flags. A model's only write is `propose`. Models are given derived
    values, never records.
 5. **Budgets are loops**: attention, token spend, later money.
 6. **Shadow first**: a new loop records what it would have done until
