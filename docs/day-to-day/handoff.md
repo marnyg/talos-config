@@ -64,6 +64,13 @@
   that the agent grants and agents on demand fail plainly until a
   fresh one is sealed. A durable, submit-only credential for the
   homeostat is a change in sap; not filed.
+- The token's days left is itself a loop now: `seed-parent-token`
+  (7a9c410), offered and waiting for the owner. Epic `geon`'s built
+  beads are closed (2026-12-16); `geon.18` stays open.
+- The `tokens` budget reads the OpenRouter key's daily usage, and the
+  key is shared with Open WebUI and the sandbox agents: it sat at
+  1.41 USD (out of comfort) with the homeostat's own spend under a
+  cent. The `internal` sensor's `usd` metric is the homeostat's own.
 - `floors` will read 240 h (its whole window) until Home Assistant
   has recorded a cleaning run: the vacuum was added to it today.
 - Who signs an agent's merge (`geon.18`); a nudge hour needs a
