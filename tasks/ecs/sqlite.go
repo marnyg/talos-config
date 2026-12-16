@@ -8,6 +8,14 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// timeLayout is how `at` is stored: RFC 3339 with a fixed nine
+// fractional digits. RFC3339Nano drops trailing zeros, so its text
+// does not sort in time order ("…05Z" sorts above "…05.5Z") and a
+// range or ORDER BY on `at` would be wrong. Nothing orders by `at`
+// today (replay is by seq); this keeps it from becoming a trap. Rows
+// written before 2026-12-16 are in the old form and still parse.
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
 // SQLiteLog persists the event log in one table. Components are not
 // stored — they are rebuilt from this log at boot (invariant 1).
 type SQLiteLog struct {
@@ -50,7 +58,7 @@ func (l *SQLiteLog) Append(ev Event) (int64, error) {
 	var seq int64
 	err := l.db.QueryRow(
 		`INSERT INTO events (at, system, type, entity, payload) VALUES (?, ?, ?, ?, ?) RETURNING seq`,
-		ev.At.UTC().Format(time.RFC3339Nano), ev.System, ev.Type, entity, payload,
+		ev.At.UTC().Format(timeLayout), ev.System, ev.Type, entity, payload,
 	).Scan(&seq)
 	return seq, err
 }

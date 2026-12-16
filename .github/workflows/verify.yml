@@ -16,10 +16,12 @@
 #                 that script's header), on every push/PR.
 #   vendor-hash   rebuilds each module's fixed-output vendor derivation
 #                 from scratch so a stale vendorHash fails here, not on
-#                 the next `nix build` (flake.nix caveat 3: ../protocol is
-#                 a local replace, so the hash moves with protocol/*.go
-#                 and a cached FOD hides the drift). Cheap only because
-#                 both modules carry an `overrideModAttrs` that keeps
+#                 the next `nix build`: a module's own go.mod/go.sum
+#                 and nix/default.nix move its hash, and a cached FOD
+#                 hides the drift. The matrix below is the same list as
+#                 `vendored` in .githooks/pre-push, which refuses a push
+#                 when the two differ. Cheap only because
+#                 config-server carries an `overrideModAttrs` that keeps
 #                 iroh-ffi / iroh-relay out of the vendor FOD's inputs —
 #                 without it this job spent ~12min on a cold Rust build
 #                 to reach a 7s check (run 35471088669). If you ever see

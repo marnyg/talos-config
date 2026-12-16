@@ -30,16 +30,26 @@ if [ "${SKIP_VENDOR_HASH:-0}" != "1" ]; then
   touched=""
   attrs=""  # the goModules attrs the touched inputs feed, space-separated
   pushed="" # "<local_ref> <local_sha>" per ref whose range touches an input
-  # attrs_for prints the attrs one changed path can move.
+  # The Go modules with a vendorHash (a module with no dependency has
+  # none). THE list: the attrs, the pathspecs below and the check
+  # against CI's vendor-hash matrix all come from it. A new module is
+  # one word here and one in .github/workflows/verify.yml.
+  vendored="config-server workouts tasks health homeostat"
+  # attrs_for prints the attr one changed path can move.
   attrs_for() {
-    case "$1" in
-      config-server/*) echo "config-server-bin" ;;
-      workouts/*)      echo "workouts-bin" ;;
-      tasks/*)         echo "tasks-bin" ;;
-      health/*)        echo "health-bin" ;;
-      homeostat/*)     echo "homeostat-bin" ;;
-    esac
+    for m in $vendored; do
+      case "$1" in "$m"/*) echo "$m-bin" ;; esac
+    done
   }
+  specs=""
+  for m in $vendored; do specs="$specs $m/go.* $m/nix/default.nix"; done
+  # CI keeps the same list as a matrix; refuse to let the two drift.
+  ci=$(sed -n 's/^ *attr: *\[\(.*\)\] *$/\1/p' "$repo/.github/workflows/verify.yml" | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')
+  want=$(for m in $vendored; do echo "$m-bin"; done | sort | tr '\n' ' ')
+  if [ -n "$ci" ] && [ "$ci" != "$want" ]; then
+    echo "pre-push: verify.yml's vendor-hash matrix ($ci) is not this hook's module list ($want) — make them the same (SKIP_VENDOR_HASH=1 to override)" >&2
+    exit 1
+  fi
   while read -r local_ref local_sha _remote_ref remote_sha; do
     [ -z "$local_sha" ] && continue                                           # no refs (the heredoc's blank line)
     [ "$local_sha" = "0000000000000000000000000000000000000000" ] && continue # deleting a ref
@@ -48,11 +58,11 @@ if [ "${SKIP_VENDOR_HASH:-0}" != "1" ]; then
     else
       range="$remote_sha..$local_sha"
     fi
+    # $specs holds glob pathspecs for git, not the shell: no expansion.
+    set -f
     # shellcheck disable=SC2086
-    files=$(git -C "$repo" diff --name-only $range -- \
-      'config-server/go.*' 'workouts/go.*' 'tasks/go.*' 'health/go.*' 'homeostat/go.*' \
-      'config-server/nix/default.nix' 'workouts/nix/default.nix' 'tasks/nix/default.nix' \
-      'health/nix/default.nix' 'homeostat/nix/default.nix' 2>/dev/null || true)
+    files=$(git -C "$repo" diff --name-only $range -- $specs 2>/dev/null || true)
+    set +f
     [ -n "$files" ] && touched="$touched$files
 " && pushed="$pushed$local_ref $local_sha
 "

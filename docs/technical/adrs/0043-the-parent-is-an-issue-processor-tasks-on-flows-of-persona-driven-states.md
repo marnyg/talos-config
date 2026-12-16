@@ -4,7 +4,8 @@
   backoff + model-error classification 2026-10-19 (`1a38490`); first
   real task `62a0ec24` ran framed → needs-human (clarify) → framed →
   groomed → executing (5538 events) → needs-human by steer (`kmlg`).
-  Executing-to-PR is not yet proven live.
+  Executing-to-PR was proven 2026-10-20: after decision `m3x4` (one
+  branch per task) the same task ran to `ready` with PR 10.
 - Date: 2026-10-22
 - Related: ADR-0037 (the parent is the agent backend; this grows out of
   its "session" into a "task" above it, and overrides its consequence

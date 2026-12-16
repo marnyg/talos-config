@@ -159,3 +159,48 @@ func TestSQLiteLogRoundTrip(t *testing.T) {
 		t.Errorf("event 2 = %+v", got[1])
 	}
 }
+
+// Stored timestamps sort as text in time order, and rows in the old
+// variable-width form still replay.
+func TestSQLiteTimestampsSortAsText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.db")
+	l, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	base := time.Date(2026, 12, 16, 9, 0, 5, 0, time.UTC)
+	for _, at := range []time.Time{base.Add(500 * time.Millisecond), base, base.Add(time.Second)} {
+		if _, err := l.Append(Event{At: at, System: "core", Type: "T"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A row as the app wrote it before the fixed-width layout.
+	if _, err := l.db.Exec(`INSERT INTO events (at, system, type) VALUES (?, 'core', 'Old')`, "2026-12-16T09:00:04Z"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := l.db.Query(`SELECT at FROM events WHERE type = 'T' ORDER BY at`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []time.Time
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		at, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatalf("%q does not parse: %v", s, err)
+		}
+		got = append(got, at)
+	}
+	if len(got) != 3 || !got[0].Equal(base) || !got[1].Equal(base.Add(500*time.Millisecond)) || !got[2].Equal(base.Add(time.Second)) {
+		t.Errorf("text order is not time order: %v", got)
+	}
+	n := 0
+	if err := l.Replay(func(Event) error { n++; return nil }); err != nil || n != 4 {
+		t.Errorf("replay with an old-form row: %d events, %v", n, err)
+	}
+}
