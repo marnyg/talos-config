@@ -357,7 +357,7 @@ stabilises" (`docs/technical/adrs/0052-the-protocol-lives-in-its-own-repo.md:94`
 **P1. Gate, kill criteria, dual plane, event soak, delete.** ADR-0002
 set the shape (`docs/technical/adrs/0002-nebula-mesh-replaces-wg0.md:81`),
 ADR-0016 copied it by name, "Mesh-v2 discipline"
-(`docs/technical/adrs/0016-identity-native-mesh-replaces-nebula.md:56`; the gate itself at `:117`),
+(`docs/technical/adrs/0016-identity-native-mesh-replaces-nebula.md:56`; the gate itself at `docs/technical/adrs/0016-identity-native-mesh-replaces-nebula.md:117`),
 and the exploration log records it as the lesson: "the mesh-v2 recipe
 held a second time" (`docs/day-to-day/exploration-log.md:17`). The
 soak exit is event coverage, not a calendar (`docs/mesh-v3-iroh.md:721`).
@@ -418,11 +418,11 @@ a sibling record says (second citation).
 |---|---|---|---|
 | 1 | root ADR-0018 | `Proposed`, "promote with ADR-0017 when Mesh v3 Phase 1.1 lands" (`docs/technical/adrs/0018-unseal-is-a-speak-as-delegation-to-an-ephemeral-hub-key.md:3`) | ADR-0017 was accepted 2026-09-21; the hub's Issuer is built on 0018 (`config-server/issuer/issuer.go:1`, `config-server/hubfacet.go:13`); invariant 2 already cites it as in force (`docs/desired-state/invariants.md:18`); Accepted ADR-0024 refines it |
 | 2 | root ADR-0019 | `Proposed`, same promotion clause (`docs/technical/adrs/0019-time-is-a-trust-input-iat-low-water-mark-bounds-rollback.md:3`) | the low-water mark is built (`sap:protocol/clock/mark.go:1`, `sap:protocol/actor/actor.go:353`, `sap:protocol/cert/cert.go:180`); sap's ADR index calls 0018/0019 its "founding" decisions (`sap:docs/technical/adrs/README.md:99`) |
-| 3 | root ADR-0027 | `Proposed` (`docs/technical/adrs/0027-hub-watches-gitops-liveness-over-kube-api.md:3`) | the watcher is built and its comment cites the ADR as the reason (`config-server/clusterwatch.go:5`), wired in `config-server/main.go:115`; ADR-0040 and 0041 cite it as the standing design |
-| 4 | root ADR-0036 | `Proposed — in effect` (`docs/technical/adrs/0036-the-first-agent-is-a-plain-job-with-pi-entered-through-the-kubeconfig.md:3`) | the Job exists (`k8s/apps/sandbox/agent.yaml:1`); ADR-0037 (Accepted) builds the next step on top of it |
+| 3 | root ADR-0027 | `Proposed` (`docs/technical/adrs/0027-hub-watches-gitops-liveness-over-kube-api.md:3`) | the watcher is built and its comment cites the ADR as the reason (`config-server/clusterwatch.go:5`), wired in `config-server/main.go:115`; Accepted ADR-0040 and 0041 list it as related |
+| 4 | root ADR-0036 | `Proposed — in effect` (`docs/technical/adrs/0036-the-first-agent-is-a-plain-job-with-pi-entered-through-the-kubeconfig.md:3`) | the agent manifest exists (`k8s/apps/sandbox/agent.yaml:1`, a `CronJob` at `k8s/apps/sandbox/agent.yaml:41`); Accepted ADR-0037 builds on it |
 | 5 | root ADR-0008 | status line `Accepted` (`docs/technical/adrs/0008-media-library-on-a-preserved-user-volume.md:3`) | its own banner says superseded by 0011 (`docs/technical/adrs/0008-media-library-on-a-preserved-user-volume.md:6`); ADR-0001's rule wants the status line changed (`docs/technical/adrs/0001-record-architecture-decisions.md:29`) |
 | 6 | root ADR-0022 | "Remaining: the access hook (`5gz`, now only the membership gate)" (`docs/technical/adrs/0022-self-hosted-iroh-relay-behind-hub-tls-without-qad.md:8`) | the gate is built and enforcing: `config-server/relayadmit.go:61`, `fly.toml:38` (`RELAY_GATE = "enforce"`); ADR-0051 records it (`docs/technical/adrs/0051-the-protocol-network-is-its-own-public-surface.md:10`) |
-| 7 | sap ADR-0005 | `Proposed` (`sap:docs/technical/adrs/0005-consumer-driven-runtime-additions.md:3`), mirrored in the index (`sap:docs/technical/adrs/README.md:30`) | all four additions it governs exist: `sap:protocol/actor/actor.go:280` (`Hold`), `sap:protocol/actor/multi.go:43` (`Multi`), `sap:protocol/actor/actor.go:360` (`Observe`) |
+| 7 | sap ADR-0005 | `Proposed` (`sap:docs/technical/adrs/0005-consumer-driven-runtime-additions.md:3`), mirrored in the index (`sap:docs/technical/adrs/README.md:30`) | all four additions it governs exist: `sap:protocol/actor/actor.go:280` (`Hold`), `sap:protocol/actor/multi.go:43` (`Multi`), `sap:protocol/actor/actor.go:181` (`SeqBase`), `sap:protocol/actor/actor.go:360` (`Observe`) |
 | 8 | sap ADR index, entry 0012 | "not built" (`sap:docs/technical/adrs/README.md:83`) | the ADR's own status lists the gate as built (`sap:docs/technical/adrs/0012-relay-admission-is-a-relay-chain-the-actor-presents.md:3`), and the package exists (`sap:actors/relaygate/gate.go:1`). Not deployed, per the same status |
 | 9 | goals.md, app seam | "The app-layer seam is moving … the gateway will mint a signed per-request identity token" (`docs/desired-state/goals.md:74`) | ADR-0032 is Accepted and built (`docs/technical/adrs/0032-app-seam-is-a-gateway-signed-identity-token.md:3`); the signer exists (`config-server/meshtoken/meshtoken.go:74`) and the gateway carries the token (`config-server/gateway/gateway.go:25`) |
 | 10 | goals.md, protocol | "this repo becomes a monorepo around a reusable protocol" (`docs/desired-state/goals.md:41`) | the same bullet later says the protocol is consumed from sap (`docs/desired-state/goals.md:50`); the opening clause is ADR-0020's, superseded by ADR-0052 |
@@ -441,8 +441,8 @@ sweep of path references.
 - **The two founding authority ADRs are still `Proposed`.** sap's
   ADR index treats root 0018/0019 as founding
   (`sap:docs/technical/adrs/README.md:99`), the invariants cite them,
-  and the hub is built on them. Their status lines have not been
-  touched since 2026-09-06 (`git log -1` on both).
+  and the hub is built on them. The two files last changed on
+  2026-09-05 and 2026-09-06 (`git log -1` on each).
 - **An Accepted ADR refines a Proposed one.** ADR-0024 (Accepted
   2026-09-19) "Refines: ADR-0018"
   (`docs/technical/adrs/0024-hub-actors-cut-by-key-grants-name-the-sovereign.md:21`).
