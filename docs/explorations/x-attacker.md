@@ -427,7 +427,7 @@ and a re-key of the seed.
 - **The hub and the members disagree about the epoch-0 pin.** The hub reads `policy0` from
   git (`config-server/hubseal.go:231`). A member always starts trivial
   (`config-server/nodeagent/agent.go:574`). Today the file is trivial
-  (`talos/pins/eth-0xf56863bf40a75dc3c632c17fc65aa2eb06a89406.json:3`), so they agree. A K7
+  (`talos/pins/eth-0xf56863bf40a75dc3c632c17fc65aa2eb06a89406.json:4`), so they agree. A K7
   edit makes them diverge without either side noticing.
 - **Stale comment.** `config-server/issuer/issuer.go:24` still says the `MasterMessage`
   signature serves "the nebula CA". `config-server/hubseal.go:14` records that the CA left in
