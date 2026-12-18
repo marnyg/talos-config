@@ -153,7 +153,7 @@ The concern the ADR gives Enroll (device flow, approval, replay) lives in the sh
 ## 3. Concept multiplication
 
 **F7. One actor, signing from four files.** "Only that actor signs certs"
-(`docs/desired-state/domain-model.md:210`) holds at the level of the key. The code that signs
+(`docs/desired-state/domain-model.md:211`) holds at the level of the key. The code that signs
 with hubkey is spread out:
 
 | Site | What it signs |
@@ -334,7 +334,7 @@ Each is a sketch, not a change. No code was edited.
 - Unverified behaviour claims: F5 (two-wallet outcome), F10 (the replay effect) and F12 (the
   `unauthorized` code) are from reading, not running. They are marked in the text.
 - Premature-closure phrases: I first wrote F1 as "beat and stream consents are separate
-  concerns". Re-opened: the domain model calls them one shape (`domain-model.md:603`), so it is
+  concerns". Re-opened: the domain model calls them one shape (`docs/desired-state/domain-model.md:603`), so it is
   fragmentation. F14 "only called at construction" is "in practice doesn't", so it stays a
   finding.
 - Process deviation: the skill wants each deferral to carry a tracked issue. Under the swarm
