@@ -503,7 +503,7 @@ by reading it; no Go line names the law.
    in enroll and approval (`verification/quint/enroll.qnt:21`, `verification/quint/approval.qnt:48`)
    encode `DeviceIP`/`MachineIP`. The domain model says those "went with nebula"
    (`docs/desired-state/domain-model.md:106`). Invariant 1 still says addresses derive from the name
-   or MAC (`docs/desired-state/invariants.md:31`). The nearest live analogue is the name the hub
+   or MAC (`docs/desired-state/invariants.md:30`). The nearest live analogue is the name the hub
    puts in the member cert, `machines.DNSName(mac, m)` (`config-server/nodeenroll.go:135`).
 5. **hub.qnt models a removed feature.** `overlay` (`verification/quint/hub.qnt:19`) is ADR-0014's
    policy overlay, which "went earlier (`ri3b`)" (`docs/desired-state/domain-model.md:315`). Another
