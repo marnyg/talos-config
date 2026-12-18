@@ -225,7 +225,7 @@ noted.
 | Data-plane credential | `docs/desired-state/domain-model.md:971` | 4 | 3 | 1 | |
 | Chain-on-connect | `sap:docs/desired-state/domain-model.md:297` | 0 | 27 | 2 | Shared section, zero talos use |
 | Membership profile | `sap:docs/desired-state/domain-model.md:449` | 0 | 10 | 1 | Names talos's layer; talos never says it |
-| Equivocation / Customer / Self-lapse / Conformance vector | `sap:docs/desired-state/domain-model.md:405` and on | — | 22 / 72 / 13 / 12 | 0 | Used in sap code and docs, never by another glossary entry |
+| Equivocation / Customer / Self-lapse / Conformance vector | `sap:docs/desired-state/domain-model.md:405` and on | — | 54 / 72 / 13 / 12 | 0 | Used in sap code and docs, never by another glossary entry |
 
 The first four talos rows are pure glossary entries. The words appear nowhere else in
 either repo. The concepts may be in use under other words (Longhorn states, the ArgoCD
