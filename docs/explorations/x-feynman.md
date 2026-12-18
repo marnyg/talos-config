@@ -220,7 +220,7 @@ rule is written.
   `speak-as` covering the verb; `*` (anyone) only when the chain
   carries postage; `group:<g>`, which the core cannot bind and leaves
   to the membership profile
-  (sap:protocol/cert/authorize.go:660;
+  (sap:protocol/cert/authorize.go:659;
   sap:docs/spec/02-verification.md:116).
 - **"Covers Bob."** The target test also accepts a principal Bob
   answers for through a `speak-as` *Bob holds*; one the caller presents
