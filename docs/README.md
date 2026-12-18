@@ -17,6 +17,10 @@ Structured docs for humans and agents. Layout:
   listed in `k8s/clusters/homelab/cluster.yaml` deploy (ADR-0040, one
   Application per `k8s/apps/<name>`) — nothing under `docs/` does.
   Promote with `git mv` + a line there. Rulings live on the bead's notes.
+- **`explorations/`** — Dated readings of this repo and of sap, one
+  method each (2026-12-18, epic `talos-config-8fc9`); index in
+  [`explorations/README.md`](explorations/README.md). Not maintained and
+  not authoritative: `desired-state/` and the ADRs are.
 
 See `AGENTS.md` for how agents use this tree.
 

@@ -3,7 +3,57 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-15/16): the homeostat — designed, built by a swarm, deployed in shadow (`geon`)
+## Last session (2026-12-18): twenty explorations of this repo and sap, by a swarm (`8fc9`)
+
+- **`docs/explorations/`** is new: 20 artifacts, one method and one
+  concept each (plain-language, by-hand vectors, runnable minimum,
+  mutation probing, spec-vs-code, traces, sequence diagrams, threat
+  model, failure walk, invariant audit, Quint runs, ADR history,
+  glossary diff, import graph, Hickey and Löwy lenses, a fact-check and
+  a quiz deck). Index and reading order: `docs/explorations/README.md`.
+  Read against talos-config `a82bdbe` and sap `9f064ec`; dated
+  readings, not maintained docs.
+- **Built by a swarm**: 20 fresh Opus 5.5 workers, wave 1 of 18 in two
+  batches, wave 2 of 2 over wave 1's output; one bead each under epic
+  `8fc9`, all merged `--no-ff`, none closed. Acceptance was mechanical
+  (`/tmp/swarm/check-explore.sh`: one file, the skeleton, every
+  `path:line` citation resolving). No code changed in either repo.
+- **`x-factcheck.md` checked 46 claims of the other 18 against code**:
+  35 confirmed, 7 imprecise, 4 wrong, none on an artifact's central
+  claim. Its five corrections are NOT applied to the other artifacts.
+
+### Loose threads
+
+Findings the explorations report. None is fixed, none is filed; each
+needs the owner's reading first. "Run" means a scratch test showed it,
+"read" means inferred from code.
+
+- **hub-http `GET /config` answers any `admins` member** with boot
+  tokens, recovery passphrases and control-plane secrets (run), and a
+  hubkey holder can mint such a member (read). `x-factcheck.md` J1.
+- **Only the gateway bounds an admitted connection** (`ConnMaxAge`);
+  a blocklist entry does not reach a node agent's open connection
+  (read). `x-factcheck.md` J2.
+- **A machine device-flow grant with no MAC validates for every MAC**
+  (`config-server/deviceflow/deviceflow.go:319`, pinned by a test);
+  the signed approval message names neither MAC nor UUID. `x-sequence.md`.
+- **`gitsrc` verifies the tip's signature and nothing about ancestry**
+  (an older signed tip replays), and its prune deletes the baked
+  fallback tree on the first sync (run). `x-attacker.md`, `x-secret-life.md`.
+- **`Mint` witnesses a member into the name map before the enrollment
+  nonce is redeemed** (`config-server/deviceenroll.go:244`). `x-hickey.md`.
+- **sap**: a mutant that drops the signature check on a mark-rooted
+  speak-as survives every suite (M22, run twice); 8 more real
+  survivors; envelope decode accepts 8 inputs the spec forbids (run).
+  `x-mutate.md`, `x-spec-vs-code.md`. The witness tests are in
+  `/tmp/swarm/x-mutate.work/` only.
+- **Docs behind the code**: ADR-0018/0019 still `Proposed`;
+  `invariants.md:29` (re-enrolls automatically) holds for the boot
+  token's 1 h; sap's "verbatim" glossary copy is verbatim for 3 of 12
+  terms; `approval.qnt` models no per-serve approval. Domain-model
+  deltas are listed per artifact under "Surprises".
+
+## Session before (2026-12-15/16): the homeostat — designed, built by a swarm, deployed in shadow (`geon`)
 
 - **A new personal workload: `homeostat/`**, live at
   `homeostat.gw.mesh.internal`. A regulator for household, cluster and
