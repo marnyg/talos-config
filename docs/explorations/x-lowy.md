@@ -320,14 +320,15 @@ These are candidate restructurings. None is applied here.
   (`docs/technical/adrs/0052-the-protocol-lives-in-its-own-repo.md:52`).
   The talos-side docs I read say nothing about this.
 - **The hub still uses the admission path that sap's own code moved away
-  from.** All of sap's stream receivers call `AdmitStream`. The hub's two
-  call `cert.Authorize` with a hand-built Receiver. The spec allows both.
+  from.** The sap stream receivers I found (`agent/parent`,
+  `agent/cmd/agent-spawn`) call `AdmitStream`. The hub's two call
+  `cert.Authorize` with a hand-built Receiver. The spec allows both.
   Only the hub carries the hand assembly that ADR-0013 removed elsewhere.
 - **`go.work` is not gitignored.** `AGENTS.md:18` and
   `docs/technical/adrs/0052-the-protocol-lives-in-its-own-repo.md:61`
   both say "a gitignored `go.work`". `git check-ignore -v config-server/go.work`
   matches nothing: exit 1, with no rule here or in the global excludes.
-- **`protocol` is listed in `go.mod`'s second (indirect) block.** It
+- **`protocol` is listed in `go.mod`'s third, otherwise indirect block.** It
   appears there without an `// indirect` marker (`config-server/go.mod:70`),
   even though the hub imports `protocol/cert` directly. This is cosmetic. It
   makes the direct sap dependency easy to miss when reading the first block.
