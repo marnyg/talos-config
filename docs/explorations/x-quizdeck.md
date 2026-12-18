@@ -1,5 +1,5 @@
 # Everything the 18 wave-1 artifacts cover, as a Socratic quiz deck graded 0–5
-> Method: 54 questions in six levels, each answer hidden and backed by one artifact line and by the code line that makes it true. Scope: the 18 `docs/explorations/x-*.md` of wave 1. Read against talos-config c48e31d and sap 9f064ec.
+> Method: 57 questions in six levels, each answer hidden and backed by one artifact line and by the code line that makes it true. Scope: the 18 `docs/explorations/x-*.md` of wave 1. Read against talos-config c48e31d and sap 9f064ec.
 
 ## Method
 
