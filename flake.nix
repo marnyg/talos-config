@@ -73,6 +73,9 @@
           # with excalidraw/patches on top, built with pnpm, and the stdlib
           # Go server its image runs. See excalidraw/client/nix/default.nix.
           excalidrawClient = import ./excalidraw/client/nix { inherit pkgs lib; self = self'; };
+          # The Excalidraw blob store (epic oupr): pure Go, stdlib only.
+          # See excalidraw/store/nix/default.nix.
+          excalidrawStore = import ./excalidraw/store/nix { inherit pkgs lib; self = self'; };
         in
         lib.mkMerge [
           {
@@ -107,6 +110,8 @@
             # upstream + excalidraw/patches, same-origin endpoints baked in
             # (excalidraw/client/nix/default.nix; x86_64-linux).
             packages.excalidraw-client = excalidrawClient.web;
+            # nix build .#excalidraw-store-bin — bin/excalidraw-store + the module's go test
+            packages.excalidraw-store-bin = excalidrawStore.bin;
 
             # sap's native pieces, re-exported for hand-run go builds and
             # scripts/test-iroh.sh:
@@ -498,6 +503,15 @@
               nix2container = inputs'.nix2container.packages.nix2container;
               web = excalidrawClient.web;
               server = excalidrawClient.serverStatic;
+            };
+            packages.excalidraw-store-static = excalidrawStore.static;
+            # nix build .#excalidraw-store-image — the blob store's pod image
+            # (excalidraw/store/image.nix; driver: excalidraw/store/build.sh).
+            packages.excalidraw-store-image = import ./excalidraw/store/image.nix {
+              inherit pkgs lib;
+              self = inputs.self;
+              nix2container = inputs'.nix2container.packages.nix2container;
+              excalidrawStore = excalidrawStore.static;
             };
             # The actors, network, agent-child and agent-parent images are
             # sap's (github.com/marnyg/sap: actors/build.sh,
