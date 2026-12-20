@@ -1,0 +1,40 @@
+# draw.gw.mesh.internal, behind the group gate like every other app
+# (admins, the controller's global-auth-url;
+# k8s/apps/media/ingress.yaml explains the mechanism). No auth
+# annotation here and no second gate: the stock client has no
+# accounts, and at this stage no server side to protect
+# (deployment.yaml).
+#
+# The hostname is the storage key: drawings live in the browser's
+# storage for this origin, so it stays as it is when wave 2
+# (talos-config-oupr.6) swaps the image and adds a store and a relay
+# under the same host.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: excalidraw
+  namespace: excalidraw
+  annotations:
+    # Dashboard tile; https because the editor needs a secure context
+    # (clipboard, service worker — deployment.yaml).
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: Excalidraw
+    gethomepage.dev/group: Apps
+    gethomepage.dev/icon: excalidraw.png
+    gethomepage.dev/description: whiteboard
+    gethomepage.dev/href: https://draw.gw.mesh.internal
+    gethomepage.dev/pod-selector: app=excalidraw
+    gethomepage.dev/weight: "34"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: draw.gw.mesh.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: excalidraw
+                port:
+                  number: 8080

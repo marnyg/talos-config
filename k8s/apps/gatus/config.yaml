@@ -175,6 +175,12 @@ data:
         interval: 60s
         conditions: ["[STATUS] == 200"]
         alerts: [{type: ntfy}]
+      - name: excalidraw
+        group: apps
+        url: http://excalidraw.excalidraw.svc:8080/healthz
+        interval: 60s
+        conditions: ["[STATUS] == 200"]
+        alerts: [{type: ntfy}]
       # Not "is the pod up" but "does the capturer need the owner":
       # 503 when the bank refused the refresh token, when the yearly
       # BankID login has under 14 days left, or when no run completed in

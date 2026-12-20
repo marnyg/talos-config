@@ -1,0 +1,108 @@
+# Excalidraw, stage one (talos-config-oupr.1): the published client
+# image as it ships, served as a local-only whiteboard. It is a static
+# site — nginx and 45 MB of files — so there is no server side here: a
+# drawing lives in the browser's storage for draw.gw.mesh.internal
+# (localStorage + IndexedDB) and leaves it only as a file the user
+# exports. No PVC, nothing to back up, nothing that is not in git
+# (invariant 2); losing the pod loses nothing.
+#
+# Local-only: the stock client is built to talk to excalidraw.com's
+# analytics, font CDN, share-link, collaboration and AI services. Those
+# calls are made by the browser, not the pod, so the fence is a
+# Content-Security-Policy on every response (config.yaml has the policy
+# and what was verified under it), not a NetworkPolicy.
+#
+# Wave 2 (talos-config-oupr.6) replaces the image with our own build
+# and adds a store and a relay under the same host, relaxing the policy
+# for them. The hostname stays: it is the browser's storage key, so the
+# swap keeps every drawing.
+#
+# HTTPS: the editor needs a secure context (clipboard, service worker),
+# so the name is https like Actual's (k8s/apps/actual/deployment.yaml
+# explains where TLS terminates). The wire inward is plain HTTP.
+#
+# Identity: none of its own. The group gate on the Ingress (admins) is
+# the only gate; the stock client has no accounts.
+#
+# Non-root: the image ships no USER, listens on :80 and starts through
+# an entrypoint that edits /etc/nginx/conf.d. Here it runs as the
+# image's `nginx` user (uid 101) with `nginx` as the command, skipping
+# the entrypoint, on the ConfigMap's nginx.conf in place of the image's:
+# port 8080, pid and temp paths under the /tmp emptyDir — the only
+# writable path, the root fs is read-only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: excalidraw
+  namespace: excalidraw
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: excalidraw
+  template:
+    metadata:
+      labels:
+        app: excalidraw
+      annotations:
+        # nginx reads its config once; bump with any config.yaml edit so
+        # the pod rolls.
+        excalidraw/config-rev: "1"
+    spec:
+      # A file server has no use for an API token.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: excalidraw
+          # The stock client; pinned by digest, the multi-arch index
+          # behind `latest` (built 2026-05-06) resolved on 2026-12-20.
+          image: docker.io/excalidraw/excalidraw:latest@sha256:f7ee194addd607bf831d2af0f0a34463dd4225e426cf35199ef0b12a803398e9
+          command: ["nginx", "-g", "daemon off;"]
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: excalidraw-nginx
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: excalidraw
+  namespace: excalidraw
+spec:
+  selector:
+    app: excalidraw
+  ports:
+    - port: 8080
+      targetPort: 8080
