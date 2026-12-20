@@ -148,6 +148,9 @@ spec:
           # The homeostat (epic geon): homeostat.gw.mesh.internal —
           # loops held in bands, a ledger the owner decides in.
           - {name: homeostat}
+          # Excalidraw (epic oupr): draw.gw.mesh.internal — the stock
+          # client, local-only; drawings stay in the browser.
+          - {name: excalidraw}
           - {name: nvidia-device-plugin}
           - {name: comfyui}
           - {name: nix-cache}
