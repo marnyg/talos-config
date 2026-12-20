@@ -1,14 +1,19 @@
 # draw.gw.mesh.internal, behind the group gate like every other app
 # (admins, the controller's global-auth-url;
-# k8s/apps/media/ingress.yaml explains the mechanism). No auth
-# annotation here and no second gate: the stock client has no
-# accounts, and at this stage no server side to protect
-# (deployment.yaml).
+# k8s/apps/media/ingress.yaml explains the mechanism). All three paths
+# carry the gate: the store and the relay have no auth of their own, and
+# the gateway-signed token rides every request the browser makes,
+# WebSocket upgrades included.
 #
-# The hostname is the storage key: drawings live in the browser's
-# storage for this origin, so it stays as it is when wave 2
-# (talos-config-oupr.6) swaps the image and adds a store and a relay
-# under the same host.
+# One host, three backends (deployment.yaml says why same origin):
+#   /socket.io  the relay; WebSocket, so the read timeout keeps nginx
+#               from cutting an idle socket every 60 s (Vaultwarden's
+#               pattern). Both hops in front of nginx forward the Upgrade.
+#   /api/v2     the store; the body cap sits above its own 50 MiB.
+#   /           the client.
+#
+# The hostname is the storage key: unshared drawings live in the
+# browser's storage for this origin. Do not rename it.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -16,7 +21,7 @@ metadata:
   namespace: excalidraw
   annotations:
     # Dashboard tile; https because the editor needs a secure context
-    # (clipboard, service worker — deployment.yaml).
+    # (deployment.yaml).
     gethomepage.dev/enabled: "true"
     gethomepage.dev/name: Excalidraw
     gethomepage.dev/group: Apps
@@ -25,12 +30,29 @@ metadata:
     gethomepage.dev/href: https://draw.gw.mesh.internal
     gethomepage.dev/pod-selector: app=excalidraw
     gethomepage.dev/weight: "34"
+    nginx.ingress.kubernetes.io/proxy-body-size: 64m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
 spec:
   ingressClassName: nginx
   rules:
     - host: draw.gw.mesh.internal
       http:
         paths:
+          - path: /socket.io
+            pathType: Prefix
+            backend:
+              service:
+                name: excalidraw-relay
+                port:
+                  number: 8080
+          - path: /api/v2
+            pathType: Prefix
+            backend:
+              service:
+                name: excalidraw-store
+                port:
+                  number: 8080
           - path: /
             pathType: Prefix
             backend:

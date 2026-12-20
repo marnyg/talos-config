@@ -1,35 +1,40 @@
-# Excalidraw, stage one (talos-config-oupr.1): the published client
-# image as it ships, served as a local-only whiteboard. It is a static
-# site — nginx and 45 MB of files — so there is no server side here: a
-# drawing lives in the browser's storage for draw.gw.mesh.internal
-# (localStorage + IndexedDB) and leaves it only as a file the user
-# exports. No PVC, nothing to back up, nothing that is not in git
-# (invariant 2); losing the pod loses nothing.
+# Excalidraw at draw.gw.mesh.internal (epic talos-config-oupr): our own
+# build of the upstream client, the store behind its share links and
+# rooms, and the collaboration relay, all on one origin. The Ingress
+# routes by path (ingress.yaml): / client, /api/v2 store, /socket.io
+# relay. Same origin is the design, not a convenience: the client's
+# Content-Security-Policy allows 'self' and nothing else, which is what
+# keeps the page from talking to excalidraw.com (excalidraw/client).
 #
-# Local-only: the stock client is built to talk to excalidraw.com's
-# analytics, font CDN, share-link, collaboration and AI services. Those
-# calls are made by the browser, not the pod, so the fence is a
-# Content-Security-Policy on every response (config.yaml has the policy
-# and what was verified under it), not a NetworkPolicy.
+# Three pods, three jobs:
+#   client  static web root + the stdlib Go server that sets the
+#           policy and cache headers (excalidraw/client: upstream at a
+#           pinned commit + excalidraw/patches). Stateless.
+#   store   opaque blobs on a volume: share-link scenes, collaboration
+#           rooms, their images (excalidraw/store). Every payload is
+#           encrypted in the browser with a key that lives in the URL
+#           fragment; the store never sees one, and an id is a
+#           capability — there is no listing.
+#   relay   the official excalidraw-room socket.io server, unmodified:
+#           forwards encrypted messages between the members of a room,
+#           holds nothing.
 #
-# Wave 2 (talos-config-oupr.6) replaces the image with our own build
-# and adds a store and a relay under the same host, relaxing the policy
-# for them. The hostname stays: it is the browser's storage key, so the
-# swap keeps every drawing.
-#
-# HTTPS: the editor needs a secure context (clipboard, service worker),
-# so the name is https like Actual's (k8s/apps/actual/deployment.yaml
-# explains where TLS terminates). The wire inward is plain HTTP.
+# State: the store's volume is data plane (invariant 2's exception) —
+# workload payload, nothing the control plane depends on. It is on
+# longhorn-encrypted, so it is in the nightly backup group. Losing it
+# loses share links and the server copy of rooms; every member of a
+# room keeps its own copy and re-saves it on the next change. A
+# drawing that was never shared lives only in the browser's storage for
+# this origin — the hostname is its storage key, so it stays.
 #
 # Identity: none of its own. The group gate on the Ingress (admins) is
-# the only gate; the stock client has no accounts.
+# the only gate for all three paths; reachability is the authorization,
+# the URL fragment is the key.
 #
-# Non-root: the image ships no USER, listens on :80 and starts through
-# an entrypoint that edits /etc/nginx/conf.d. Here it runs as the
-# image's `nginx` user (uid 101) with `nginx` as the command, skipping
-# the entrypoint, on the ConfigMap's nginx.conf in place of the image's:
-# port 8080, pid and temp paths under the /tmp emptyDir — the only
-# writable path, the root fs is read-only.
+# HTTPS: the editor needs a secure context (Web Crypto for the room and
+# link encryption, clipboard, service worker), so the name is https like
+# Actual's (k8s/apps/actual/deployment.yaml explains where TLS
+# terminates). The wire inward is plain HTTP.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,25 +49,20 @@ spec:
     metadata:
       labels:
         app: excalidraw
-      annotations:
-        # nginx reads its config once; bump with any config.yaml edit so
-        # the pod rolls.
-        excalidraw/config-rev: "1"
     spec:
-      # A file server has no use for an API token.
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 101
-        runAsGroup: 101
+        runAsUser: 65534
+        runAsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: excalidraw
-          # The stock client; pinned by digest, the multi-arch index
-          # behind `latest` (built 2026-05-06) resolved on 2026-12-20.
-          image: docker.io/excalidraw/excalidraw:latest@sha256:f7ee194addd607bf831d2af0f0a34463dd4225e426cf35199ef0b12a803398e9
-          command: ["nginx", "-g", "daemon off;"]
+        - name: client
+          # excalidraw/client/build.sh at 35560b5 (upstream 9743fa5 +
+          # patches 0000 no-phone-home, 0001 http-storage, 0002
+          # presentation), pushed 2026-12-20.
+          image: ghcr.io/marnyg/excalidraw-client:35560b5@sha256:fdb873bd5cca762a390cb10176f0ca191d1fb0f3b393032b51f8a9fb16b94d25
           ports:
             - containerPort: 8080
           securityContext:
@@ -70,13 +70,6 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          volumeMounts:
-            - name: nginx-conf
-              mountPath: /etc/nginx/nginx.conf
-              subPath: nginx.conf
-              readOnly: true
-            - name: tmp
-              mountPath: /tmp
           readinessProbe:
             httpGet:
               path: /healthz
@@ -87,13 +80,7 @@ spec:
               cpu: 10m
               memory: 16Mi
             limits:
-              memory: 64Mi
-      volumes:
-        - name: nginx-conf
-          configMap:
-            name: excalidraw-nginx
-        - name: tmp
-          emptyDir: {}
+              memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
@@ -103,6 +90,169 @@ metadata:
 spec:
   selector:
     app: excalidraw
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: excalidraw-store
+  namespace: excalidraw
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: excalidraw-store
+  namespace: excalidraw
+spec:
+  replicas: 1
+  # RWO volume, one writer: no rolling update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: excalidraw-store
+  template:
+    metadata:
+      labels:
+        app: excalidraw-store
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: store
+          # excalidraw/store/build.sh at 35560b5, pushed 2026-12-20.
+          image: ghcr.io/marnyg/excalidraw-store:35560b5@sha256:e7e9667ef380bf61e6b95e43012dbd3b40740aaf090fc7f7dc66f69aee07569e
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/excalidraw-store
+          # Liveness only: /healthz does not touch the volume
+          # (excalidraw/store/main.go).
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              # A body is streamed to disk, never held whole.
+              memory: 128Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: excalidraw-store
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: excalidraw-store
+  namespace: excalidraw
+spec:
+  selector:
+    app: excalidraw-store
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: excalidraw-relay
+  namespace: excalidraw
+spec:
+  # One relay: members of a room must meet on the same process (the
+  # official server keeps rooms in memory, no adapter).
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: excalidraw-relay
+  template:
+    metadata:
+      labels:
+        app: excalidraw-relay
+    spec:
+      automountServiceAccountToken: false
+      # node runs as PID 1 and ignores SIGTERM; it holds nothing, so
+      # don't wait 30 s to kill it. Clients reconnect on their own.
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        # The node image's `node` user.
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: relay
+          # The official excalidraw-room (MIT), unmodified; the multi-arch
+          # tag `latest` = this amd64 image, built 2023-12-15, resolved
+          # 2026-12-20. The pinned client speaks its first message format
+          # (verified end to end, talos-config-oupr.4). Run as `node
+          # dist/index.js` rather than the image's `yarn start`: same
+          # server, no yarn cache to write.
+          image: docker.io/excalidraw/excalidraw-room:latest@sha256:2fe999f9be4379e3ee282fc45d75d84a691a6383dde33544514cc395287c7a70
+          command: ["node", "dist/index.js"]
+          env:
+            - name: PORT
+              value: "8080"
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: excalidraw-relay
+  namespace: excalidraw
+spec:
+  selector:
+    app: excalidraw-relay
   ports:
     - port: 8080
       targetPort: 8080
