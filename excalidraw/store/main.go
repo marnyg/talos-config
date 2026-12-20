@@ -15,8 +15,8 @@
 //	GET  /healthz             200
 //
 // What it replaces — two things we will not run: excalidraw's own
-// `excalidraw-store` (a shim over Google Cloud Storage; with Firebase
-// for rooms and files, three hosted accounts for one whiteboard) and
+// `excalidraw-store` (a shim over Google Cloud Storage for scenes,
+// beside Firebase for rooms and files) and
 // `alswl/excalidraw-storage-backend` (NestJS + keyv, stale since 2023,
 // in-memory unless told otherwise). The second is where the contract
 // comes from; this is that contract and nothing else, in the shape of
@@ -32,11 +32,14 @@
 // no auth here (reachability is the Ingress's group gate, ADR-0032),
 // so there is no listing endpoint and there never will be one, and ids
 // are kept out of the log. A scene id is 16 digits from crypto/rand —
-// digits because that is what the client's share-link parser was
-// written for — and is created with link(2), so one is never handed
-// out twice nor overwritten. Room and file ids are the client's
-// ([A-Za-z0-9_-], 1..128); anything else is 400 before it gets near a
-// path, which is the whole path-traversal story.
+// digits because the inherited contract says so ("front-end only
+// support numeric id"; today's share-link parser takes
+// [a-zA-Z0-9_-]+, of which digits are the safe subset) — and is
+// created with link(2), so one is never handed out twice nor
+// overwritten. Room and file ids are the client's (10 random bytes in
+// hex; a SHA-1 in hex, or a 40-character nanoid when hashing fails:
+// all within [A-Za-z0-9_-], 1..128); anything else is 400 before it
+// gets near a path, which is the whole path-traversal story.
 //
 // Data plane (invariant 2's exception): this is workload payload on a
 // Longhorn volume and nothing the control plane depends on lives here.
@@ -105,8 +108,7 @@ func isKind(s string) bool { return s == scenes || s == rooms || s == files }
 
 // validID reports whether id is safe to use as a file name: 1..128 of
 // [A-Za-z0-9_-]. No dot and no separator, so no "..", no nesting, no
-// temp-file name. Room ids are hex, file ids are a content hash or a
-// nanoid, scene ids are ours; all fit.
+// temp-file name.
 func validID(id string) bool {
 	if len(id) == 0 || len(id) > maxIDLen {
 		return false

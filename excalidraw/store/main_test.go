@@ -175,11 +175,11 @@ func TestContract(t *testing.T) {
 	}
 
 	// Ids as the client makes them: a room id is 10 random bytes in hex,
-	// a file id a SHA-1 in hex or a nanoid ([A-Za-z0-9_-]{21}).
+	// a file id a SHA-1 in hex, or nanoid(40) when hashing fails.
 	for _, c := range []struct{ kind, id string }{
 		{"rooms", "3f9c0a7be21d4455a0b1"},
 		{"files", "da39a3ee5e6b4b0d3255bfef95601890afd80709"},
-		{"files", "V1StGXR8_Z5jdHi6B-myT"},
+		{"files", "V1StGXR8_Z5jdHi6B-myTV1StGXR8_Z5jdHi6B-m"},
 		{"rooms", strings.Repeat("a", maxIDLen)},
 	} {
 		t.Run("PUT "+c.kind, func(t *testing.T) {
@@ -736,8 +736,8 @@ func TestSceneIDs(t *testing.T) {
 		}
 	}
 	// 32000 digits, 3200 expected of each; a generator stuck on a
-	// narrow range (a lost leading zero, a short modulus) fails this by
-	// a wide margin, a fair one by ~10 sigma.
+	// narrow range (a lost leading zero, a short modulus) is far
+	// outside these bounds; a fair one is ~9 sigma inside them.
 	for d, n := range digits {
 		if n < 2700 || n > 3700 {
 			t.Errorf("digit %d appears %d times in 32000", d, n)
