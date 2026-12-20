@@ -1,0 +1,524 @@
+diff --git a/excalidraw-app/App.tsx b/excalidraw-app/App.tsx
+index 915800c..f57b42a 100644
+--- a/excalidraw-app/App.tsx
++++ b/excalidraw-app/App.tsx
+@@ -40,9 +40,7 @@ import {
+   GithubIcon,
+   XBrandIcon,
+   DiscordIcon,
+-  ExcalLogo,
+   usersIcon,
+-  exportToPlus,
+   share,
+   youtubeIcon,
+ } from "@excalidraw/excalidraw/components/icons";
+@@ -88,11 +86,9 @@ import {
+ } from "./app-jotai";
+ import {
+   FIREBASE_STORAGE_PREFIXES,
+-  isExcalidrawPlusSignedUser,
+   STORAGE_KEYS,
+   SYNC_BROWSER_TABS_TIMEOUT,
+ } from "./app_constants";
+-import { APP_ROUTES } from "./app_routes";
+ import Collab, {
+   collabAPIAtom,
+   isCollaboratingAtom,
+@@ -102,10 +98,6 @@ import Collab, {
+ import { AppFooter } from "./components/AppFooter";
+ import { AppMainMenu } from "./components/AppMainMenu";
+ import { AppWelcomeScreen } from "./components/AppWelcomeScreen";
+-import {
+-  ExportToExcalidrawPlus,
+-  exportToExcalidrawPlus,
+-} from "./components/ExportToExcalidrawPlus";
+ import { TopErrorBoundary } from "./components/TopErrorBoundary";
+ 
+ import {
+@@ -142,12 +134,10 @@ import DebugCanvas, {
+ } from "./components/DebugCanvas";
+ import { useSimulatedCollaborators } from "./debugCollaborators";
+ import { AIComponents } from "./components/AI";
+-import { ExcalidrawPlusIframeExport } from "./ExcalidrawPlusIframeExport";
+ import { fontProviders } from "./data/googleFonts";
+ 
+ import "./index.scss";
+ 
+-import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanner";
+ import { AppSidebar } from "./components/AppSidebar";
+ 
+ import type { CollabAPI } from "./collab/Collab";
+@@ -915,45 +905,6 @@ const ExcalidrawWrapper = () => {
+     );
+   }
+ 
+-  const ExcalidrawPlusCommand = {
+-    label: "Excalidraw+",
+-    category: DEFAULT_CATEGORIES.links,
+-    predicate: true,
+-    icon: <div style={{ width: 14 }}>{ExcalLogo}</div>,
+-    keywords: ["plus", "cloud", "server"],
+-    perform: () => {
+-      window.open(
+-        `${
+-          import.meta.env.VITE_APP_PLUS_LP
+-        }/plus?utm_source=excalidraw&utm_medium=app&utm_content=command_palette`,
+-        "_blank",
+-      );
+-    },
+-  };
+-  const ExcalidrawPlusAppCommand = {
+-    label: "Sign up",
+-    category: DEFAULT_CATEGORIES.links,
+-    predicate: true,
+-    icon: <div style={{ width: 14 }}>{ExcalLogo}</div>,
+-    keywords: [
+-      "excalidraw",
+-      "plus",
+-      "cloud",
+-      "server",
+-      "signin",
+-      "login",
+-      "signup",
+-    ],
+-    perform: () => {
+-      window.open(
+-        `${
+-          import.meta.env.VITE_APP_PLUS_APP
+-        }?utm_source=excalidraw&utm_medium=app&utm_content=command_palette`,
+-        "_blank",
+-      );
+-    },
+-  };
+-
+   return (
+     <div
+       style={{ height: "100%" }}
+@@ -975,30 +926,6 @@ const ExcalidrawWrapper = () => {
+             toggleTheme: true,
+             export: {
+               onExportToBackend,
+-              renderCustomUI: excalidrawAPI
+-                ? (elements, appState, files) => {
+-                    return (
+-                      <ExportToExcalidrawPlus
+-                        elements={elements}
+-                        appState={appState}
+-                        files={files}
+-                        name={excalidrawAPI.getName()}
+-                        onError={(error) => {
+-                          excalidrawAPI?.updateScene({
+-                            appState: {
+-                              errorMessage: error.message,
+-                            },
+-                          });
+-                        }}
+-                        onSuccess={() => {
+-                          excalidrawAPI.updateScene({
+-                            appState: { openDialog: null },
+-                          });
+-                        }}
+-                      />
+-                    );
+-                  }
+-                : undefined,
+             },
+           },
+         }}
+@@ -1022,15 +949,6 @@ const ExcalidrawWrapper = () => {
+       >
+         {collabAPI && isCollabAvailable && (
+           <Region area="top-right">
+-            {/* not while collaborating (the collaborator list needs the
+-                room); first to go once it doesn't fit */}
+-            {!isCollaborating && (
+-              <Region.Item collapse="hide" priority={1} mobile="hide">
+-                <ExcalidrawPlusPromoBanner
+-                  isSignedIn={isExcalidrawPlusSignedUser}
+-                />
+-              </Region.Item>
+-            )}
+             {collabError.message && (
+               <Region.Item mobile="hide">
+                 <CollabError collabError={collabError} />
+@@ -1064,22 +982,6 @@ const ExcalidrawWrapper = () => {
+         <OverwriteConfirmDialog>
+           <OverwriteConfirmDialog.Actions.ExportToImage />
+           <OverwriteConfirmDialog.Actions.SaveToDisk />
+-          {excalidrawAPI && (
+-            <OverwriteConfirmDialog.Action
+-              title={t("overwriteConfirm.action.excalidrawPlus.title")}
+-              actionLabel={t("overwriteConfirm.action.excalidrawPlus.button")}
+-              onClick={() => {
+-                exportToExcalidrawPlus(
+-                  excalidrawAPI.getSceneElements(),
+-                  excalidrawAPI.getAppState(),
+-                  excalidrawAPI.getFiles(),
+-                  excalidrawAPI.getName(),
+-                );
+-              }}
+-            >
+-              {t("overwriteConfirm.action.excalidrawPlus.description")}
+-            </OverwriteConfirmDialog.Action>
+-          )}
+         </OverwriteConfirmDialog>
+         <AppFooter onChange={() => excalidrawAPI?.refresh()} />
+         {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
+@@ -1270,32 +1172,6 @@ const ExcalidrawWrapper = () => {
+                 );
+               },
+             },
+-            ...(isExcalidrawPlusSignedUser
+-              ? [
+-                  {
+-                    ...ExcalidrawPlusAppCommand,
+-                    label: "Sign in / Go to Excalidraw+",
+-                  },
+-                ]
+-              : [ExcalidrawPlusCommand, ExcalidrawPlusAppCommand]),
+-
+-            {
+-              label: t("overwriteConfirm.action.excalidrawPlus.button"),
+-              category: DEFAULT_CATEGORIES.export,
+-              icon: exportToPlus,
+-              predicate: true,
+-              keywords: ["plus", "export", "save", "backup"],
+-              perform: () => {
+-                if (excalidrawAPI) {
+-                  exportToExcalidrawPlus(
+-                    excalidrawAPI.getSceneElements(),
+-                    excalidrawAPI.getAppState(),
+-                    excalidrawAPI.getFiles(),
+-                    excalidrawAPI.getName(),
+-                  );
+-                }
+-              },
+-            },
+             {
+               label: t("labels.installPWA"),
+               category: DEFAULT_CATEGORIES.app,
+@@ -1326,12 +1202,6 @@ const ExcalidrawWrapper = () => {
+ };
+ 
+ const ExcalidrawApp = () => {
+-  const isCloudExportWindow =
+-    window.location.pathname === APP_ROUTES.excalidrawPlusExport;
+-  if (isCloudExportWindow) {
+-    return <ExcalidrawPlusIframeExport />;
+-  }
+-
+   return (
+     <TopErrorBoundary>
+       <Provider store={appJotaiStore}>
+diff --git a/excalidraw-app/app_constants.ts b/excalidraw-app/app_constants.ts
+index 49aba47..873b1f4 100644
+--- a/excalidraw-app/app_constants.ts
++++ b/excalidraw-app/app_constants.ts
+@@ -62,11 +62,3 @@ export const STORAGE_KEYS = {
+   // do not use apart from migrations
+   __LEGACY_LOCAL_STORAGE_LIBRARY: "excalidraw-library",
+ } as const;
+-
+-export const COOKIES = {
+-  AUTH_STATE_COOKIE: "excplus-auth",
+-} as const;
+-
+-export const isExcalidrawPlusSignedUser = document.cookie.includes(
+-  COOKIES.AUTH_STATE_COOKIE,
+-);
+diff --git a/excalidraw-app/components/AppFooter.tsx b/excalidraw-app/components/AppFooter.tsx
+index 5e2cb27..0a0aba6 100644
+--- a/excalidraw-app/components/AppFooter.tsx
++++ b/excalidraw-app/components/AppFooter.tsx
+@@ -1,8 +1,6 @@
+ import { Footer } from "@excalidraw/excalidraw/index";
+ import React from "react";
+ 
+-import { isExcalidrawPlusSignedUser } from "../app_constants";
+-
+ import { DebugFooter, isVisualDebuggerEnabled } from "./DebugCanvas";
+ import { EncryptedIcon } from "./EncryptedIcon";
+ 
+@@ -18,7 +16,7 @@ export const AppFooter = React.memo(
+           }}
+         >
+           {isVisualDebuggerEnabled() && <DebugFooter onChange={onChange} />}
+-          {!isExcalidrawPlusSignedUser && <EncryptedIcon />}
++          <EncryptedIcon />
+         </div>
+       </Footer>
+     );
+diff --git a/excalidraw-app/components/AppMainMenu.tsx b/excalidraw-app/components/AppMainMenu.tsx
+index 8bfae2d..c832689 100644
+--- a/excalidraw-app/components/AppMainMenu.tsx
++++ b/excalidraw-app/components/AppMainMenu.tsx
+@@ -1,9 +1,4 @@
+-import {
+-  loginIcon,
+-  ExcalLogo,
+-  eyeIcon,
+-} from "@excalidraw/excalidraw/components/icons";
+-import { useI18n } from "@excalidraw/excalidraw/i18n";
++import { eyeIcon } from "@excalidraw/excalidraw/components/icons";
+ import { MainMenu } from "@excalidraw/excalidraw/index";
+ import React from "react";
+ 
+@@ -12,7 +7,6 @@ import { isDevEnv } from "@excalidraw/common";
+ import type { Theme } from "@excalidraw/element/types";
+ 
+ import { LanguageList } from "../app-language/LanguageList";
+-import { isExcalidrawPlusSignedUser } from "../app_constants";
+ 
+ import { saveDebugState } from "./DebugCanvas";
+ 
+@@ -23,7 +17,6 @@ export const AppMainMenu: React.FC<{
+   theme: Theme | "system";
+   refresh: () => void;
+ }> = React.memo((props) => {
+-  const { t } = useI18n();
+   return (
+     <MainMenu>
+       <MainMenu.DefaultItems.LoadScene />
+@@ -41,25 +34,7 @@ export const AppMainMenu: React.FC<{
+       <MainMenu.DefaultItems.Help />
+       <MainMenu.DefaultItems.ClearCanvas />
+       <MainMenu.Separator />
+-      <MainMenu.ItemLink
+-        icon={ExcalLogo}
+-        href={`${
+-          import.meta.env.VITE_APP_PLUS_LP
+-        }/plus?utm_source=excalidraw&utm_medium=app&utm_content=hamburger`}
+-        className=""
+-      >
+-        Excalidraw+
+-      </MainMenu.ItemLink>
+       <MainMenu.DefaultItems.Socials />
+-      <MainMenu.ItemLink
+-        icon={loginIcon}
+-        href={`${import.meta.env.VITE_APP_PLUS_APP}${
+-          isExcalidrawPlusSignedUser ? "" : "/sign-up"
+-        }?utm_source=signin&utm_medium=app&utm_content=hamburger`}
+-        className="highlighted"
+-      >
+-        {isExcalidrawPlusSignedUser ? t("labels.signIn") : t("labels.signUp")}
+-      </MainMenu.ItemLink>
+       {isDevEnv() && (
+         <MainMenu.Item
+           icon={eyeIcon}
+diff --git a/excalidraw-app/components/AppWelcomeScreen.tsx b/excalidraw-app/components/AppWelcomeScreen.tsx
+index a43b742..d207d86 100644
+--- a/excalidraw-app/components/AppWelcomeScreen.tsx
++++ b/excalidraw-app/components/AppWelcomeScreen.tsx
+@@ -1,48 +1,21 @@
+-import { loginIcon } from "@excalidraw/excalidraw/components/icons";
+-import { POINTER_EVENTS } from "@excalidraw/common";
+ import { useI18n } from "@excalidraw/excalidraw/i18n";
+ import { WelcomeScreen } from "@excalidraw/excalidraw/index";
+ import React from "react";
+ 
+-import { isExcalidrawPlusSignedUser } from "../app_constants";
+-
+ export const AppWelcomeScreen: React.FC<{
+   onCollabDialogOpen: () => any;
+   isCollabEnabled: boolean;
+ }> = React.memo((props) => {
+   const { t } = useI18n();
+-  let headingContent;
+-
+-  if (isExcalidrawPlusSignedUser) {
+-    headingContent = t("welcomeScreen.app.center_heading_plus")
+-      .split(/(Excalidraw\+)/)
+-      .map((bit, idx) => {
+-        if (bit === "Excalidraw+") {
+-          return (
+-            <a
+-              style={{ pointerEvents: POINTER_EVENTS.inheritFromUI }}
+-              href={`${
+-                import.meta.env.VITE_APP_PLUS_APP
+-              }?utm_source=excalidraw&utm_medium=app&utm_content=welcomeScreenSignedInUser`}
+-              key={idx}
+-            >
+-              Excalidraw+
+-            </a>
+-          );
+-        }
+-        return bit;
+-      });
+-  } else {
+-    headingContent = (
+-      <>
+-        {t("welcomeScreen.app.center_heading")}
+-        <br />
+-        {t("welcomeScreen.app.center_heading_line2")}
+-        <br />
+-        {t("welcomeScreen.app.center_heading_line3")}
+-      </>
+-    );
+-  }
++  const headingContent = (
++    <>
++      {t("welcomeScreen.app.center_heading")}
++      <br />
++      {t("welcomeScreen.app.center_heading_line2")}
++      <br />
++      {t("welcomeScreen.app.center_heading_line3")}
++    </>
++  );
+ 
+   return (
+     <WelcomeScreen>
+@@ -64,17 +37,6 @@ export const AppWelcomeScreen: React.FC<{
+               onSelect={() => props.onCollabDialogOpen()}
+             />
+           )}
+-          {!isExcalidrawPlusSignedUser && (
+-            <WelcomeScreen.Center.MenuItemLink
+-              href={`${
+-                import.meta.env.VITE_APP_PLUS_LP
+-              }/plus?utm_source=excalidraw&utm_medium=app&utm_content=welcomeScreenGuest`}
+-              shortcut={null}
+-              icon={loginIcon}
+-            >
+-              {t("labels.signUp")}
+-            </WelcomeScreen.Center.MenuItemLink>
+-          )}
+         </WelcomeScreen.Center.Menu>
+       </WelcomeScreen.Center>
+     </WelcomeScreen>
+diff --git a/excalidraw-app/tests/noPlus.test.tsx b/excalidraw-app/tests/noPlus.test.tsx
+new file mode 100644
+index 0000000..cb4a05b
+--- /dev/null
++++ b/excalidraw-app/tests/noPlus.test.tsx
+@@ -0,0 +1,131 @@
++import {
++  act,
++  render,
++  unmountComponent,
++  waitFor,
++} from "@excalidraw/excalidraw/tests/test-utils";
++import { vi } from "vitest";
++
++import ExcalidrawApp from "../App";
++
++const { h } = window;
++
++// what Excalidraw+ sets once signed in; upstream reads it when the app's
++// modules load, so it goes in before they are imported. It must change nothing.
++vi.hoisted(() => {
++  document.cookie = "excplus-auth=1; path=/";
++});
++
++// the app is rendered whole: nothing of it may reach out
++vi.mock("../../excalidraw-app/data/firebase.ts", () => ({
++  loadFromFirebase: async () => null,
++  saveToFirebase: () => {},
++  isSavedToFirebase: () => true,
++  loadFilesFromFirebase: async () => ({ loadedFiles: [], erroredFiles: [] }),
++  saveFilesToFirebase: async () => ({
++    savedFiles: new Map(),
++    erroredFiles: new Map(),
++  }),
++}));
++
++vi.mock("socket.io-client", () => ({
++  default: () => ({
++    close: () => {},
++    on: () => {},
++    once: () => {},
++    off: () => {},
++    emit: () => {},
++    io: {
++      reconnectionDelay: () => {},
++      randomizationFactor: () => {},
++      reconnectionDelayMax: () => {},
++    },
++  }),
++}));
++
++/** anything of Excalidraw+ left in the document: text, a link, the banner */
++const plusLeftovers = () => {
++  const found: string[] = [];
++  if (document.querySelector(".plus-banner")) {
++    found.push(".plus-banner");
++  }
++  const text = document.body.textContent ?? "";
++  for (const s of ["Excalidraw+", "Sign up", "Sign in", "14-day free trial"]) {
++    if (text.includes(s)) {
++      found.push(s);
++    }
++  }
++  document.querySelectorAll("a[href]").forEach((a) => {
++    const href = a.getAttribute("href")!;
++    // (the footer's "end-to-end encryption" blog post is not a promo)
++    const plusApp = import.meta.env.VITE_APP_PLUS_APP;
++    if (
++      /\/plus([?#]|$)|sign-up/.test(href) ||
++      (plusApp && href.startsWith(plusApp))
++    ) {
++      found.push(href);
++    }
++  });
++  return found;
++};
++
++describe("no Excalidraw+", () => {
++  afterEach(() => {
++    unmountComponent();
++  });
++
++  afterAll(() => {
++    document.cookie = "excplus-auth=; path=/; max-age=0";
++  });
++
++  it("shows no promo, menu entry, sign-up, or export card", async () => {
++    await render(<ExcalidrawApp />);
++
++    // welcome screen + top right
++    await waitFor(() =>
++      expect(document.querySelector(".welcome-screen-center")).not.toBeNull(),
++    );
++    expect(document.body.textContent).toContain(
++      "Your drawings are saved in your browser's storage.",
++    );
++    expect(document.querySelector(".collab-button")).not.toBeNull();
++    expect(plusLeftovers()).toEqual([]);
++
++    // main menu
++    act(() => {
++      h.setState({ openMenu: "canvas" });
++    });
++    await waitFor(() =>
++      expect(document.querySelector(".dropdown-menu")).not.toBeNull(),
++    );
++    expect(plusLeftovers()).toEqual([]);
++    act(() => {
++      h.setState({ openMenu: null });
++    });
++
++    // export dialog: upstream's own cards stay
++    act(() => {
++      h.setState({ openDialog: { name: "jsonExport" } });
++    });
++    await waitFor(() =>
++      expect(document.querySelector(".ExportDialog-cards")).not.toBeNull(),
++    );
++    expect(document.querySelectorAll(".ExportDialog-cards .Card").length).toBe(
++      2,
++    );
++    expect(plusLeftovers()).toEqual([]);
++    act(() => {
++      h.setState({ openDialog: null });
++    });
++
++    // command palette
++    act(() => {
++      h.setState({ openDialog: { name: "commandPalette" } });
++    });
++    await waitFor(() =>
++      expect(document.querySelector(".command-palette-dialog")).not.toBeNull(),
++    );
++    expect(document.body.textContent).toContain("Discord");
++    expect(plusLeftovers()).toEqual([]);
++  });
++});

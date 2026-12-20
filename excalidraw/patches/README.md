@@ -26,6 +26,7 @@ Applied in this order; each patch assumes the ones before it.
 | `0000-no-phone-home` | `index.html` loads nothing from another origin: no analytics script, no font CDN in front, no Google Fonts preconnect, no redirect to Excalidraw+ | `excalidraw-app/index.html` |
 | `0001-http-storage` | scenes, rooms and files go to our own store over HTTP instead of Firebase | `0001-http-storage.md` |
 | `0002-presentation` | the presenter | `0002-presentation.md` |
+| `0003-no-plus` | no Excalidraw+: no promo, menu link, sign-up, export card or sign-in cookie | `0003-no-plus.md` |
 
 A patch keeps to its files so the three can be redone independently when
 the pin moves. A new patch takes the next number; nothing lists the
