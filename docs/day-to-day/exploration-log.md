@@ -398,3 +398,15 @@ enabled by `JSON_SECRET_KEY`) does the rest; no login form ever.
   ex2.approx, int->float magic, SIMD register arrays, s8 vs u8 P made no
   difference; ldmatrix.x4 + last-tile-only masking did (3.67 -> 3.41 ms);
   Hadamard on Q/K took accuracy 4.1% -> 1.8%.
+- 2026-12-20 — Excalidraw self-hosting (`oupr`): considered the
+  community bundle `alswl/excalidraw-collaboration` — ruled out as a
+  dependency (runtime env launcher writes the web root; keyv store
+  stale since 2023, in-memory by default; unlicensed Go relay); its
+  client storage patch was ported instead. Considered pinning the latest
+  tag `v0.18.1` — ruled out: the March-2025 line, 527 commits behind
+  master and the official image. Landed on ADR-0054.
+- 2026-12-20 — Nix build of a pnpm 11 monorepo: nixpkgs' pnpm derivation
+  overrides to 11 fine, but `fetchPnpmDeps`/`pnpmConfigHook` fail with
+  it (`ERR_PNPM_CONFIG_SET_UNSUPPORTED_YAML_CONFIG_KEY`) and pnpm 11's
+  SQLite store index is not reproducible. Landed on a hand-rolled FOD
+  (`excalidraw/client/nix/default.nix`, `pnpm-index.mjs`).

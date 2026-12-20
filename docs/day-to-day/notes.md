@@ -822,3 +822,17 @@ reason, not checked.
 2026-12-15 — pi's model catalogue lags OpenRouter: `deepseek/deepseek-v4.1-flash-1214` and `anthropic/claude-mythos-5.2` were live at OpenRouter (`GET /api/v1/models`) while `pi --list-models` showed neither. Check the provider, not the catalogue, before calling a model id wrong.
 2026-12-15 — `~/.local/bin/herdr-web-browser` on the NixOS box is a dangling symlink (the plugin's `target/release` is gone); pages were checked with `firefox --headless --screenshot` instead.
 2026-12-18 — `quint` is not on PATH in a fresh agent shell here (it was in the orchestrator's by inheritance); `nix shell --offline --inputs-from . nixpkgs#quint -c …` works, as `verification/quint/check.sh` says.
+- 2026-12-20 — `git push` to `origin` (Forgejo over http) blocks
+  forever in `git-credential-libsecret` while the gnome login keyring
+  is locked — no prompt, no error. Check with `busctl --user
+  get-property org.freedesktop.secrets
+  /org/freedesktop/secrets/aliases/default
+  org.freedesktop.Secret.Collection Locked`; unlock, then push.
+- 2026-12-20 — This box has `diff.external=difft`: `git diff > x.patch`
+  writes difftastic's rendering, which `git apply` rejects. Use `git
+  diff --no-ext-diff --no-color --binary` for patch files
+  (`excalidraw/patches/README.md` says so).
+- 2026-12-20 — A new ghcr package pushed by `scripts/ghcr-push.sh` is
+  private; the cluster pulls without a secret, so a new image name needs
+  its package set public in the GitHub UI before the manifest syncs
+  (anonymous check: `curl https://ghcr.io/token?scope=repository:marnyg/<name>:pull`).

@@ -3,7 +3,45 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-18): twenty explorations of this repo and sap, by a swarm (`8fc9`)
+## Last session (2026-12-20): Excalidraw at `draw.gw.mesh.internal`, by a swarm (`oupr`)
+
+- **Built, committed, NOT live.** Our client (upstream `9743fa5` + three
+  patches), a Go blob store and the official relay on one origin
+  (`k8s/apps/excalidraw/`). Patch series under `excalidraw/patches/`
+  (0000 no phone-home, 0001 HTTP storage instead of Firebase, 0002
+  presentation mode — frames as slides); nix build in
+  `excalidraw/client/` (carries its own pnpm 11); store in
+  `excalidraw/store/`. ADR-0054 (Proposed) records why a patch series.
+- **Swarm**: five fresh workers in wave 1 (stock image, client build,
+  store, storage patch, presenter), all merged `--no-ff` and rerun; wave
+  2 (k8s) done by the orchestrator. Reports `/tmp/swarm/ex-*.md`.
+- **Verified locally end to end** with the pushed images behind one
+  origin, Chromium: room sync through the relay, reload from the store,
+  a share link with an image, nothing in the clear, no Firebase.
+
+### Loose threads
+
+- **Two owner acts before it goes live** (order matters — the
+  Deployment pulls without a secret):
+  1. GitHub → Packages → `excalidraw-client` and `excalidraw-store` →
+     visibility public (both pushed private, digests in the manifest).
+  2. Unlock the login keyring, then push: `git push origin main`
+     hung in `git-credential-libsecret` (and a 2026-12-18 push, pid
+     943993, still hangs there). `main` is ~60 commits ahead of
+     `origin`, the 2026-12-18 explorations included.
+- Stage one (the stock image, `oupr.1`) never went live; the push
+  carries stage two straight away. Same hostname, so nothing is lost.
+- Follow-ups under the epic: `oupr.7` font fallbacks, `oupr.8` relay
+  1 MB payload, `oupr.9` Excalidraw+ remnants, `oupr.10` store floor,
+  `oupr.11` `unsafe-eval` for SVG subsetting.
+
+### Suggested next steps
+
+- After the two acts: watch ArgoCD sync `platform-excalidraw`, then a
+  room between two admin devices over the real gateway (https→wss is
+  the one path not exercised locally).
+
+## Session before (2026-12-18): twenty explorations of this repo and sap, by a swarm (`8fc9`)
 
 - **`docs/explorations/`** is new: 20 artifacts, one method and one
   concept each (plain-language, by-hand vectors, runnable minimum,
