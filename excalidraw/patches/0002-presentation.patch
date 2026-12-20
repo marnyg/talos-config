@@ -1,0 +1,2711 @@
+diff --git a/excalidraw-app/components/AppSidebar.tsx b/excalidraw-app/components/AppSidebar.tsx
+index d2f2a66..426f174 100644
+--- a/excalidraw-app/components/AppSidebar.tsx
++++ b/excalidraw-app/components/AppSidebar.tsx
+@@ -6,6 +6,8 @@ import {
+ import { LinkButton } from "@excalidraw/excalidraw/components/LinkButton";
+ import { useUIAppState } from "@excalidraw/excalidraw/context/ui-appState";
+ 
++import { PresentationControls, PresentationTab } from "../presentation";
++
+ import "./AppSidebar.scss";
+ 
+ type SidebarPromoCopyProps = {
+@@ -65,7 +67,7 @@ const SidebarPromoCopy = (props: SidebarPromoCopyProps) => {
+   );
+ };
+ 
+-export const AppSidebar = () => {
++const AppSidebarTabs = () => {
+   const { theme, openSidebar } = useUIAppState();
+ 
+   return (
+@@ -106,26 +108,16 @@ export const AppSidebar = () => {
+         </div>
+       </Sidebar.Tab>
+       <Sidebar.Tab tab="presentation" className="px-3">
+-        <div className="app-sidebar-promo-container">
+-          <div
+-            className="app-sidebar-promo-image"
+-            style={{
+-              ["--image-source" as any]: `url(/sidebar-presentation-promo-${
+-                theme === THEME.DARK ? "dark" : "light"
+-              }.jpg)`,
+-              opacity: 0.7,
+-            }}
+-          />
+-          <SidebarPromoCopy text="Create presentation with Excalidraw+" />
+-          <LinkButton
+-            href={`${
+-              import.meta.env.VITE_APP_PLUS_LP
+-            }/plus?utm_source=excalidraw&utm_medium=app&utm_content=presentations_promo#excalidraw-redirect`}
+-          >
+-            Sign up now
+-          </LinkButton>
+-        </div>
++        <PresentationTab />
+       </Sidebar.Tab>
+     </DefaultSidebar>
+   );
+ };
++
++export const AppSidebar = () => (
++  <>
++    <AppSidebarTabs />
++    {/* not in the sidebar: that is closed while presenting */}
++    <PresentationControls />
++  </>
++);
+diff --git a/excalidraw-app/presentation/Presentation.scss b/excalidraw-app/presentation/Presentation.scss
+new file mode 100644
+index 0000000..ae91cd7
+--- /dev/null
++++ b/excalidraw-app/presentation/Presentation.scss
+@@ -0,0 +1,232 @@
++.excalidraw {
++  // ---------------------------------------------------------------------------
++  // the sidebar tab
++  // ---------------------------------------------------------------------------
++
++  .presentation-tab {
++    display: flex;
++    flex-direction: column;
++    gap: 0.75rem;
++    padding: 0.75rem;
++    flex: 1 1 auto;
++    min-height: 0;
++    font-size: 0.875rem;
++    color: var(--text-primary-color);
++  }
++
++  .presentation-tab__empty,
++  .presentation-tab__hint {
++    margin: 0;
++    line-height: 1.5;
++    color: var(--color-gray-60);
++  }
++
++  .presentation-tab__hint {
++    font-size: 0.75rem;
++  }
++
++  .presentation-tab__link {
++    padding: 0;
++    border: 0;
++    background: none;
++    font: inherit;
++    color: var(--color-primary);
++    cursor: pointer;
++    align-self: flex-start;
++
++    &:hover {
++      text-decoration: underline;
++    }
++  }
++
++  .presentation-tab__slides {
++    display: flex;
++    flex-direction: column;
++    gap: 0.25rem;
++    margin: 0;
++    padding: 0;
++    list-style: none;
++    overflow-y: auto;
++    min-height: 0;
++  }
++
++  .presentation-slide {
++    display: flex;
++    align-items: center;
++    gap: 0.125rem;
++    border: 1px solid var(--default-border-color);
++    border-radius: var(--border-radius-lg);
++    padding: 0 0.25rem 0 0;
++
++    &:hover {
++      background: var(--button-hover-bg);
++    }
++
++    &--selected {
++      border-color: var(--color-primary);
++      background: var(--color-surface-primary-container);
++    }
++  }
++
++  .presentation-slide__main,
++  .presentation-slide__action {
++    border: 0;
++    background: none;
++    font: inherit;
++    color: inherit;
++    cursor: pointer;
++  }
++
++  .presentation-slide__main {
++    display: flex;
++    align-items: center;
++    gap: 0.5rem;
++    flex: 1 1 auto;
++    min-width: 0;
++    padding: 0.5rem;
++    text-align: start;
++  }
++
++  .presentation-slide__index {
++    flex: 0 0 auto;
++    min-width: 1.25rem;
++    font-variant-numeric: tabular-nums;
++    color: var(--color-gray-60);
++  }
++
++  .presentation-slide__name {
++    overflow: hidden;
++    white-space: nowrap;
++    text-overflow: ellipsis;
++  }
++
++  .presentation-slide__action {
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    flex: 0 0 auto;
++    width: 1.75rem;
++    height: 1.75rem;
++    padding: 0;
++    border-radius: var(--border-radius-md);
++
++    svg {
++      width: 1rem;
++      height: 1rem;
++    }
++
++    &:hover:not(:disabled) {
++      background: var(--island-bg-color);
++      color: var(--color-primary);
++    }
++
++    &:disabled {
++      opacity: 0.3;
++      cursor: default;
++    }
++  }
++
++  // ---------------------------------------------------------------------------
++  // while presenting
++  // ---------------------------------------------------------------------------
++
++  .presentation-surround {
++    position: absolute;
++    inset: 0;
++    // over the scene, under the laser pointer's trail
++    z-index: var(--zIndex-interactiveCanvas);
++    pointer-events: none;
++    // (under the canvas colour, for a canvas that is transparent)
++    background-color: var(--default-bg-color);
++    animation: presentation-surround-in 0.2s ease-out;
++  }
++
++  @keyframes presentation-surround-in {
++    from {
++      opacity: 0;
++    }
++  }
++
++  .presentation-controls {
++    position: absolute;
++    bottom: 1rem;
++    left: 50%;
++    transform: translateX(-50%);
++    z-index: var(--zIndex-ui-top);
++    display: flex;
++    align-items: center;
++    gap: 0.125rem;
++    padding: 0.25rem;
++    border-radius: var(--border-radius-lg);
++    background: var(--island-bg-color);
++    box-shadow: var(--shadow-island);
++    color: var(--text-primary-color);
++    font-size: 0.8125rem;
++    // out of the slide's way until it is needed
++    opacity: 0.25;
++    transition: opacity 0.15s ease-out;
++
++    &:hover,
++    &:focus-within {
++      opacity: 1;
++    }
++
++    @media (hover: none) {
++      opacity: 0.6;
++    }
++  }
++
++  .presentation-controls__button,
++  .presentation-controls__position {
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    height: 2rem;
++    border: 0;
++    border-radius: var(--border-radius-md);
++    background: none;
++    font: inherit;
++    color: inherit;
++    cursor: pointer;
++
++    &:hover:not(:disabled) {
++      background: var(--button-hover-bg);
++    }
++
++    &:disabled {
++      opacity: 0.3;
++      cursor: default;
++    }
++  }
++
++  .presentation-controls__button {
++    width: 2rem;
++    padding: 0;
++
++    svg {
++      width: 1.125rem;
++      height: 1.125rem;
++    }
++
++    &--previous svg {
++      transform: rotate(180deg);
++    }
++  }
++
++  .presentation-controls__position {
++    min-width: 3.5rem;
++    padding: 0 0.5rem;
++    font-variant-numeric: tabular-nums;
++    white-space: nowrap;
++  }
++
++  // what the editor still shows in view + zen mode would sit on the slide
++  &:has(.presentation-controls) {
++    .disable-zen-mode,
++    .main-menu-trigger,
++    .scroll-back-to-content,
++    .zoom-actions {
++      display: none;
++    }
++  }
++}
+diff --git a/excalidraw-app/presentation/PresentationControls.tsx b/excalidraw-app/presentation/PresentationControls.tsx
+new file mode 100644
+index 0000000..2bd60d3
+--- /dev/null
++++ b/excalidraw-app/presentation/PresentationControls.tsx
+@@ -0,0 +1,151 @@
++import {
++  THEME,
++  applyDarkModeFilter,
++  useExcalidrawStateValue,
++} from "@excalidraw/excalidraw";
++import {
++  CloseIcon,
++  chevronRight,
++} from "@excalidraw/excalidraw/components/icons";
++import { useEffect } from "react";
++
++import { PRESENTATION_STRINGS as STRINGS } from "./strings";
++import { usePresentation } from "./usePresentation";
++
++import "./Presentation.scss";
++
++import type { MouseEvent } from "react";
++
++// a clicked button keeps the focus, and Space/Enter would then both press it
++// again and navigate
++const releaseFocus = (event: MouseEvent<HTMLButtonElement>) =>
++  event.currentTarget.blur();
++
++/**
++ * Covers what lies around the slide with the canvas colour, so that a slide
++ * narrower or lower than the screen doesn't show its neighbours beside it.
++ * A function of the editor's state alone: the box is the one the viewport is
++ * locked to, which the editor installs when a slide transition has landed
++ * (so nothing is covered while the viewport travels).
++ */
++const SlideSurround = () => {
++  const appState = useExcalidrawStateValue([
++    "scrollConstraints",
++    "scrollX",
++    "scrollY",
++    "zoom",
++    "width",
++    "height",
++    "viewBackgroundColor",
++    "theme",
++  ]);
++  const box = appState?.scrollConstraints;
++  if (!appState || !box) {
++    return null;
++  }
++
++  const zoom = appState.zoom.value;
++  const left = (box.x + appState.scrollX) * zoom;
++  const top = (box.y + appState.scrollY) * zoom;
++  const right = left + box.width * zoom;
++  const bottom = top + box.height * zoom;
++  if (
++    left <= 0 &&
++    top <= 0 &&
++    right >= appState.width &&
++    bottom >= appState.height
++  ) {
++    return null;
++  }
++
++  const color = applyDarkModeFilter(
++    appState.viewBackgroundColor,
++    appState.theme === THEME.DARK,
++  );
++  return (
++    <div
++      className="presentation-surround"
++      aria-hidden="true"
++      style={{
++        // the whole screen, with the slide cut out
++        clipPath: `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${left}px ${top}px, ${left}px ${bottom}px, ${right}px ${bottom}px, ${right}px ${top}px, ${left}px ${top}px)`,
++        backgroundImage: `linear-gradient(${color}, ${color})`,
++      }}
++    />
++  );
++};
++
++/**
++ * The small control shown over the canvas while presenting, for pointer and
++ * touch: previous, position, next, exit. Renders nothing otherwise. Mounted
++ * for as long as the editor is: a presentation ends with it.
++ */
++export const PresentationControls = () => {
++  const { controller, state } = usePresentation();
++
++  useEffect(() => controller?.stop, [controller]);
++
++  if (!controller || !state.presenting) {
++    return null;
++  }
++
++  return (
++    <>
++      <SlideSurround />
++      <div
++        className="presentation-controls"
++        role="toolbar"
++        aria-label={STRINGS.controls}
++        data-testid="presentation-controls"
++      >
++        <button
++          type="button"
++          className="presentation-controls__button presentation-controls__button--previous"
++          title={STRINGS.previous}
++          aria-label={STRINGS.previous}
++          disabled={state.index <= 0}
++          onClick={(event) => {
++            releaseFocus(event);
++            controller.previous();
++          }}
++        >
++          {chevronRight}
++        </button>
++        <button
++          type="button"
++          className="presentation-controls__position"
++          title={STRINGS.refit}
++          data-testid="presentation-position"
++          onClick={(event) => {
++            releaseFocus(event);
++            controller.refit();
++          }}
++        >
++          {STRINGS.position(state.index + 1, state.count)}
++        </button>
++        <button
++          type="button"
++          className="presentation-controls__button"
++          title={STRINGS.next}
++          aria-label={STRINGS.next}
++          disabled={state.index >= state.count - 1}
++          onClick={(event) => {
++            releaseFocus(event);
++            controller.next();
++          }}
++        >
++          {chevronRight}
++        </button>
++        <button
++          type="button"
++          className="presentation-controls__button"
++          title={STRINGS.exit}
++          aria-label={STRINGS.exit}
++          onClick={() => controller.stop()}
++        >
++          {CloseIcon}
++        </button>
++      </div>
++    </>
++  );
++};
+diff --git a/excalidraw-app/presentation/PresentationTab.tsx b/excalidraw-app/presentation/PresentationTab.tsx
+new file mode 100644
+index 0000000..566a5b6
+--- /dev/null
++++ b/excalidraw-app/presentation/PresentationTab.tsx
+@@ -0,0 +1,140 @@
++import {
++  useExcalidrawAPI,
++  useExcalidrawStateValue,
++} from "@excalidraw/excalidraw";
++import { FilledButton } from "@excalidraw/excalidraw/components/FilledButton";
++import {
++  BringForwardIcon,
++  SendBackwardIcon,
++  playerPlayIcon,
++} from "@excalidraw/excalidraw/components/icons";
++import clsx from "clsx";
++
++import { hasManualOrder } from "./slides";
++import { PRESENTATION_STRINGS as STRINGS } from "./strings";
++import { usePresentation, useSlides } from "./usePresentation";
++
++import "./Presentation.scss";
++
++/** The sidebar's presentation tab: the slide list, its order, and Present. */
++export const PresentationTab = () => {
++  const api = useExcalidrawAPI();
++  const { controller, state } = usePresentation();
++  const slides = useSlides();
++  // the order is part of the scene, and a scene in view mode is read-only
++  const readOnly = !!useExcalidrawStateValue("viewModeEnabled");
++
++  if (!api || !controller) {
++    return null;
++  }
++
++  if (!slides.length) {
++    return (
++      <div className="presentation-tab">
++        <p className="presentation-tab__empty" data-testid="presentation-empty">
++          {STRINGS.emptyBefore}
++          <button
++            type="button"
++            className="presentation-tab__link"
++            onClick={() => api.setActiveTool({ type: "frame" })}
++          >
++            {STRINGS.emptyFrameTool}
++          </button>
++          {STRINGS.emptyAfter}
++        </p>
++      </div>
++    );
++  }
++
++  const selectedIndex = slides.findIndex(
++    (slide) => slide.id === state.selectedId,
++  );
++
++  return (
++    <div className="presentation-tab">
++      <FilledButton
++        fullWidth
++        size="large"
++        icon={playerPlayIcon}
++        className="presentation-tab__present"
++        onClick={() => {
++          controller.start();
++        }}
++      >
++        {selectedIndex > 0
++          ? STRINGS.presentFrom(selectedIndex + 1)
++          : STRINGS.present}
++      </FilledButton>
++
++      <ol
++        className="presentation-tab__slides"
++        data-testid="presentation-slides"
++      >
++        {slides.map((slide, index) => (
++          <li
++            key={slide.id}
++            className={clsx("presentation-slide", {
++              "presentation-slide--selected": index === selectedIndex,
++            })}
++          >
++            <button
++              type="button"
++              className="presentation-slide__main"
++              title={STRINGS.showSlide}
++              aria-current={index === selectedIndex}
++              onClick={() => controller.select(slide.id)}
++            >
++              <span className="presentation-slide__index">{index + 1}</span>
++              <span className="presentation-slide__name">
++                {slide.name ?? STRINGS.unnamedSlide}
++              </span>
++            </button>
++            <button
++              type="button"
++              className="presentation-slide__action"
++              title={STRINGS.moveUp}
++              aria-label={STRINGS.moveUp}
++              disabled={readOnly || index === 0}
++              onClick={() => controller.move(slide.id, -1)}
++            >
++              {BringForwardIcon}
++            </button>
++            <button
++              type="button"
++              className="presentation-slide__action"
++              title={STRINGS.moveDown}
++              aria-label={STRINGS.moveDown}
++              disabled={readOnly || index === slides.length - 1}
++              onClick={() => controller.move(slide.id, 1)}
++            >
++              {SendBackwardIcon}
++            </button>
++            <button
++              type="button"
++              className="presentation-slide__action"
++              title={STRINGS.presentFromHere}
++              aria-label={STRINGS.presentFromHere}
++              onClick={() => {
++                controller.start(slide.id);
++              }}
++            >
++              {playerPlayIcon}
++            </button>
++          </li>
++        ))}
++      </ol>
++
++      <p className="presentation-tab__hint">{STRINGS.hint}</p>
++      {hasManualOrder(slides) && !readOnly && (
++        <button
++          type="button"
++          className="presentation-tab__link"
++          title={STRINGS.resetOrderHint}
++          onClick={() => controller.resetOrder()}
++        >
++          {STRINGS.resetOrder}
++        </button>
++      )}
++    </div>
++  );
++};
+diff --git a/excalidraw-app/presentation/controller.ts b/excalidraw-app/presentation/controller.ts
+new file mode 100644
+index 0000000..f1ee711
+--- /dev/null
++++ b/excalidraw-app/presentation/controller.ts
+@@ -0,0 +1,428 @@
++// Drives a presentation on one editor instance, through its public imperative
++// API only. No React here: the sidebar tab and the on-canvas controls are two
++// views of this controller (see `usePresentation.ts`).
++
++import { CaptureUpdateAction } from "@excalidraw/excalidraw";
++
++import type { ExcalidrawElement } from "@excalidraw/element/types";
++import type {
++  ExcalidrawImperativeAPI,
++  UnsubscribeCallback,
++} from "@excalidraw/excalidraw/types";
++
++import {
++  getPresentingAppState,
++  getRestoredAppState,
++  takeSnapshot,
++} from "./session";
++import {
++  applySlideOrder,
++  clearSlideOrder,
++  getNavigationCommand,
++  getOrderUpdates,
++  getSlides,
++  isSameSlideList,
++  isTypingTarget,
++  moveSlide,
++  navigate,
++} from "./slides";
++
++import type { PresentationSnapshot } from "./session";
++import type { NavigationCommand, Slide } from "./slides";
++
++/** how long the viewport takes to travel from one slide to the next, in ms */
++export const SLIDE_TRANSITION_DURATION = 450;
++
++const NO_OFFSETS = { top: 0, right: 0, bottom: 0, left: 0 };
++
++export type PresentationState = Readonly<{
++  presenting: boolean;
++  /** 0-based index of the slide on screen (meaningful while presenting) */
++  index: number;
++  /** number of slides (meaningful while presenting) */
++  count: number;
++  /** the slide picked in the tab: where "Present" starts from */
++  selectedId: string | null;
++}>;
++
++export const IDLE_PRESENTATION_STATE: PresentationState = {
++  presenting: false,
++  index: 0,
++  count: 0,
++  selectedId: null,
++};
++
++type Session = {
++  snapshot: PresentationSnapshot;
++  slides: Slide[];
++  /** id of the frame on screen: survives slides being added or reordered */
++  currentId: string;
++  /** whether we put the browser into fullscreen (and so must take it out) */
++  ownsFullscreen: boolean;
++  teardown: UnsubscribeCallback[];
++};
++
++const getSlideBounds = (slide: Slide) =>
++  [slide.x, slide.y, slide.x + slide.width, slide.y + slide.height] as const;
++
++export class PresentationController {
++  private state: PresentationState = IDLE_PRESENTATION_STATE;
++  private listeners = new Set<() => void>();
++  private session: Session | null = null;
++
++  constructor(private readonly api: ExcalidrawImperativeAPI) {}
++
++  // ---------------------------------------------------------------------------
++  // state, for the views
++  // ---------------------------------------------------------------------------
++
++  getState = (): PresentationState => this.state;
++
++  subscribe = (listener: () => void): UnsubscribeCallback => {
++    this.listeners.add(listener);
++    return () => {
++      this.listeners.delete(listener);
++    };
++  };
++
++  private setState(patch: Partial<PresentationState>) {
++    const next = { ...this.state, ...patch };
++    if (
++      next.presenting === this.state.presenting &&
++      next.index === this.state.index &&
++      next.count === this.state.count &&
++      next.selectedId === this.state.selectedId
++    ) {
++      return;
++    }
++    this.state = next;
++    for (const listener of [...this.listeners]) {
++      listener();
++    }
++  }
++
++  // ---------------------------------------------------------------------------
++  // the slide list (while editing)
++  // ---------------------------------------------------------------------------
++
++  getSlides = (): Slide[] =>
++    this.api.isDestroyed ? [] : getSlides(this.api.getSceneElements());
++
++  /** Picks a slide in the tab and brings its frame into view. */
++  select = (id: string) => {
++    const slide = this.getSlides().find((candidate) => candidate.id === id);
++    if (!slide || this.session) {
++      return;
++    }
++    this.setState({ selectedId: id });
++    this.api.setViewport({
++      target: getSlideBounds(slide),
++      fit: "contain",
++      animation: this.shouldAnimate(),
++      // keep clear of the editor's UI, the open sidebar included
++      offsets: { ui: true },
++    });
++  };
++
++  /** Moves a slide by `delta` places and stores the new order in the scene. */
++  move = (id: string, delta: number) => {
++    const slides = this.getSlides();
++    const orderedIds = moveSlide(slides, id, delta);
++    if (!orderedIds || this.session) {
++      return;
++    }
++    this.writeElements((elements) =>
++      applySlideOrder(elements, getOrderUpdates(slides, orderedIds)),
++    );
++  };
++
++  /** Forgets the stored order: slides are in reading order again. */
++  resetOrder = () => {
++    if (this.session || this.api.isDestroyed) {
++      return;
++    }
++    this.writeElements(clearSlideOrder);
++  };
++
++  private writeElements(
++    update: (
++      elements: readonly ExcalidrawElement[],
++    ) => readonly ExcalidrawElement[],
++  ) {
++    this.api.updateScene({
++      // deleted elements included: `updateScene` replaces the scene
++      elements: update(this.api.getSceneElementsIncludingDeleted()),
++      // an ordinary edit: undoable, and synced like any other change
++      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
++    });
++  }
++
++  // ---------------------------------------------------------------------------
++  // presenting
++  // ---------------------------------------------------------------------------
++
++  /**
++   * Starts presenting from the given slide, else from the one picked in the
++   * tab, else from the first.
++   * @returns whether a presentation is now running
++   */
++  start = (fromId?: string): boolean => {
++    if (this.session) {
++      return true;
++    }
++    if (this.api.isDestroyed) {
++      return false;
++    }
++    const slides = this.getSlides();
++    const startId = fromId ?? this.state.selectedId;
++    const first = slides.find((slide) => slide.id === startId) ?? slides[0];
++    if (!first) {
++      return false;
++    }
++
++    const session: Session = {
++      snapshot: takeSnapshot(this.api.getAppState()),
++      slides,
++      currentId: first.id,
++      ownsFullscreen: false,
++      teardown: [],
++    };
++    this.session = session;
++
++    this.api.updateScene({ appState: getPresentingAppState() });
++    this.fit(first, false);
++
++    // capture phase on window: before the editor's own handlers on document
++    window.addEventListener("keydown", this.onKeyDown, true);
++    document.addEventListener("fullscreenchange", this.onFullscreenChange);
++    session.teardown.push(
++      () => window.removeEventListener("keydown", this.onKeyDown, true),
++      () =>
++        document.removeEventListener(
++          "fullscreenchange",
++          this.onFullscreenChange,
++        ),
++      // the screen changed size (entering fullscreen does that): fit again
++      this.api.onStateChange(["width", "height"], () => this.refit()),
++      // view or zen mode switched off behind our back (their shortcuts, the
++      // editor's own exit button): that is leaving, too
++      this.api.onStateChange(
++        ["viewModeEnabled", "zenModeEnabled"],
++        (appState) => {
++          if (!appState.viewModeEnabled || !appState.zenModeEnabled) {
++            this.stop();
++          }
++        },
++      ),
++      // frames changed under us (a collaborator's edit): follow
++      this.api.onChange((elements) => this.syncSlides(elements)),
++    );
++
++    this.setState({
++      presenting: true,
++      index: slides.indexOf(first),
++      count: slides.length,
++    });
++    this.enterFullscreen(session);
++    return true;
++  };
++
++  /** Leaves the presentation and puts the editor back as it was. */
++  stop = () => {
++    const session = this.session;
++    if (!session) {
++      return;
++    }
++    this.session = null;
++    for (const unsubscribe of session.teardown) {
++      unsubscribe();
++    }
++
++    if (!this.api.isDestroyed) {
++      // ends a slide transition still under way and drops the slide's
++      // viewport lock, so that neither can overwrite what we restore
++      this.api.setViewport(null);
++      this.api.updateScene({ appState: getRestoredAppState(session.snapshot) });
++    }
++    if (session.ownsFullscreen && document.fullscreenElement) {
++      document.exitFullscreen?.()?.catch?.(() => {});
++    }
++    this.setState({ presenting: false });
++  };
++
++  next = () => this.run("next");
++  previous = () => this.run("previous");
++  first = () => this.run("first");
++  last = () => this.run("last");
++
++  /** Fits the current slide to the screen again (after panning or zooming). */
++  refit = () => {
++    const slide = this.getCurrentSlide();
++    if (slide) {
++      this.fit(slide, false);
++    }
++  };
++
++  run = (command: NavigationCommand) => {
++    const session = this.session;
++    if (!session) {
++      return;
++    }
++    if (command === "exit") {
++      this.stop();
++      return;
++    }
++    const index = navigate(this.state.index, session.slides.length, command);
++    const slide = session.slides[index];
++    if (!slide) {
++      return;
++    }
++    // also when the index didn't change (first/last slide): the key then
++    // brings a panned or zoomed slide back into place
++    session.currentId = slide.id;
++    this.fit(slide, index !== this.state.index);
++    this.setState({ index });
++  };
++
++  private getCurrentSlide() {
++    const session = this.session;
++    return session?.slides.find((slide) => slide.id === session.currentId);
++  }
++
++  /**
++   * Shows one slide: as large as the screen allows, and locked there, so that
++   * panning stays within the slide and zooming out stops at the whole slide.
++   */
++  private fit(slide: Slide, animate: boolean) {
++    this.api.setViewport({
++      target: getSlideBounds(slide),
++      fit: "contain",
++      offsets: NO_OFFSETS,
++      lock: { scroll: true, zoom: true, overscroll: false },
++      animation:
++        animate && this.shouldAnimate()
++          ? { duration: SLIDE_TRANSITION_DURATION }
++          : false,
++    });
++  }
++
++  private shouldAnimate() {
++    return !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
++  }
++
++  private syncSlides(elements: readonly ExcalidrawElement[]) {
++    const session = this.session;
++    if (!session) {
++      return;
++    }
++    const slides = getSlides(elements);
++    if (isSameSlideList(slides, session.slides)) {
++      return;
++    }
++    if (!slides.length) {
++      this.stop();
++      return;
++    }
++    const before = this.getCurrentSlide();
++    session.slides = slides;
++
++    // stay on the frame we were showing; if it is gone, on its position
++    let index = slides.findIndex((slide) => slide.id === session.currentId);
++    if (index === -1) {
++      index = Math.min(this.state.index, slides.length - 1);
++      session.currentId = slides[index].id;
++    }
++    const current = slides[index];
++    if (
++      !before ||
++      before.id !== current.id ||
++      before.x !== current.x ||
++      before.y !== current.y ||
++      before.width !== current.width ||
++      before.height !== current.height
++    ) {
++      this.fit(current, false);
++    }
++    this.setState({ index, count: slides.length });
++  }
++
++  // ---------------------------------------------------------------------------
++  // keyboard and fullscreen (installed only while presenting)
++  // ---------------------------------------------------------------------------
++
++  private onKeyDown = (event: KeyboardEvent) => {
++    if (!this.session || this.api.isDestroyed || isTypingTarget(event.target)) {
++      return;
++    }
++    const appState = this.api.getAppState();
++    if (appState.openDialog || appState.openMenu || appState.contextMenu) {
++      // something of the editor's is open on top of the slide: Esc and the
++      // other keys belong to it
++      return;
++    }
++    const command = getNavigationCommand(event);
++    if (!command) {
++      return;
++    }
++    event.preventDefault();
++    event.stopPropagation();
++    this.run(command);
++  };
++
++  private onFullscreenChange = () => {
++    const session = this.session;
++    if (!session) {
++      return;
++    }
++    if (document.fullscreenElement) {
++      return;
++    }
++    if (session.ownsFullscreen) {
++      // the browser's own way out of fullscreen (Esc, F11, a gesture)
++      session.ownsFullscreen = false;
++      this.stop();
++    }
++  };
++
++  /** Fullscreen is a nicety: presenting goes on when the browser refuses. */
++  private enterFullscreen(session: Session) {
++    const root = document.documentElement;
++    if (document.fullscreenElement || !root.requestFullscreen) {
++      return;
++    }
++    let request: Promise<void>;
++    try {
++      request = Promise.resolve(
++        root.requestFullscreen({ navigationUI: "hide" }),
++      );
++    } catch {
++      return;
++    }
++    request.then(
++      () => {
++        if (this.session === session) {
++          session.ownsFullscreen = true;
++        } else if (document.fullscreenElement) {
++          // left before the browser answered
++          document.exitFullscreen?.()?.catch?.(() => {});
++        }
++      },
++      () => {},
++    );
++  }
++}
++
++const controllers = new WeakMap<
++  ExcalidrawImperativeAPI,
++  PresentationController
++>();
++
++/** The one controller of an editor instance. */
++export const getPresentationController = (api: ExcalidrawImperativeAPI) => {
++  let controller = controllers.get(api);
++  if (!controller) {
++    controller = new PresentationController(api);
++    controllers.set(api, controller);
++  }
++  return controller;
++};
+diff --git a/excalidraw-app/presentation/index.ts b/excalidraw-app/presentation/index.ts
+new file mode 100644
+index 0000000..595f277
+--- /dev/null
++++ b/excalidraw-app/presentation/index.ts
+@@ -0,0 +1,2 @@
++export { PresentationControls } from "./PresentationControls";
++export { PresentationTab } from "./PresentationTab";
+diff --git a/excalidraw-app/presentation/session.ts b/excalidraw-app/presentation/session.ts
+new file mode 100644
+index 0000000..f3ab6be
+--- /dev/null
++++ b/excalidraw-app/presentation/session.ts
+@@ -0,0 +1,54 @@
++// What presenting changes in the editor's state, and how to put it back.
++// Pure: app state in, app state patches out.
++
++import type { AppState } from "@excalidraw/excalidraw/types";
++
++/** Everything presenting touches, as it was the moment before. */
++export type PresentationSnapshot = Pick<
++  AppState,
++  | "viewModeEnabled"
++  | "zenModeEnabled"
++  | "frameRendering"
++  | "openSidebar"
++  | "scrollX"
++  | "scrollY"
++  | "zoom"
++  | "scrollConstraints"
++  | "activeTool"
++>;
++
++export const takeSnapshot = (appState: AppState): PresentationSnapshot => ({
++  viewModeEnabled: appState.viewModeEnabled,
++  zenModeEnabled: appState.zenModeEnabled,
++  frameRendering: { ...appState.frameRendering },
++  openSidebar: appState.openSidebar ? { ...appState.openSidebar } : null,
++  scrollX: appState.scrollX,
++  scrollY: appState.scrollY,
++  zoom: { ...appState.zoom },
++  scrollConstraints: appState.scrollConstraints,
++  activeTool: appState.activeTool,
++});
++
++/**
++ * The editor while presenting: nothing can be edited, the chrome is gone,
++ * and frames clip their content but show neither name nor outline.
++ */
++export const getPresentingAppState = (): Pick<
++  AppState,
++  "viewModeEnabled" | "zenModeEnabled" | "openSidebar" | "frameRendering"
++> => ({
++  viewModeEnabled: true,
++  zenModeEnabled: true,
++  openSidebar: null,
++  frameRendering: { enabled: true, clip: true, name: false, outline: false },
++});
++
++/** The patch that undoes presenting. Copies, so a snapshot can't be aliased. */
++export const getRestoredAppState = (
++  snapshot: PresentationSnapshot,
++): PresentationSnapshot => ({
++  ...snapshot,
++  frameRendering: { ...snapshot.frameRendering },
++  openSidebar: snapshot.openSidebar ? { ...snapshot.openSidebar } : null,
++  zoom: { ...snapshot.zoom },
++});
+diff --git a/excalidraw-app/presentation/slides.ts b/excalidraw-app/presentation/slides.ts
+new file mode 100644
+index 0000000..9f4ee36
+--- /dev/null
++++ b/excalidraw-app/presentation/slides.ts
+@@ -0,0 +1,287 @@
++// Slides are the scene's frames. Everything in this file is pure: it turns
++// elements into an ordered slide list and back, and knows nothing about the
++// editor instance, the DOM or React.
++
++import { newElementWith } from "@excalidraw/element";
++
++import type { ExcalidrawElement } from "@excalidraw/element/types";
++
++/**
++ * Where a slide's manual position lives: on the frame itself, as
++ * `frame.customData.presentation.order` (an integer, 0-based). It is part of
++ * the element, so it travels wherever the scene does (local storage,
++ * `.excalidraw` files, collaboration) and nowhere else.
++ */
++export const PRESENTATION_DATA_KEY = "presentation";
++
++export type SlideData = {
++  order?: number;
++};
++
++export type Slide = {
++  /** id of the frame element */
++  id: string;
++  /** the frame's own name, `null` while it has none */
++  name: string | null;
++  x: number;
++  y: number;
++  width: number;
++  height: number;
++  /** position stored on the frame, `null` when the user never moved it */
++  order: number | null;
++};
++
++const getStoredOrder = (element: ExcalidrawElement): number | null => {
++  const order = element.customData?.[PRESENTATION_DATA_KEY]?.order;
++  return typeof order === "number" && Number.isFinite(order) ? order : null;
++};
++
++const compareIds = (a: Slide, b: Slide) =>
++  a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
++
++/**
++ * The default order, which needs no setup: the way one reads frames laid out
++ * on a canvas. Frames are grouped into rows from the top (a frame belongs to
++ * a row when it starts above the vertical middle of the row's first frame),
++ * and each row is read from the left.
++ */
++const inReadingOrder = (slides: readonly Slide[]): Slide[] => {
++  const fromTop = [...slides].sort(
++    (a, b) => a.y - b.y || a.x - b.x || compareIds(a, b),
++  );
++  const rows: Slide[][] = [];
++  for (const slide of fromTop) {
++    const row = rows[rows.length - 1];
++    if (row && slide.y < row[0].y + row[0].height / 2) {
++      row.push(slide);
++    } else {
++      rows.push([slide]);
++    }
++  }
++  return rows.flatMap((row) =>
++    row.sort((a, b) => a.x - b.x || a.y - b.y || compareIds(a, b)),
++  );
++};
++
++/**
++ * The scene's slides, in presentation order: frames with a stored position
++ * first, by that position; the others after them, in reading order (which
++ * also breaks ties between equal stored positions, e.g. after a frame was
++ * duplicated). Deleted frames are not slides.
++ */
++export const getSlides = (elements: readonly ExcalidrawElement[]): Slide[] => {
++  const slides: Slide[] = [];
++  for (const element of elements) {
++    if (element.type === "frame" && !element.isDeleted) {
++      slides.push({
++        id: element.id,
++        name: element.name,
++        x: element.x,
++        y: element.y,
++        width: element.width,
++        height: element.height,
++        order: getStoredOrder(element),
++      });
++    }
++  }
++
++  // `sort` is stable, so reading order survives wherever the comparator
++  // doesn't decide
++  return inReadingOrder(slides).sort((a, b) => {
++    if (a.order !== null && b.order !== null) {
++      return a.order - b.order;
++    }
++    if (a.order !== null) {
++      return -1;
++    }
++    if (b.order !== null) {
++      return 1;
++    }
++    return 0;
++  });
++};
++
++export const isSameSlideList = (a: readonly Slide[], b: readonly Slide[]) =>
++  a.length === b.length &&
++  a.every((slide, index) => {
++    const other = b[index];
++    return (
++      slide.id === other.id &&
++      slide.name === other.name &&
++      slide.x === other.x &&
++      slide.y === other.y &&
++      slide.width === other.width &&
++      slide.height === other.height &&
++      slide.order === other.order
++    );
++  });
++
++export const hasManualOrder = (slides: readonly Slide[]) =>
++  slides.some((slide) => slide.order !== null);
++
++/**
++ * The slide ids after moving one slide by `delta` places (negative = earlier).
++ * Returns `null` when nothing would change: unknown slide, or already at
++ * that end of the list.
++ */
++export const moveSlide = (
++  slides: readonly Slide[],
++  id: string,
++  delta: number,
++): string[] | null => {
++  const from = slides.findIndex((slide) => slide.id === id);
++  if (from === -1) {
++    return null;
++  }
++  const to = Math.min(Math.max(from + delta, 0), slides.length - 1);
++  if (to === from) {
++    return null;
++  }
++  const ids = slides.map((slide) => slide.id);
++  ids.splice(to, 0, ...ids.splice(from, 1));
++  return ids;
++};
++
++/**
++ * The positions that have to be written to make `orderedIds` the stored
++ * order: every slide gets its index, and only slides whose stored position
++ * differs are listed (so a swap in an already ordered deck touches two
++ * frames, not all of them).
++ */
++export const getOrderUpdates = (
++  slides: readonly Slide[],
++  orderedIds: readonly string[],
++): Map<string, number> => {
++  const stored = new Map(slides.map((slide) => [slide.id, slide.order]));
++  const updates = new Map<string, number>();
++  orderedIds.forEach((id, index) => {
++    if (stored.has(id) && stored.get(id) !== index) {
++      updates.set(id, index);
++    }
++  });
++  return updates;
++};
++
++/** Writes slide positions onto their frames; other elements are returned as is. */
++export const applySlideOrder = (
++  elements: readonly ExcalidrawElement[],
++  updates: ReadonlyMap<string, number>,
++): ExcalidrawElement[] =>
++  elements.map((element) => {
++    const order = updates.get(element.id);
++    if (order === undefined || element.type !== "frame") {
++      return element;
++    }
++    const data: SlideData = {
++      ...element.customData?.[PRESENTATION_DATA_KEY],
++      order,
++    };
++    return newElementWith(element, {
++      customData: { ...element.customData, [PRESENTATION_DATA_KEY]: data },
++    });
++  });
++
++/** Removes every stored slide position, leaving other custom data alone. */
++export const clearSlideOrder = (
++  elements: readonly ExcalidrawElement[],
++): ExcalidrawElement[] =>
++  elements.map((element) => {
++    if (element.type !== "frame" || getStoredOrder(element) === null) {
++      return element;
++    }
++    const { [PRESENTATION_DATA_KEY]: slideData, ...customData } =
++      element.customData ?? {};
++    const { order, ...otherSlideData } = (slideData ?? {}) as SlideData;
++    if (Object.keys(otherSlideData).length) {
++      customData[PRESENTATION_DATA_KEY] = otherSlideData;
++    }
++    return newElementWith(
++      element,
++      { customData: Object.keys(customData).length ? customData : undefined },
++      // (it takes an update to `undefined` for no update at all)
++      true,
++    );
++  });
++
++// -----------------------------------------------------------------------------
++// navigation
++// -----------------------------------------------------------------------------
++
++export type NavigationCommand = "next" | "previous" | "first" | "last" | "exit";
++
++type KeyLike = Pick<
++  KeyboardEvent,
++  "key" | "shiftKey" | "ctrlKey" | "metaKey" | "altKey"
++>;
++
++/**
++ * What a key press means while presenting, or `null` when it means nothing
++ * (and must be left to the editor and the browser). Keys held with
++ * Ctrl/Cmd/Alt are never ours: those are browser and editor shortcuts.
++ */
++export const getNavigationCommand = (
++  event: KeyLike,
++): NavigationCommand | null => {
++  if (event.ctrlKey || event.metaKey || event.altKey) {
++    return null;
++  }
++  switch (event.key) {
++    case " ":
++      return event.shiftKey ? "previous" : "next";
++    case "ArrowRight":
++    case "ArrowDown":
++    case "PageDown":
++    case "Enter":
++      return "next";
++    case "ArrowLeft":
++    case "ArrowUp":
++    case "PageUp":
++    case "Backspace":
++      return "previous";
++    case "Home":
++      return "first";
++    case "End":
++      return "last";
++    case "Escape":
++      return "exit";
++    default:
++      return null;
++  }
++};
++
++/**
++ * The slide index a command leads to. Moves stop at the first and the last
++ * slide (no wrap-around); an out-of-range index is brought back into range.
++ */
++export const navigate = (
++  index: number,
++  count: number,
++  command: Exclude<NavigationCommand, "exit">,
++): number => {
++  const last = Math.max(count - 1, 0);
++  const target =
++    command === "first"
++      ? 0
++      : command === "last"
++      ? last
++      : command === "next"
++      ? index + 1
++      : index - 1;
++  return Math.min(Math.max(target, 0), last);
++};
++
++/** Whether the key event comes from something the user types into. */
++export const isTypingTarget = (target: EventTarget | null): boolean => {
++  const element = target as Partial<HTMLElement> | null;
++  if (!element || typeof element.tagName !== "string") {
++    return false;
++  }
++  return (
++    element.tagName === "INPUT" ||
++    element.tagName === "TEXTAREA" ||
++    element.tagName === "SELECT" ||
++    element.isContentEditable === true ||
++    // (jsdom has no `isContentEditable`)
++    !!element.closest?.('[contenteditable=""], [contenteditable="true"]')
++  );
++};
+diff --git a/excalidraw-app/presentation/strings.ts b/excalidraw-app/presentation/strings.ts
+new file mode 100644
+index 0000000..c765c58
+--- /dev/null
++++ b/excalidraw-app/presentation/strings.ts
+@@ -0,0 +1,25 @@
++// Every user-facing string of the presentation feature, in one place: English
++// only for now, so that they can move to the locale files in one go.
++
++export const PRESENTATION_STRINGS = {
++  emptyBefore: "No slides yet: every frame is a slide. Draw one with the ",
++  emptyFrameTool: "Frame tool",
++  emptyAfter: " (F).",
++  present: "Present",
++  presentFrom: (position: number) => `Present from slide ${position}`,
++  presentFromHere: "Present from this slide",
++  showSlide: "Show this slide on the canvas",
++  moveUp: "Move slide up",
++  moveDown: "Move slide down",
++  resetOrder: "Reset to canvas order",
++  resetOrderHint:
++    "Forget the manual order: slides follow their position on the canvas again",
++  hint: "Slides are this scene's frames. While presenting: → and ← move, Esc leaves.",
++  unnamedSlide: "Frame",
++  controls: "Presentation controls",
++  previous: "Previous slide",
++  next: "Next slide",
++  exit: "Leave presentation (Esc)",
++  position: (position: number, count: number) => `${position} / ${count}`,
++  refit: "Fit the slide to the screen again",
++} as const;
+diff --git a/excalidraw-app/presentation/usePresentation.ts b/excalidraw-app/presentation/usePresentation.ts
+new file mode 100644
+index 0000000..fe2c1b7
+--- /dev/null
++++ b/excalidraw-app/presentation/usePresentation.ts
+@@ -0,0 +1,64 @@
++import { useExcalidrawAPI } from "@excalidraw/excalidraw";
++import { useEffect, useRef, useState, useSyncExternalStore } from "react";
++
++import type { ExcalidrawElement } from "@excalidraw/element/types";
++
++import {
++  IDLE_PRESENTATION_STATE,
++  getPresentationController,
++} from "./controller";
++import { getSlides, isSameSlideList } from "./slides";
++
++import type { PresentationController, PresentationState } from "./controller";
++import type { Slide } from "./slides";
++
++const subscribeToNothing = () => () => {};
++const getIdleState = () => IDLE_PRESENTATION_STATE;
++
++/**
++ * The editor's presentation controller and its current state. Must render
++ * inside <Excalidraw>; `controller` is `null` until the editor is ready.
++ */
++export const usePresentation = (): {
++  controller: PresentationController | null;
++  state: PresentationState;
++} => {
++  const api = useExcalidrawAPI();
++  const controller =
++    api && !api.isDestroyed ? getPresentationController(api) : null;
++  const state = useSyncExternalStore(
++    controller?.subscribe ?? subscribeToNothing,
++    controller?.getState ?? getIdleState,
++  );
++  return { controller, state };
++};
++
++/**
++ * The scene's slides, kept current. The scene changes on every stroke, the
++ * slide list almost never: the component re-renders only when a frame was
++ * added, removed, renamed, moved, resized or reordered.
++ */
++export const useSlides = (): readonly Slide[] => {
++  const api = useExcalidrawAPI();
++  const [slides, setSlides] = useState<readonly Slide[]>([]);
++  const latest = useRef(slides);
++
++  useEffect(() => {
++    if (!api || api.isDestroyed) {
++      return;
++    }
++    const update = (
++      elements: readonly ExcalidrawElement[] = api.getSceneElements(),
++    ) => {
++      const next = getSlides(elements);
++      if (!isSameSlideList(latest.current, next)) {
++        latest.current = next;
++        setSlides(next);
++      }
++    };
++    update();
++    return api.onChange((elements) => update(elements));
++  }, [api]);
++
++  return slides;
++};
+diff --git a/excalidraw-app/tests/presentation.test.ts b/excalidraw-app/tests/presentation.test.ts
+new file mode 100644
+index 0000000..1a04b0f
+--- /dev/null
++++ b/excalidraw-app/tests/presentation.test.ts
+@@ -0,0 +1,597 @@
++import {
++  SentElements,
++  resolveElementPatches,
++  restoreElements,
++  serializeAsJSON,
++} from "@excalidraw/excalidraw";
++import { getDefaultAppState } from "@excalidraw/excalidraw/appState";
++import {
++  duplicateElements,
++  newElement,
++  newElementWith,
++  newFrameElement,
++  newMagicFrameElement,
++  syncInvalidIndices,
++} from "@excalidraw/element";
++
++import type {
++  ExcalidrawElement,
++  ExcalidrawFrameElement,
++  OrderedExcalidrawElement,
++} from "@excalidraw/element/types";
++import type { AppState } from "@excalidraw/excalidraw/types";
++
++import {
++  getPresentingAppState,
++  getRestoredAppState,
++  takeSnapshot,
++} from "../presentation/session";
++import {
++  applySlideOrder,
++  clearSlideOrder,
++  getNavigationCommand,
++  getOrderUpdates,
++  getSlides,
++  hasManualOrder,
++  isSameSlideList,
++  isTypingTarget,
++  moveSlide,
++  navigate,
++} from "../presentation/slides";
++
++const frame = (
++  name: string,
++  x: number,
++  y: number,
++  opts: { order?: number; width?: number; height?: number } = {},
++): ExcalidrawFrameElement => {
++  const element = newFrameElement({
++    name,
++    x,
++    y,
++    width: opts.width ?? 400,
++    height: opts.height ?? 300,
++  });
++  return opts.order === undefined
++    ? element
++    : newElementWith(element, {
++        customData: { presentation: { order: opts.order } },
++      });
++};
++
++const names = (elements: readonly ExcalidrawElement[]) =>
++  getSlides(elements).map((slide) => slide.name);
++
++const appState = (patch: Partial<AppState> = {}): AppState => ({
++  ...getDefaultAppState(),
++  width: 1000,
++  height: 800,
++  offsetLeft: 0,
++  offsetTop: 0,
++  ...patch,
++});
++
++describe("presentation: the slide list", () => {
++  it("takes the scene's frames, and nothing else, as slides", () => {
++    const deleted = newElementWith(frame("deleted", 0, 0), { isDeleted: true });
++    const elements = [
++      newElement({ type: "rectangle", x: 0, y: 0, width: 50, height: 50 }),
++      frame("only", 100, 100),
++      deleted,
++      newMagicFrameElement({ x: 900, y: 0, width: 400, height: 300 }),
++    ];
++
++    const slides = getSlides(elements);
++
++    expect(slides).toHaveLength(1);
++    expect(slides[0]).toEqual({
++      id: elements[1].id,
++      name: "only",
++      x: 100,
++      y: 100,
++      width: 400,
++      height: 300,
++      order: null,
++    });
++    expect(getSlides([])).toEqual([]);
++  });
++
++  it("keeps an unnamed frame's name null (the tab words it)", () => {
++    const unnamed = newFrameElement({ x: 0, y: 0, width: 10, height: 10 });
++    expect(getSlides([unnamed])[0].name).toBeNull();
++  });
++
++  it("orders frames the way they are read on the canvas, by default", () => {
++    // a 3×2 grid, not quite aligned, created in no particular order
++    const elements = [
++      frame("e", 500, 420),
++      frame("c", 1000, -15),
++      frame("a", 0, 0),
++      frame("f", 1000, 395),
++      frame("b", 500, 20),
++      frame("d", 0, 400),
++    ];
++    expect(names(elements)).toEqual(["a", "b", "c", "d", "e", "f"]);
++  });
++
++  it("reads a single column from the top and a single row from the left", () => {
++    expect(
++      names([frame("3", 0, 700), frame("1", 10, 0), frame("2", -10, 350)]),
++    ).toEqual(["1", "2", "3"]);
++    expect(
++      names([frame("3", 900, 10), frame("1", 0, 0), frame("2", 450, -10)]),
++    ).toEqual(["1", "2", "3"]);
++  });
++
++  it("is the same list whatever order the elements come in", () => {
++    const elements = [frame("a", 0, 0), frame("b", 0, 0), frame("c", 0, 0)];
++    const ids = getSlides(elements).map((slide) => slide.id);
++    expect(getSlides([...elements].reverse()).map((slide) => slide.id)).toEqual(
++      ids,
++    );
++  });
++
++  it("puts frames with a stored position first, by that position", () => {
++    const elements = [
++      frame("a", 0, 0),
++      frame("b", 500, 0, { order: 1 }),
++      frame("c", 1000, 0, { order: 0 }),
++      frame("d", 1500, 0),
++    ];
++    // c and b were placed by the user; a and d follow in reading order
++    expect(names(elements)).toEqual(["c", "b", "a", "d"]);
++    expect(hasManualOrder(getSlides(elements))).toBe(true);
++    expect(hasManualOrder(getSlides([frame("a", 0, 0)]))).toBe(false);
++  });
++
++  it("breaks a tie between equal stored positions by reading order", () => {
++    // what duplicating an ordered frame leaves behind
++    const elements = [
++      frame("copy", 500, 0, { order: 0 }),
++      frame("original", 0, 0, { order: 0 }),
++      frame("next", 1000, 0, { order: 1 }),
++    ];
++    expect(names(elements)).toEqual(["original", "copy", "next"]);
++  });
++
++  it("ignores a stored position that is not a number", () => {
++    const broken = newElementWith(frame("broken", 500, 0), {
++      customData: { presentation: { order: "first" } },
++    });
++    const alsoBroken = newElementWith(frame("nan", 1000, 0), {
++      customData: { presentation: { order: NaN } },
++    });
++    const slides = getSlides([alsoBroken, broken, frame("a", 0, 0)]);
++    expect(slides.map((slide) => slide.name)).toEqual(["a", "broken", "nan"]);
++    expect(slides.every((slide) => slide.order === null)).toBe(true);
++  });
++
++  it("tells whether two slide lists are the same", () => {
++    const elements = [frame("a", 0, 0), frame("b", 500, 0)];
++    expect(isSameSlideList(getSlides(elements), getSlides(elements))).toBe(
++      true,
++    );
++    const renamed = [newElementWith(elements[0], { name: "A" }), elements[1]];
++    const moved = [newElementWith(elements[0], { x: 1 }), elements[1]];
++    expect(isSameSlideList(getSlides(elements), getSlides(renamed))).toBe(
++      false,
++    );
++    expect(isSameSlideList(getSlides(elements), getSlides(moved))).toBe(false);
++    expect(isSameSlideList(getSlides(elements), getSlides([elements[0]]))).toBe(
++      false,
++    );
++    // what isn't a frame doesn't change the list
++    const stroke = newElement({ type: "rectangle", x: 9, y: 9 });
++    expect(
++      isSameSlideList(getSlides(elements), getSlides([...elements, stroke])),
++    ).toBe(true);
++  });
++});
++
++describe("presentation: reordering", () => {
++  const scene = () => [
++    frame("a", 0, 0),
++    frame("b", 500, 0),
++    frame("c", 1000, 0),
++    frame("d", 1500, 0),
++  ];
++
++  const move = (
++    elements: readonly ExcalidrawElement[],
++    name: string,
++    delta: number,
++  ) => {
++    const slides = getSlides(elements);
++    const id = slides.find((slide) => slide.name === name)!.id;
++    const orderedIds = moveSlide(slides, id, delta);
++    return orderedIds
++      ? applySlideOrder(elements, getOrderUpdates(slides, orderedIds))
++      : elements;
++  };
++
++  it("moves a slide up and down", () => {
++    let elements: readonly ExcalidrawElement[] = scene();
++    elements = move(elements, "c", -1);
++    expect(names(elements)).toEqual(["a", "c", "b", "d"]);
++    elements = move(elements, "a", 1);
++    expect(names(elements)).toEqual(["c", "a", "b", "d"]);
++    elements = move(elements, "d", -3);
++    expect(names(elements)).toEqual(["d", "c", "a", "b"]);
++  });
++
++  it("does nothing at the ends, nor for a slide that isn't there", () => {
++    const slides = getSlides(scene());
++    expect(moveSlide(slides, slides[0].id, -1)).toBeNull();
++    expect(moveSlide(slides, slides[3].id, 1)).toBeNull();
++    expect(moveSlide(slides, "nope", 1)).toBeNull();
++    expect(moveSlide([], "nope", 1)).toBeNull();
++    // a move past the end stops at the end
++    expect(moveSlide(slides, slides[1].id, 10)).toEqual(
++      [0, 2, 3, 1].map((index) => slides[index].id),
++    );
++  });
++
++  it("stores the order on the frames, as customData.presentation.order", () => {
++    const elements = move(scene(), "b", -1);
++    expect(
++      elements.map((element) => [
++        (element as { name?: string }).name,
++        element.customData,
++      ]),
++    ).toEqual([
++      ["a", { presentation: { order: 1 } }],
++      ["b", { presentation: { order: 0 } }],
++      ["c", { presentation: { order: 2 } }],
++      ["d", { presentation: { order: 3 } }],
++    ]);
++  });
++
++  it("writes only the frames whose position changes, as new versions", () => {
++    const first = move(scene(), "b", -1);
++    // the deck is now fully ordered: a swap touches the two swapped frames
++    const second = move(first, "d", -1);
++    const changed = second.filter((element, index) => element !== first[index]);
++    expect(changed.map((element) => (element as any).name)).toEqual(["c", "d"]);
++    for (const element of changed) {
++      const before = first.find((other) => other.id === element.id)!;
++      expect(element.version).toBeGreaterThan(before.version);
++      expect(element.versionNonce).not.toBe(before.versionNonce);
++    }
++    expect(
++      getOrderUpdates(getSlides(second), names(second) as string[]),
++    ).toEqual(new Map());
++  });
++
++  it("leaves other elements and other custom data alone", () => {
++    const tagged = newElementWith(frame("tagged", 0, 0), {
++      customData: { mine: 1, presentation: { order: 5, later: true } },
++    });
++    const rectangle = newElement({ type: "rectangle", x: 0, y: 0 });
++    const [nextFrame, nextRectangle] = applySlideOrder(
++      [tagged, rectangle],
++      // (a position for something that isn't a frame is not written)
++      new Map([
++        [tagged.id, 0],
++        [rectangle.id, 1],
++      ]),
++    );
++    expect(nextFrame.customData).toEqual({
++      mine: 1,
++      presentation: { order: 0, later: true },
++    });
++    expect(nextRectangle).toBe(rectangle);
++    // the input isn't modified
++    expect(tagged.customData).toEqual({
++      mine: 1,
++      presentation: { order: 5, later: true },
++    });
++  });
++
++  it("forgets the stored order on request, and only that", () => {
++    const tagged = newElementWith(frame("tagged", 0, 0), {
++      customData: { mine: 1, presentation: { order: 1 } },
++    });
++    const keeps = newElementWith(frame("keeps", 500, 0), {
++      customData: { presentation: { order: 0, later: true } },
++    });
++    const plain = frame("plain", 1000, 0, { order: 2 });
++    const untouched = frame("untouched", 1500, 0);
++    const cleared = clearSlideOrder([tagged, keeps, plain, untouched]);
++
++    expect(cleared.map((element) => element.customData)).toEqual([
++      { mine: 1 },
++      { presentation: { later: true } },
++      undefined,
++      undefined,
++    ]);
++    expect(cleared[3]).toBe(untouched);
++    expect(names(cleared)).toEqual(["tagged", "keeps", "plain", "untouched"]);
++  });
++});
++
++describe("presentation: the order travels with the scene", () => {
++  const ordered = () =>
++    syncInvalidIndices([
++      frame("second", 0, 0, { order: 1 }),
++      frame("first", 500, 0, { order: 0 }),
++      frame("third", 1000, 0, { order: 2 }),
++    ]);
++
++  it("survives saving to and loading from an .excalidraw file", () => {
++    const json = serializeAsJSON(ordered(), appState(), {}, "local");
++    const loaded = restoreElements(JSON.parse(json).elements, null);
++    expect(names(loaded)).toEqual(["first", "second", "third"]);
++    expect(loaded[0].customData).toEqual({ presentation: { order: 1 } });
++  });
++
++  it("survives the copy that goes to the server and to local storage", () => {
++    const json = serializeAsJSON(ordered(), appState(), {}, "database");
++    expect(names(restoreElements(JSON.parse(json).elements, null))).toEqual([
++      "first",
++      "second",
++      "third",
++    ]);
++  });
++
++  it("is copied with a duplicated or pasted frame", () => {
++    const { duplicatedElements } = duplicateElements({
++      type: "everything",
++      elements: ordered(),
++    });
++    expect(duplicatedElements.map((element) => element.customData)).toEqual([
++      { presentation: { order: 1 } },
++      { presentation: { order: 0 } },
++      { presentation: { order: 2 } },
++    ]);
++    expect(names(duplicatedElements)).toEqual(["first", "second", "third"]);
++  });
++
++  it("reaches collaborators, as a patch of the changed frames", () => {
++    const local = syncInvalidIndices([
++      frame("a", 0, 0),
++      frame("b", 500, 0),
++      frame("c", 1000, 0),
++    ]);
++    // the peer has the same scene
++    const remote = new Map(
++      (JSON.parse(JSON.stringify(local)) as OrderedExcalidrawElement[]).map(
++        (element) => [element.id, element],
++      ),
++    );
++    const sent = new SentElements();
++    sent.prepare(local, { patch: true });
++
++    const slides = getSlides(local);
++    const reordered = applySlideOrder(
++      local,
++      getOrderUpdates(slides, moveSlide(slides, slides[2].id, -2)!),
++    );
++    const update = JSON.parse(
++      JSON.stringify(sent.prepare(reordered, { patch: true })),
++    );
++
++    // nothing but the three new positions crosses the wire
++    expect(update.elements).toEqual([]);
++    expect(update.patches).toHaveLength(3);
++    for (const [, , , changes] of update.patches) {
++      const { version, versionNonce, updated, ...rest } = changes;
++      expect(Object.keys(rest)).toEqual(["customData"]);
++    }
++    expect(
++      update.patches.map(
++        (patch: [string, number, number, ExcalidrawElement]) =>
++          patch[3].customData,
++      ),
++    ).toEqual([1, 2, 0].map((order) => ({ presentation: { order } })));
++
++    const { elements, missing } = resolveElementPatches(
++      update.patches,
++      remote,
++      appState(),
++    );
++    expect(missing).toEqual([]);
++    expect(names(elements)).toEqual(["c", "a", "b"]);
++  });
++});
++
++describe("presentation: navigation", () => {
++  const key = (name: string, modifiers: Partial<KeyboardEvent> = {}) =>
++    getNavigationCommand({
++      key: name,
++      shiftKey: false,
++      ctrlKey: false,
++      metaKey: false,
++      altKey: false,
++      ...modifiers,
++    });
++
++  it("maps the navigation keys", () => {
++    for (const next of ["ArrowRight", "ArrowDown", " ", "PageDown", "Enter"]) {
++      expect(key(next)).toBe("next");
++    }
++    for (const previous of ["ArrowLeft", "ArrowUp", "PageUp", "Backspace"]) {
++      expect(key(previous)).toBe("previous");
++    }
++    expect(key(" ", { shiftKey: true })).toBe("previous");
++    expect(key("Home")).toBe("first");
++    expect(key("End")).toBe("last");
++    expect(key("Escape")).toBe("exit");
++  });
++
++  it("leaves every other key, and every shortcut, alone", () => {
++    for (const other of ["a", "k", "1", "Tab", "F11", "Delete", "?"]) {
++      expect(key(other)).toBeNull();
++    }
++    for (const modifier of ["ctrlKey", "metaKey", "altKey"] as const) {
++      expect(key("ArrowRight", { [modifier]: true })).toBeNull();
++      expect(key("Home", { [modifier]: true })).toBeNull();
++      expect(key("Escape", { [modifier]: true })).toBeNull();
++    }
++  });
++
++  it("moves one slide at a time and stops at both ends", () => {
++    expect(navigate(0, 3, "next")).toBe(1);
++    expect(navigate(1, 3, "next")).toBe(2);
++    expect(navigate(2, 3, "next")).toBe(2);
++    expect(navigate(2, 3, "previous")).toBe(1);
++    expect(navigate(0, 3, "previous")).toBe(0);
++  });
++
++  it("jumps to the first and the last slide", () => {
++    expect(navigate(1, 5, "first")).toBe(0);
++    expect(navigate(1, 5, "last")).toBe(4);
++    expect(navigate(0, 1, "last")).toBe(0);
++    expect(navigate(0, 1, "next")).toBe(0);
++  });
++
++  it("brings an index that is out of range back into it", () => {
++    // slides were removed while one of the last was on screen
++    expect(navigate(7, 3, "next")).toBe(2);
++    expect(navigate(7, 3, "previous")).toBe(2);
++    expect(navigate(-4, 3, "previous")).toBe(0);
++    expect(navigate(0, 0, "next")).toBe(0);
++    expect(navigate(0, 0, "last")).toBe(0);
++  });
++
++  it("knows a text field from the rest of the page", () => {
++    const make = (html: string) => {
++      const host = document.createElement("div");
++      host.innerHTML = html;
++      return host.firstElementChild!;
++    };
++    expect(isTypingTarget(make("<input />"))).toBe(true);
++    expect(isTypingTarget(make("<textarea></textarea>"))).toBe(true);
++    expect(isTypingTarget(make("<select></select>"))).toBe(true);
++    expect(isTypingTarget(make('<div contenteditable="true"></div>'))).toBe(
++      true,
++    );
++    expect(
++      isTypingTarget(
++        make('<div contenteditable="true"><b>x</b></div>').firstElementChild,
++      ),
++    ).toBe(true);
++    expect(isTypingTarget(make("<button></button>"))).toBe(false);
++    expect(isTypingTarget(make("<canvas></canvas>"))).toBe(false);
++    expect(isTypingTarget(document.body)).toBe(false);
++    expect(isTypingTarget(document)).toBe(false);
++    expect(isTypingTarget(window)).toBe(false);
++    expect(isTypingTarget(null)).toBe(false);
++  });
++});
++
++describe("presentation: snapshot and restore of the editor's state", () => {
++  const editing = () =>
++    appState({
++      viewModeEnabled: false,
++      zenModeEnabled: false,
++      frameRendering: { enabled: true, clip: true, name: true, outline: true },
++      openSidebar: { name: "default", tab: "presentation" },
++      scrollX: 123.5,
++      scrollY: -45,
++      zoom: { value: 0.75 as AppState["zoom"]["value"] },
++      scrollConstraints: null,
++    });
++
++  it("turns the editor into a stage", () => {
++    expect(getPresentingAppState()).toEqual({
++      viewModeEnabled: true,
++      zenModeEnabled: true,
++      openSidebar: null,
++      frameRendering: {
++        enabled: true,
++        clip: true,
++        name: false,
++        outline: false,
++      },
++    });
++  });
++
++  it("puts back exactly what presenting changed", () => {
++    const before = editing();
++    const snapshot = takeSnapshot(before);
++
++    // presenting, then navigating, zooming and picking the laser
++    const during: AppState = {
++      ...before,
++      ...getPresentingAppState(),
++      scrollX: -4000,
++      scrollY: 900,
++      zoom: { value: 3 as AppState["zoom"]["value"] },
++      scrollConstraints: {
++        x: 0,
++        y: 0,
++        width: 400,
++        height: 300,
++        lockScroll: true,
++        lockZoom: true,
++        zoom: 3,
++        overscroll: 0,
++      },
++      activeTool: { ...before.activeTool, type: "laser", customType: null },
++    };
++
++    expect({ ...during, ...getRestoredAppState(snapshot) }).toEqual(before);
++  });
++
++  it("restores a state that was not the default one, too", () => {
++    const before = appState({
++      viewModeEnabled: true,
++      zenModeEnabled: true,
++      frameRendering: {
++        enabled: true,
++        clip: false,
++        name: false,
++        outline: true,
++      },
++      openSidebar: null,
++      scrollX: 1,
++      scrollY: 2,
++      zoom: { value: 2 as AppState["zoom"]["value"] },
++    });
++    const restored = {
++      ...before,
++      ...getPresentingAppState(),
++      ...getRestoredAppState(takeSnapshot(before)),
++    };
++    expect(restored).toEqual(before);
++  });
++
++  it("touches nothing else", () => {
++    expect(
++      Object.keys(getRestoredAppState(takeSnapshot(editing()))).sort(),
++    ).toEqual([
++      "activeTool",
++      "frameRendering",
++      "openSidebar",
++      "scrollConstraints",
++      "scrollX",
++      "scrollY",
++      "viewModeEnabled",
++      "zenModeEnabled",
++      "zoom",
++    ]);
++  });
++
++  it("keeps the snapshot from changing after it was taken", () => {
++    const before = editing();
++    const snapshot = takeSnapshot(before);
++    const expected = JSON.parse(JSON.stringify(snapshot));
++
++    // the state object it was taken from is changed in place…
++    before.frameRendering.name = false;
++    before.openSidebar!.tab = "library";
++    (before.zoom as { value: number }).value = 9;
++    // …and so is a restored copy
++    const restored = getRestoredAppState(snapshot);
++    restored.frameRendering.outline = false;
++    restored.openSidebar!.tab = "comments";
++
++    expect(JSON.parse(JSON.stringify(snapshot))).toEqual(expected);
++    expect(getRestoredAppState(snapshot).frameRendering).toEqual({
++      enabled: true,
++      clip: true,
++      name: true,
++      outline: true,
++    });
++  });
++});
+diff --git a/excalidraw-app/tests/presentation.test.tsx b/excalidraw-app/tests/presentation.test.tsx
+new file mode 100644
+index 0000000..ca9812d
+--- /dev/null
++++ b/excalidraw-app/tests/presentation.test.tsx
+@@ -0,0 +1,607 @@
++import { newElementWith, newFrameElement } from "@excalidraw/element";
++import { API } from "@excalidraw/excalidraw/tests/helpers/api";
++import {
++  act,
++  fireEvent,
++  mockBoundingClientRect,
++  render,
++  restoreOriginalGetBoundingClientRect,
++  unmountComponent,
++  waitFor,
++} from "@excalidraw/excalidraw/tests/test-utils";
++import { vi } from "vitest";
++
++import type { ExcalidrawFrameElement } from "@excalidraw/element/types";
++import type { AppState } from "@excalidraw/excalidraw/types";
++
++import ExcalidrawApp from "../App";
++import { getPresentationController } from "../presentation/controller";
++
++const { h } = window;
++
++// the app is rendered whole: nothing of it may reach out
++vi.mock("../../excalidraw-app/data/firebase.ts", () => ({
++  loadFromFirebase: async () => null,
++  saveToFirebase: () => {},
++  isSavedToFirebase: () => true,
++  loadFilesFromFirebase: async () => ({ loadedFiles: [], erroredFiles: [] }),
++  saveFilesToFirebase: async () => ({
++    savedFiles: new Map(),
++    erroredFiles: new Map(),
++  }),
++}));
++
++vi.mock("socket.io-client", () => ({
++  default: () => ({
++    close: () => {},
++    on: () => {},
++    once: () => {},
++    off: () => {},
++    emit: () => {},
++    io: {
++      reconnectionDelay: () => {},
++      randomizationFactor: () => {},
++      reconnectionDelayMax: () => {},
++    },
++  }),
++}));
++
++const SCREEN = { width: 1600, height: 900 };
++
++/** three frames in a row; the last one is not the screen's shape */
++const createFrames = () => [
++  newFrameElement({ name: "Intro", x: 0, y: 0, width: 800, height: 450 }),
++  newFrameElement({ name: "Idea", x: 1000, y: 0, width: 800, height: 450 }),
++  newFrameElement({ x: 2000, y: 100, width: 300, height: 600 }),
++];
++
++/** the viewport that shows `frame` as large as the screen allows, centered */
++const fitted = (frame: ExcalidrawFrameElement) => {
++  const zoom = Math.min(
++    SCREEN.width / frame.width,
++    SCREEN.height / frame.height,
++  );
++  return {
++    zoom,
++    scrollX: SCREEN.width / 2 / zoom - (frame.x + frame.width / 2),
++    scrollY: SCREEN.height / 2 / zoom - (frame.y + frame.height / 2),
++  };
++};
++
++/** the editor shows `frame`, fitted to the screen */
++const expectShown = (frame: ExcalidrawFrameElement) => {
++  const expected = fitted(frame);
++  expect(h.state.zoom.value).toBeCloseTo(expected.zoom, 8);
++  expect(h.state.scrollX).toBeCloseTo(expected.scrollX, 8);
++  expect(h.state.scrollY).toBeCloseTo(expected.scrollY, 8);
++};
++
++/** …once the animated slide transition has landed */
++const expectToShow = (frame: ExcalidrawFrameElement) =>
++  waitFor(() => expectShown(frame));
++
++/** everything presenting may change, and leaving has to put back */
++const restorable = (state: AppState) => ({
++  viewModeEnabled: state.viewModeEnabled,
++  zenModeEnabled: state.zenModeEnabled,
++  frameRendering: state.frameRendering,
++  openSidebar: state.openSidebar,
++  scrollX: state.scrollX,
++  scrollY: state.scrollY,
++  zoom: state.zoom,
++  scrollConstraints: state.scrollConstraints,
++  activeTool: state.activeTool,
++});
++
++const query = <T extends HTMLElement = HTMLElement>(selector: string) =>
++  document.querySelector<T>(selector);
++
++const openTab = () => {
++  act(() => {
++    h.app.toggleSidebar({ name: "default", tab: "presentation", force: true });
++  });
++};
++
++const slideRows = () =>
++  [...document.querySelectorAll(".presentation-slide")].map(
++    (row) => row.textContent,
++  );
++
++const rowButton = (row: number, title: string) =>
++  document
++    .querySelectorAll(".presentation-slide")
++    [row].querySelector(`button[title="${title}"]`) as HTMLButtonElement;
++
++const position = () => query('[data-testid="presentation-position"]');
++
++/**
++ * Presses a key, on the page or in `target`.
++ * @returns whether the editor got to see it (it listens on the document)
++ */
++const press = (
++  key: string,
++  init: KeyboardEventInit = {},
++  target: Node = document,
++) => {
++  let seen = false;
++  const onKeyDown = () => {
++    seen = true;
++  };
++  document.addEventListener("keydown", onKeyDown);
++  fireEvent.keyDown(target, { key, ...init });
++  document.removeEventListener("keydown", onKeyDown);
++  return seen;
++};
++
++describe("presentation mode, through the editor", () => {
++  let frames: ReturnType<typeof createFrames>;
++
++  beforeAll(() => {
++    mockBoundingClientRect(SCREEN);
++  });
++
++  afterAll(() => {
++    restoreOriginalGetBoundingClientRect();
++  });
++
++  beforeEach(async () => {
++    await render(<ExcalidrawApp />);
++    act(() => {
++      h.app.refreshEditorInterface();
++      h.app.refresh();
++    });
++    frames = createFrames();
++    API.setElements(frames);
++    // somewhere that isn't the default, to see it come back
++    API.setAppState({ scrollX: 37, scrollY: -12, zoom: { value: 0.5 as any } });
++    expect(h.state.width).toBe(SCREEN.width);
++    expect(h.state.height).toBe(SCREEN.height);
++  });
++
++  afterEach(() => {
++    // (a failed test must not leave its presentation to the next one)
++    if (!h.app.api.isDestroyed) {
++      act(() => {
++        getPresentationController(h.app.api).stop();
++      });
++    }
++  });
++
++  it("presents the frames one at a time and puts the editor back on Esc", async () => {
++    openTab();
++    expect(slideRows()).toEqual(["1Intro", "2Idea", "3Frame"]);
++    expect(position()).toBeNull();
++    const before = restorable(h.state);
++    expect(before.openSidebar).toEqual({
++      name: "default",
++      tab: "presentation",
++    });
++    const scene = () => h.elements.map((element) => element.versionNonce);
++    const sceneBefore = scene();
++    const undoStackBefore = API.getUndoStack().length;
++
++    fireEvent.click(query(".presentation-tab__present")!);
++
++    // a stage: read-only, no chrome, no sidebar, no frame names or outlines
++    expect(h.state.viewModeEnabled).toBe(true);
++    expect(h.state.zenModeEnabled).toBe(true);
++    expect(h.state.openSidebar).toBeNull();
++    expect(h.state.frameRendering).toEqual({
++      enabled: true,
++      clip: true,
++      name: false,
++      outline: false,
++    });
++    expect(query(".presentation-tab")).toBeNull();
++    // the first slide fills the screen at once, and the viewport is held on it
++    expect(h.state.zoom.value).toBe(2);
++    expectShown(frames[0]);
++    expect(h.state.scrollConstraints).toMatchObject({
++      x: 0,
++      y: 0,
++      width: 800,
++      height: 450,
++      lockScroll: true,
++      lockZoom: true,
++    });
++    expect(position()!.textContent).toBe("1 / 3");
++
++    // a navigation key moves to the next slide, and the editor never sees it
++    expect(press("ArrowRight")).toBe(false);
++    expect(position()!.textContent).toBe("2 / 3");
++    await expectToShow(frames[1]);
++
++    // a slide of another shape is fitted whole
++    press(" ");
++    expect(position()!.textContent).toBe("3 / 3");
++    await expectToShow(frames[2]);
++    expect(h.state.zoom.value).toBe(1.5);
++
++    // the last slide is the end
++    press("PageDown");
++    press("Enter");
++    press("ArrowDown");
++    expect(position()!.textContent).toBe("3 / 3");
++
++    press("Home");
++    expect(position()!.textContent).toBe("1 / 3");
++    await expectToShow(frames[0]);
++    press("ArrowLeft");
++    press("PageUp");
++    press("Backspace");
++    press("ArrowUp");
++    expect(position()!.textContent).toBe("1 / 3");
++    press("End");
++    expect(position()!.textContent).toBe("3 / 3");
++    press("ArrowUp");
++    expect(position()!.textContent).toBe("2 / 3");
++
++    // Esc leaves, mid-transition: everything is as it was
++    expect(press("Escape")).toBe(false);
++    expect(restorable(h.state)).toEqual(before);
++    expect(position()).toBeNull();
++    await waitFor(() => expect(query(".presentation-tab")).not.toBeNull());
++    // …and stays so once the interrupted transition would have ended
++    await new Promise((resolve) => setTimeout(resolve, 600));
++    expect(restorable(h.state)).toEqual(before);
++
++    // presenting is local: the scene, which is what collaborators and the
++    // server get, was not touched, and nothing was added to the history
++    expect(scene()).toEqual(sceneBefore);
++    expect(API.getUndoStack().length).toBe(undoStackBefore);
++
++    // the keys are the editor's again: an arrow moves what is selected
++    expect(h.elements[0].x).toBe(0);
++    API.setSelectedElements([h.elements[0]]);
++    expect(press("ArrowRight")).toBe(true);
++    expect(h.elements[0].x).toBeGreaterThan(0);
++    expect(press("Escape")).toBe(true);
++    expect(h.state.viewModeEnabled).toBe(false);
++  });
++
++  it("leaves keys alone while typing, with modifiers, and when not presenting", () => {
++    const input = document.body.appendChild(document.createElement("input"));
++
++    // not presenting: nothing is swallowed
++    for (const key of ["ArrowRight", " ", "Enter", "Backspace", "Escape"]) {
++      expect(press(key)).toBe(true);
++    }
++
++    openTab();
++    fireEvent.click(query(".presentation-tab__present")!);
++    expect(position()!.textContent).toBe("1 / 3");
++
++    // typed into a text field
++    for (const key of ["ArrowRight", " ", "Enter", "End", "Escape"]) {
++      expect(press(key, {}, input)).toBe(true);
++    }
++    // browser and editor shortcuts
++    expect(press("ArrowRight", { altKey: true })).toBe(true);
++    expect(press("End", { ctrlKey: true })).toBe(true);
++    expect(press("Enter", { metaKey: true })).toBe(true);
++    // not navigation at all
++    expect(press("a")).toBe(true);
++    expect(position()!.textContent).toBe("1 / 3");
++    expect(h.state.viewModeEnabled).toBe(true);
++
++    expect(press("ArrowRight")).toBe(false);
++    expect(position()!.textContent).toBe("2 / 3");
++
++    input.remove();
++  });
++
++  it("starts from the picked slide, and offers a control for the pointer", async () => {
++    openTab();
++    const before = restorable(h.state);
++
++    // a slide's own "present from here"
++    fireEvent.click(rowButton(1, "Present from this slide"));
++    expect(position()!.textContent).toBe("2 / 3");
++    expectShown(frames[1]);
++
++    const next = query<HTMLButtonElement>('button[title="Next slide"]')!;
++    const previous = query<HTMLButtonElement>(
++      'button[title="Previous slide"]',
++    )!;
++    fireEvent.click(next);
++    expect(position()!.textContent).toBe("3 / 3");
++    expect(next.disabled).toBe(true);
++    fireEvent.click(previous);
++    fireEvent.click(previous);
++    expect(position()!.textContent).toBe("1 / 3");
++    expect(previous.disabled).toBe(true);
++    await expectToShow(frames[0]);
++
++    fireEvent.click(query('button[title="Leave presentation (Esc)"]')!);
++    expect(position()).toBeNull();
++    expect(restorable(h.state)).toEqual(before);
++
++    // picking a slide in the tab shows it in the editor, and makes it the
++    // one Present starts from
++    await waitFor(() => expect(query(".presentation-tab")).not.toBeNull());
++    // (where that lands depends on the size of the editor's UI, which the
++    // test environment can't measure: the request is what is checked)
++    const setViewport = vi.spyOn(h.app.api, "setViewport");
++    fireEvent.click(rowButton(2, "Show this slide on the canvas"));
++    expect(setViewport).toHaveBeenCalledWith({
++      target: [2000, 100, 2300, 700],
++      fit: "contain",
++      animation: true,
++      offsets: { ui: true },
++    });
++    setViewport.mockRestore();
++    expect(query(".presentation-slide--selected")!.textContent).toBe("3Frame");
++    const present = query(".presentation-tab__present")!;
++    expect(present.textContent).toBe("Present from slide 3");
++    fireEvent.click(present);
++    expect(position()!.textContent).toBe("3 / 3");
++  });
++
++  it("keeps the user's order in the scene, on the frames", () => {
++    openTab();
++    expect(
++      rowButton(0, "Move slide up").disabled &&
++        rowButton(2, "Move slide down").disabled,
++    ).toBe(true);
++    expect(query('button[title^="Forget the manual order"]')).toBeNull();
++
++    fireEvent.click(rowButton(2, "Move slide up"));
++    expect(slideRows()).toEqual(["1Intro", "2Frame", "3Idea"]);
++    expect(h.elements.map((element) => element.customData)).toEqual([
++      { presentation: { order: 0 } },
++      { presentation: { order: 2 } },
++      { presentation: { order: 1 } },
++    ]);
++
++    fireEvent.click(rowButton(0, "Move slide down"));
++    expect(slideRows()).toEqual(["1Frame", "2Intro", "3Idea"]);
++
++    // presenting follows that order
++    fireEvent.click(query(".presentation-tab__present")!);
++    expectShown(frames[2]);
++    press("Escape");
++    openTab();
++
++    // it is an edit like any other: one undo per move
++    API.executeAction(h.app.actionManager.actions.undo);
++    expect(slideRows()).toEqual(["1Intro", "2Frame", "3Idea"]);
++    API.executeAction(h.app.actionManager.actions.redo);
++    expect(slideRows()).toEqual(["1Frame", "2Intro", "3Idea"]);
++
++    // a frame drawn later goes last, a deleted one is gone, a renamed one
++    // is renamed
++    API.setElements([
++      ...h.elements.map((element) =>
++        element.id === frames[0].id
++          ? newElementWith(element as ExcalidrawFrameElement, {
++              name: "Hello",
++            })
++          : element.id === frames[1].id
++          ? newElementWith(element, { isDeleted: true })
++          : element,
++      ),
++      newFrameElement({ name: "New", x: -900, y: -900, width: 8, height: 6 }),
++    ]);
++    expect(slideRows()).toEqual(["1Frame", "2Hello", "3New"]);
++
++    fireEvent.click(query('button[title^="Forget the manual order"]')!);
++    expect(slideRows()).toEqual(["1New", "2Hello", "3Frame"]);
++    expect(
++      h.elements.every((element) => element.customData === undefined),
++    ).toBe(true);
++  });
++
++  it("says so when there is no frame, and names the frame tool", () => {
++    API.setElements([API.createElement({ type: "rectangle" })]);
++    openTab();
++
++    expect(query(".presentation-tab")!.textContent).toBe(
++      "No slides yet: every frame is a slide. Draw one with the Frame tool (F).",
++    );
++    expect(query(".presentation-tab__present")).toBeNull();
++    // nothing to present
++    act(() => {
++      expect(getPresentationController(h.app.api).start()).toBe(false);
++    });
++    expect(h.state.viewModeEnabled).toBe(false);
++
++    fireEvent.click(query(".presentation-tab__link")!);
++    expect(h.state.activeTool.type).toBe("frame");
++  });
++
++  it("leaves when the editor's own view or zen mode is switched off", () => {
++    openTab();
++    const before = restorable(h.state);
++
++    for (const mode of ["zenModeEnabled", "viewModeEnabled"] as const) {
++      fireEvent.click(query(".presentation-tab__present")!);
++      press("ArrowRight");
++      expect(position()!.textContent).toBe("2 / 3");
++
++      // what the editor's shortcut and its exit button do
++      API.setAppState({ [mode]: false } as Pick<AppState, typeof mode>);
++
++      expect(position()).toBeNull();
++      expect(restorable(h.state)).toEqual(before);
++    }
++  });
++
++  it("follows the scene while presenting", async () => {
++    openTab();
++    const before = restorable(h.state);
++    fireEvent.click(query(".presentation-tab__present")!);
++    press("End");
++    expect(position()!.textContent).toBe("3 / 3");
++    await expectToShow(frames[2]);
++
++    // a collaborator moves the frame on screen: it stays on screen
++    const moved = newElementWith(frames[2], { x: 5000, y: 50, width: 900 });
++    API.updateScene({ elements: [frames[0], frames[1], moved] });
++    expect(position()!.textContent).toBe("3 / 3");
++    expectShown(moved);
++
++    // …and deletes it: the last slide left is shown
++    API.updateScene({
++      elements: [
++        frames[0],
++        frames[1],
++        newElementWith(moved, { isDeleted: true }),
++      ],
++    });
++    expect(position()!.textContent).toBe("2 / 2");
++    expectShown(frames[1]);
++
++    // no slide left: nothing to present
++    API.updateScene({
++      elements: frames.map((frame) =>
++        newElementWith(frame, { isDeleted: true }),
++      ),
++    });
++    expect(position()).toBeNull();
++    expect(restorable(h.state)).toEqual(before);
++  });
++
++  it("ends with the editor, and leaves no listener behind", () => {
++    const add = vi.spyOn(window, "addEventListener");
++    const remove = vi.spyOn(window, "removeEventListener");
++    const keydownListeners = (spy: typeof add | typeof remove) =>
++      spy.mock.calls
++        .filter(([type]) => type === "keydown")
++        .map(([, listener]) => listener);
++
++    openTab();
++    fireEvent.click(query(".presentation-tab__present")!);
++    // the key listener presenting installs on the window
++    const [listener, ...others] = keydownListeners(add);
++    expect(listener).toBeDefined();
++    expect(others).toEqual([]);
++    /** how many times it is installed right now */
++    const installed = () =>
++      keydownListeners(add).filter((added) => added === listener).length -
++      keydownListeners(remove).filter((removed) => removed === listener).length;
++    expect(installed()).toBe(1);
++    press("Escape");
++    expect(installed()).toBe(0);
++
++    // unmounted while presenting
++    openTab();
++    fireEvent.click(query(".presentation-tab__present")!);
++    expect(installed()).toBe(1);
++    expect(press("ArrowRight")).toBe(false);
++    unmountComponent();
++    expect(installed()).toBe(0);
++    expect(press("ArrowRight")).toBe(true);
++    expect(press("Escape")).toBe(true);
++
++    add.mockRestore();
++    remove.mockRestore();
++  });
++
++  describe("fullscreen", () => {
++    const root = document.documentElement;
++    let fullscreenElement: Element | null;
++    let answer: { resolve: () => void; reject: (error: Error) => void };
++    const exitFullscreen = vi.fn(async () => {
++      fullscreenElement = null;
++      fireEvent(document, new Event("fullscreenchange"));
++    });
++
++    /** the browser goes fullscreen (as it does, a moment after being asked) */
++    const grant = async () => {
++      fullscreenElement = root;
++      fireEvent(document, new Event("fullscreenchange"));
++      await act(async () => answer.resolve());
++    };
++
++    beforeEach(() => {
++      fullscreenElement = null;
++      exitFullscreen.mockClear();
++      Object.defineProperty(document, "fullscreenElement", {
++        configurable: true,
++        get: () => fullscreenElement,
++      });
++      (document as any).exitFullscreen = exitFullscreen;
++      root.requestFullscreen = vi.fn(
++        () =>
++          new Promise<void>((resolve, reject) => {
++            answer = { resolve, reject };
++          }),
++      );
++    });
++
++    afterEach(() => {
++      delete (document as any).fullscreenElement;
++      delete (document as any).exitFullscreen;
++      delete (root as any).requestFullscreen;
++    });
++
++    it("is asked for, and given back on leaving", async () => {
++      openTab();
++      fireEvent.click(query(".presentation-tab__present")!);
++      expect(root.requestFullscreen).toHaveBeenCalledTimes(1);
++      await grant();
++      expect(position()!.textContent).toBe("1 / 3");
++
++      press("Escape");
++      expect(exitFullscreen).toHaveBeenCalledTimes(1);
++      expect(position()).toBeNull();
++    });
++
++    it("counts as leaving when the browser ends it", async () => {
++      openTab();
++      const before = restorable(h.state);
++      fireEvent.click(query(".presentation-tab__present")!);
++      await grant();
++      press("ArrowRight");
++
++      // the browser's own Esc: no key event reaches the page
++      act(() => {
++        fullscreenElement = null;
++        fireEvent(document, new Event("fullscreenchange"));
++      });
++
++      expect(position()).toBeNull();
++      expect(restorable(h.state)).toEqual(before);
++      expect(exitFullscreen).not.toHaveBeenCalled();
++    });
++
++    it("is not needed: presenting goes on when the browser refuses", async () => {
++      openTab();
++      const before = restorable(h.state);
++      fireEvent.click(query(".presentation-tab__present")!);
++      await act(async () => answer.reject(new TypeError("denied")));
++
++      expect(position()!.textContent).toBe("1 / 3");
++      expectShown(frames[0]);
++      press("ArrowRight");
++      expect(position()!.textContent).toBe("2 / 3");
++
++      press("Escape");
++      expect(restorable(h.state)).toEqual(before);
++      expect(exitFullscreen).not.toHaveBeenCalled();
++    });
++
++    it("is left alone when the page was fullscreen already", () => {
++      fullscreenElement = root;
++      openTab();
++      fireEvent.click(query(".presentation-tab__present")!);
++      expect(root.requestFullscreen).not.toHaveBeenCalled();
++
++      press("Escape");
++      expect(position()).toBeNull();
++      expect(exitFullscreen).not.toHaveBeenCalled();
++    });
++
++    it("is given back when leaving came before the browser's answer", async () => {
++      openTab();
++      fireEvent.click(query(".presentation-tab__present")!);
++      press("Escape");
++      expect(position()).toBeNull();
++      expect(exitFullscreen).not.toHaveBeenCalled();
++
++      await grant();
++      expect(exitFullscreen).toHaveBeenCalledTimes(1);
++      expect(h.state.viewModeEnabled).toBe(false);
++    });
++  });
++});
