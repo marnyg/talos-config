@@ -1,0 +1,920 @@
+diff --git a/excalidraw-app/App.tsx b/excalidraw-app/App.tsx
+index c3b4471..915800c 100644
+--- a/excalidraw-app/App.tsx
++++ b/excalidraw-app/App.tsx
+@@ -122,7 +122,7 @@ import {
+   importUsernameFromLocalStorage,
+ } from "./data/localStorage";
+ 
+-import { loadFilesFromFirebase } from "./data/firebase";
++import { loadFilesFromFirebase } from "./data/storage";
+ import {
+   LibraryIndexedDBAdapter,
+   LibraryLocalStorageMigrationAdapter,
+diff --git a/excalidraw-app/collab/Collab.tsx b/excalidraw-app/collab/Collab.tsx
+index 1df5e94..369cdc8 100644
+--- a/excalidraw-app/collab/Collab.tsx
++++ b/excalidraw-app/collab/Collab.tsx
+@@ -88,7 +88,7 @@ import {
+   loadFromFirebase,
+   saveFilesToFirebase,
+   saveToFirebase,
+-} from "../data/firebase";
++} from "../data/storage";
+ import {
+   importUsernameFromLocalStorage,
+   saveUsernameToLocalStorage,
+diff --git a/excalidraw-app/components/ExportToExcalidrawPlus.tsx b/excalidraw-app/components/ExportToExcalidrawPlus.tsx
+index 325bc8a..172f7ed 100644
+--- a/excalidraw-app/components/ExportToExcalidrawPlus.tsx
++++ b/excalidraw-app/components/ExportToExcalidrawPlus.tsx
+@@ -26,7 +26,7 @@ import type {
+ 
+ import { FILE_UPLOAD_MAX_BYTES } from "../app_constants";
+ import { encodeFilesForUpload } from "../data/FileManager";
+-import { saveFilesToFirebase, uploadBytesToFirebase } from "../data/firebase";
++import { saveFilesToFirebase, uploadBytesToFirebase } from "../data/storage";
+ 
+ export const exportToExcalidrawPlus = async (
+   elements: readonly NonDeletedExcalidrawElement[],
+diff --git a/excalidraw-app/data/httpStorage.ts b/excalidraw-app/data/httpStorage.ts
+new file mode 100644
+index 0000000..347e9c7
+--- /dev/null
++++ b/excalidraw-app/data/httpStorage.ts
+@@ -0,0 +1,335 @@
++// Collab rooms and image files kept by a plain HTTP store instead of Firebase.
++//
++// Ported from `excalidraw-app/data/httpStorage.ts` of
++// https://github.com/alswl/excalidraw at v0.18.1-fork-b2 (MIT, under the
++// license of this repository), which says of itself: "Inspired and partly
++// copied from https://gitlab.com/kiliandeca/excalidraw-fork, MIT, Kilian
++// Decaderincourt".
++//
++// The functions mirror the ones in `./firebase` (see `./storage`, which picks
++// between the two), and duplicate a few lines of it on purpose: `./firebase`
++// stays as upstream has it.
++
++import { reconcileElements } from "@excalidraw/excalidraw";
++import { MIME_TYPES, toBrandedType } from "@excalidraw/common";
++import { decompressData } from "@excalidraw/excalidraw/data/encode";
++import {
++  encryptData,
++  decryptData,
++  IV_LENGTH_BYTES,
++} from "@excalidraw/excalidraw/data/encryption";
++import { restoreElements } from "@excalidraw/excalidraw/data/restore";
++import { getSceneVersion } from "@excalidraw/element";
++
++import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
++import type {
++  ExcalidrawElement,
++  FileId,
++  OrderedExcalidrawElement,
++} from "@excalidraw/element/types";
++import type {
++  AppState,
++  BinaryFileData,
++  BinaryFileMetadata,
++  DataURL,
++} from "@excalidraw/excalidraw/types";
++
++import { getSyncableElements } from "./syncable";
++
++import type Portal from "../collab/Portal";
++import type { Socket } from "socket.io-client";
++import type { SyncableExcalidrawElement } from "./syncable";
++
++/** no trailing slash, e.g. `/api/v2` or `https://store.example.com/api/v2` */
++const HTTP_STORAGE_BACKEND_URL = import.meta.env
++  .VITE_APP_HTTP_STORAGE_BACKEND_URL;
++
++const SCENE_VERSION_LENGTH_BYTES = 4;
++const ROOM_HEADER_LENGTH_BYTES = SCENE_VERSION_LENGTH_BYTES + IV_LENGTH_BYTES;
++
++class HttpStorageError extends Error {
++  constructor(what: string, readonly status: number) {
++    super(`HTTP storage: ${what} (${status})`);
++    this.name = "HttpStorageError";
++  }
++}
++
++const roomUrl = (roomId: string) =>
++  `${HTTP_STORAGE_BACKEND_URL}/rooms/${encodeURIComponent(roomId)}`;
++
++/**
++ * Where a file is kept: the path Firebase Storage has it under, as one path
++ * segment, without the `files` it starts with. `/files/rooms/<roomId>` and
++ * `<fileId>` make `rooms-<roomId>-<fileId>`, `/files/shareLinks/<id>` and
++ * `<fileId>` make `shareLinks-<id>-<fileId>`.
++ *
++ * The prefix is part of it: a file's id is the hash of what it holds, and its
++ * bytes are encrypted with the key of the room or the link it's in. Kept by
++ * id alone, the image of one room would be replaced by the same image of
++ * another, encrypted with a key the first room doesn't have.
++ */
++const fileUrl = (...path: string[]) =>
++  `${HTTP_STORAGE_BACKEND_URL}/files/${encodeURIComponent(
++    path
++      .join("/")
++      .split("/")
++      .filter(Boolean)
++      .join("-")
++      .replace(/^files-/, ""),
++  )}`;
++
++// rooms
++// -----------------------------------------------------------------------------
++
++/**
++ * What is kept of a room:
++ *
++ *     bytes 0..3    scene version, uint32 big-endian (not read back)
++ *     bytes 4..15   IV
++ *     bytes 16..    AES-GCM ciphertext of the elements as JSON (UTF-8)
++ *
++ * The store keeps no metadata, so the IV travels with the ciphertext.
++ */
++const encryptRoom = async (
++  roomKey: string,
++  elements: readonly ExcalidrawElement[],
++): Promise<Uint8Array<ArrayBuffer>> => {
++  const { encryptedBuffer, iv } = await encryptData(
++    roomKey,
++    new TextEncoder().encode(JSON.stringify(elements)),
++  );
++
++  const payload = new Uint8Array(
++    ROOM_HEADER_LENGTH_BYTES + encryptedBuffer.byteLength,
++  );
++  new DataView(payload.buffer).setUint32(0, getSceneVersion(elements), false);
++  payload.set(iv, SCENE_VERSION_LENGTH_BYTES);
++  payload.set(new Uint8Array(encryptedBuffer), ROOM_HEADER_LENGTH_BYTES);
++  return payload;
++};
++
++const decryptRoom = async (
++  payload: Uint8Array<ArrayBuffer>,
++  roomKey: string,
++): Promise<readonly ExcalidrawElement[]> => {
++  const decrypted = await decryptData(
++    payload.slice(SCENE_VERSION_LENGTH_BYTES, ROOM_HEADER_LENGTH_BYTES),
++    payload.slice(ROOM_HEADER_LENGTH_BYTES),
++    roomKey,
++  );
++  return JSON.parse(new TextDecoder("utf-8").decode(decrypted));
++};
++
++/** What the store has of a room, or `null` when it has none. */
++const fetchRoom = async (roomId: string, roomKey: string) => {
++  // never from the browser's cache: what is read is what the next save is
++  // merged with
++  const response = await fetch(roomUrl(roomId), { cache: "no-store" });
++  if (response.status === 404) {
++    return null;
++  }
++  if (!response.ok) {
++    throw new HttpStorageError("could not load the room", response.status);
++  }
++  return decryptRoom(new Uint8Array(await response.arrayBuffer()), roomKey);
++};
++
++class HttpStorageSceneVersionCache {
++  private static cache = new WeakMap<Socket, number>();
++  static get = (socket: Socket) => {
++    return HttpStorageSceneVersionCache.cache.get(socket);
++  };
++  static set = (
++    socket: Socket,
++    elements: readonly SyncableExcalidrawElement[],
++  ) => {
++    HttpStorageSceneVersionCache.cache.set(socket, getSceneVersion(elements));
++  };
++}
++
++export const isSavedToHttpStorage = (
++  portal: Portal,
++  elements: readonly ExcalidrawElement[],
++): boolean => {
++  if (portal.socket && portal.roomId && portal.roomKey) {
++    const sceneVersion = getSceneVersion(elements);
++
++    return HttpStorageSceneVersionCache.get(portal.socket) === sceneVersion;
++  }
++  // if no room exists, consider the room saved so that we don't unnecessarily
++  // prevent unload (there's nothing we could do at that point anyway)
++  return true;
++};
++
++export const saveToHttpStorage = async (
++  portal: Portal,
++  elements: readonly SyncableExcalidrawElement[],
++  appState: AppState,
++) => {
++  const { roomId, roomKey, socket } = portal;
++  if (
++    // bail if no room exists as there's nothing we can do at this point
++    !roomId ||
++    !roomKey ||
++    !socket ||
++    isSavedToHttpStorage(portal, elements)
++  ) {
++    return null;
++  }
++
++  // A room that is there but can't be read (the store failed, or the key
++  // isn't the room's) throws here, and is left as it is.
++  const prevStoredElements = await fetchRoom(roomId, roomKey);
++
++  // The store has no transactions: of two saves that read the same scene, the
++  // later one is kept. Each is merged with what it read, and what the other
++  // one had more is saved by its next save.
++  const payload = await encryptRoom(
++    roomKey,
++    prevStoredElements
++      ? getSyncableElements(
++          reconcileElements(
++            elements,
++            getSyncableElements(
++              restoreElements(prevStoredElements, null),
++            ) as OrderedExcalidrawElement[] as RemoteExcalidrawElement[],
++            appState,
++          ),
++        )
++      : elements,
++  );
++
++  const response = await fetch(roomUrl(roomId), {
++    method: "PUT",
++    body: payload,
++  });
++  if (!response.ok) {
++    throw new HttpStorageError(
++      response.status === 413
++        ? // worded as `Collab` expects of a scene that is too big to save
++          `the scene is longer than the store takes, ${payload.byteLength} bytes`
++        : "could not save the room",
++      response.status,
++    );
++  }
++
++  // Read from what was stored, as the in memory elements could have mutated
++  // in the meantime
++  const storedElements = getSyncableElements(
++    restoreElements(await decryptRoom(payload, roomKey), null),
++  );
++
++  HttpStorageSceneVersionCache.set(socket, storedElements);
++
++  return toBrandedType<RemoteExcalidrawElement[]>(storedElements);
++};
++
++export const loadFromHttpStorage = async (
++  roomId: string,
++  roomKey: string,
++  socket: Socket | null,
++): Promise<readonly SyncableExcalidrawElement[] | null> => {
++  const storedElements = await fetchRoom(roomId, roomKey);
++  if (!storedElements) {
++    return null;
++  }
++  const elements = getSyncableElements(
++    restoreElements(storedElements, null, {
++      deleteInvisibleElements: true,
++    }),
++  );
++
++  if (socket) {
++    HttpStorageSceneVersionCache.set(socket, elements);
++  }
++
++  return elements;
++};
++
++// files
++// -----------------------------------------------------------------------------
++
++/**
++ * Stores bytes under a path, as `uploadBytesToFirebase` does. The store keeps
++ * no metadata: what Firebase is given of it is left out.
++ */
++export const uploadBytesToHttpStorage = async (
++  path: string,
++  data: Blob | Uint8Array,
++) => {
++  const response = await fetch(fileUrl(path), {
++    method: "PUT",
++    body: data as BodyInit,
++  });
++  if (!response.ok) {
++    throw new HttpStorageError(`could not save ${path}`, response.status);
++  }
++};
++
++export const saveFilesToHttpStorage = async ({
++  prefix,
++  files,
++}: {
++  prefix: string;
++  files: { id: FileId; buffer: Uint8Array }[];
++}) => {
++  const erroredFiles: FileId[] = [];
++  const savedFiles: FileId[] = [];
++
++  await Promise.all(
++    files.map(async ({ id, buffer }) => {
++      try {
++        await uploadBytesToHttpStorage(`${prefix}/${id}`, buffer);
++        savedFiles.push(id);
++      } catch (error: any) {
++        erroredFiles.push(id);
++      }
++    }),
++  );
++
++  return { savedFiles, erroredFiles };
++};
++
++export const loadFilesFromHttpStorage = async (
++  prefix: string,
++  decryptionKey: string,
++  filesIds: readonly FileId[],
++) => {
++  const loadedFiles: BinaryFileData[] = [];
++  const erroredFiles = new Map<FileId, true>();
++
++  await Promise.all(
++    [...new Set(filesIds)].map(async (id) => {
++      try {
++        const response = await fetch(fileUrl(prefix, id));
++        if (response.ok) {
++          const arrayBuffer = await response.arrayBuffer();
++
++          const { data, metadata } = await decompressData<BinaryFileMetadata>(
++            new Uint8Array(arrayBuffer),
++            {
++              decryptionKey,
++            },
++          );
++
++          const dataURL = new TextDecoder().decode(data) as DataURL;
++
++          loadedFiles.push({
++            mimeType: metadata.mimeType || MIME_TYPES.binary,
++            id,
++            dataURL,
++            created: metadata?.created || Date.now(),
++            lastRetrieved: metadata?.created || Date.now(),
++          });
++        } else {
++          erroredFiles.set(id, true);
++        }
++      } catch (error: any) {
++        erroredFiles.set(id, true);
++        console.error(error);
++      }
++    }),
++  );
++
++  return { loadedFiles, erroredFiles };
++};
+diff --git a/excalidraw-app/data/index.ts b/excalidraw-app/data/index.ts
+index f20f46f..5bd88ff 100644
+--- a/excalidraw-app/data/index.ts
++++ b/excalidraw-app/data/index.ts
+@@ -31,7 +31,7 @@ import type {
+ import { FILE_UPLOAD_MAX_BYTES, ROOM_ID_BYTES } from "../app_constants";
+ 
+ import { encodeFilesForUpload } from "./FileManager";
+-import { saveFilesToFirebase } from "./firebase";
++import { saveFilesToFirebase } from "./storage";
+ 
+ import type { WS_SUBTYPES } from "../app_constants";
+ 
+diff --git a/excalidraw-app/data/storage.ts b/excalidraw-app/data/storage.ts
+new file mode 100644
+index 0000000..990ce83
+--- /dev/null
++++ b/excalidraw-app/data/storage.ts
+@@ -0,0 +1,48 @@
++// Where collab rooms and image files are kept: Firebase, as on excalidraw.com,
++// or a plain HTTP store (`./httpStorage`) in a build with
++// `VITE_APP_STORAGE_BACKEND=http`.
++//
++// The app imports from here what it used to import from `./firebase`, under
++// the same names, and each one is typed as the one in `./firebase`: a call
++// site that changes upstream needs no change here, and a signature that
++// changes there fails to compile here.
++
++import * as firebase from "./firebase";
++import * as http from "./httpStorage";
++
++// A constant of the build: the bundler leaves out the side that isn't used.
++// With the HTTP store, `./firebaseSDK` is never loaded.
++const HTTP = import.meta.env.VITE_APP_STORAGE_BACKEND === "http";
++
++export const isSavedToFirebase: typeof firebase.isSavedToFirebase = (...args) =>
++  HTTP
++    ? http.isSavedToHttpStorage(...args)
++    : firebase.isSavedToFirebase(...args);
++
++export const saveToFirebase: typeof firebase.saveToFirebase = (...args) =>
++  HTTP ? http.saveToHttpStorage(...args) : firebase.saveToFirebase(...args);
++
++export const loadFromFirebase: typeof firebase.loadFromFirebase = (...args) =>
++  HTTP ? http.loadFromHttpStorage(...args) : firebase.loadFromFirebase(...args);
++
++export const saveFilesToFirebase: typeof firebase.saveFilesToFirebase = (
++  ...args
++) =>
++  HTTP
++    ? http.saveFilesToHttpStorage(...args)
++    : firebase.saveFilesToFirebase(...args);
++
++export const loadFilesFromFirebase: typeof firebase.loadFilesFromFirebase = (
++  ...args
++) =>
++  HTTP
++    ? http.loadFilesFromHttpStorage(...args)
++    : firebase.loadFilesFromFirebase(...args);
++
++export const uploadBytesToFirebase = async (
++  ...[path, data, metadata]: Parameters<typeof firebase.uploadBytesToFirebase>
++): Promise<void> => {
++  await (HTTP
++    ? http.uploadBytesToHttpStorage(path, data)
++    : firebase.uploadBytesToFirebase(path, data, metadata));
++};
+diff --git a/excalidraw-app/tests/httpStorage.test.ts b/excalidraw-app/tests/httpStorage.test.ts
+new file mode 100644
+index 0000000..a8b3164
+--- /dev/null
++++ b/excalidraw-app/tests/httpStorage.test.ts
+@@ -0,0 +1,450 @@
++import { syncInvalidIndices } from "@excalidraw/element";
++import { generateEncryptionKey } from "@excalidraw/excalidraw/data/encryption";
++import { API } from "@excalidraw/excalidraw/tests/helpers/api";
++import { vi } from "vitest";
++
++import type { FileId } from "@excalidraw/element/types";
++import type {
++  AppState,
++  BinaryFileData,
++  DataURL,
++} from "@excalidraw/excalidraw/types";
++
++import { FILE_UPLOAD_MAX_BYTES } from "../app_constants";
++import { encodeFilesForUpload } from "../data/FileManager";
++import {
++  isSavedToFirebase,
++  loadFilesFromFirebase,
++  loadFromFirebase,
++  saveFilesToFirebase,
++  saveToFirebase,
++  uploadBytesToFirebase,
++} from "../data/storage";
++import { getSyncableElements } from "../data/syncable";
++
++import type Portal from "../collab/Portal";
++
++// the build picks the store: set before `../data/storage` is loaded
++const sdk = vi.hoisted(() => {
++  vi.stubEnv("VITE_APP_STORAGE_BACKEND", "http");
++  vi.stubEnv("VITE_APP_HTTP_STORAGE_BACKEND_URL", "/api/v2");
++  return { imports: 0 };
++});
++
++vi.mock("../data/firebaseSDK", () => {
++  sdk.imports++;
++  throw new TypeError("the Firebase SDK is not to be loaded");
++});
++
++/**
++ * A store as the app expects one: `PUT` and `GET` of raw bytes at
++ * `/api/v2/rooms/<id>` and `/api/v2/files/<id>`, where an id is one path
++ * segment of `[A-Za-z0-9_-]{1,128}`.
++ */
++const store = (() => {
++  const kept = new Map<string, Uint8Array<ArrayBuffer>>();
++  const requests: { method: string; url: string; body?: Uint8Array }[] = [];
++  /** the answer to give instead, to the requests this picks */
++  let failure: { status: number; when: (url: string) => boolean } | null = null;
++
++  const respond = (status: number, body?: Uint8Array<ArrayBuffer>) => ({
++    ok: status >= 200 && status < 300,
++    status,
++    arrayBuffer: async () => (body ?? new Uint8Array()).slice().buffer,
++    json: async () => ({}),
++  });
++
++  const fetch = async (url: string, init?: RequestInit) => {
++    const method = init?.method ?? "GET";
++    const body =
++      init?.body instanceof Blob
++        ? new Uint8Array(await init.body.arrayBuffer())
++        : init?.body
++        ? new Uint8Array(init.body as Uint8Array<ArrayBuffer>)
++        : undefined;
++    requests.push({ method, url, body });
++
++    if (failure?.when(url)) {
++      return respond(failure.status);
++    }
++    if (!/^\/api\/v2\/(rooms|files)\/[A-Za-z0-9_-]{1,128}$/.test(url)) {
++      return respond(400);
++    }
++    if (method === "PUT" && body) {
++      kept.set(url, body);
++      return respond(200);
++    }
++    return kept.has(url) ? respond(200, kept.get(url)) : respond(404);
++  };
++
++  return {
++    kept,
++    requests,
++    fetch,
++    failWith: (status: number, when: (url: string) => boolean = () => true) => {
++      failure = { status, when };
++    },
++    reset: () => {
++      kept.clear();
++      requests.length = 0;
++      failure = null;
++    },
++  };
++})();
++
++const text = (bytes: Uint8Array) =>
++  Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
++
++const createRoom = async (roomId = "0123456789abcdef0123") => {
++  const roomKey = await generateEncryptionKey();
++  /** a connection to the room: what is saved is remembered by connection */
++  const join = () => ({ roomId, roomKey, socket: {} } as unknown as Portal);
++  return { roomId, roomKey, join, url: `/api/v2/rooms/${roomId}` };
++};
++
++const createScene = (...ids: string[]) => {
++  const elements = ids.map((id, index) =>
++    API.createElement({ type: "rectangle", id, x: 100 * index, width: 50 }),
++  );
++  return getSyncableElements(syncInvalidIndices(elements));
++};
++
++const createFile = (id: string, content: string): [FileId, BinaryFileData] => [
++  id as FileId,
++  {
++    id: id as FileId,
++    mimeType: "image/png",
++    dataURL: `data:image/png;base64,${btoa(content)}` as DataURL,
++    created: 1,
++  },
++];
++
++const appState = {} as AppState;
++
++describe("with the HTTP store", () => {
++  beforeEach(() => {
++    store.reset();
++    vi.stubGlobal("fetch", store.fetch);
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++    // whatever a test did, it did without Firebase
++    expect(sdk.imports).toBe(0);
++  });
++
++  describe("a room", () => {
++    it("should load what was saved", async () => {
++      const room = await createRoom();
++      const scene = createScene("PLAINTEXT-ID-1", "PLAINTEXT-ID-2");
++
++      const portal = room.join();
++      expect(isSavedToFirebase(portal, scene)).toBe(false);
++      const stored = await saveToFirebase(portal, scene, appState);
++      expect(stored?.map(({ id }) => id)).toEqual(scene.map(({ id }) => id));
++      expect(isSavedToFirebase(portal, scene)).toBe(true);
++
++      expect(store.requests.map(({ method, url }) => [method, url])).toEqual([
++        ["GET", room.url],
++        ["PUT", room.url],
++      ]);
++
++      const loaded = await loadFromFirebase(room.roomId, room.roomKey, null);
++      expect(loaded).toEqual(
++        scene.map(({ id, type, x, width, version, versionNonce, index }) =>
++          expect.objectContaining({
++            id,
++            type,
++            x,
++            width,
++            version,
++            versionNonce,
++            index,
++          }),
++        ),
++      );
++    });
++
++    it("should send neither the scene nor the key", async () => {
++      const room = await createRoom();
++      const scene = createScene("PLAINTEXT-ID-1", "PLAINTEXT-ID-2");
++
++      await saveToFirebase(room.join(), scene, appState);
++      await loadFromFirebase(room.roomId, room.roomKey, null);
++
++      for (const { url, body } of store.requests) {
++        expect(url).not.toContain(room.roomKey);
++        if (body) {
++          const sent = text(body);
++          expect(sent).not.toContain(room.roomKey);
++          expect(sent).not.toContain("PLAINTEXT-ID");
++          expect(sent).not.toContain("rectangle");
++        }
++      }
++
++      // scene version, IV, and the ciphertext: the scene and its 16 byte tag
++      const payload = store.kept.get(room.url)!;
++      const sceneVersion = scene.reduce((sum, { version }) => sum + version, 0);
++      expect(new DataView(payload.buffer).getUint32(0, false)).toBe(
++        sceneVersion,
++      );
++      expect(payload.byteLength).toBe(
++        4 + 12 + new TextEncoder().encode(JSON.stringify(scene)).length + 16,
++      );
++    });
++
++    it("should load as no scene when the store has none", async () => {
++      const room = await createRoom();
++
++      await expect(
++        loadFromFirebase(room.roomId, room.roomKey, null),
++      ).resolves.toBe(null);
++    });
++
++    it("should fail to load when the store fails", async () => {
++      const room = await createRoom();
++      store.failWith(500);
++
++      // not as a room without a scene: that one would be started anew
++      await expect(
++        loadFromFirebase(room.roomId, room.roomKey, null),
++      ).rejects.toThrow("HTTP storage");
++    });
++
++    it("should not save a scene that is saved already", async () => {
++      const room = await createRoom();
++      const scene = createScene("first");
++      const portal = room.join();
++
++      await saveToFirebase(portal, scene, appState);
++      store.requests.length = 0;
++
++      await expect(saveToFirebase(portal, scene, appState)).resolves.toBe(null);
++      expect(store.requests).toEqual([]);
++    });
++
++    it("should merge what is saved with what the store has", async () => {
++      const room = await createRoom();
++      const [first, second] = createScene("first", "second");
++
++      await saveToFirebase(room.join(), [first], appState);
++      const stored = await saveToFirebase(room.join(), [second], appState);
++
++      expect(stored?.map(({ id }) => id).sort()).toEqual(["first", "second"]);
++      const loaded = await loadFromFirebase(room.roomId, room.roomKey, null);
++      expect(loaded?.map(({ id }) => id).sort()).toEqual(["first", "second"]);
++    });
++
++    it("should leave a room alone that it can't read", async () => {
++      const room = await createRoom();
++      await saveToFirebase(room.join(), createScene("first"), appState);
++      const kept = store.kept.get(room.url);
++
++      const wrongKey = {
++        ...room.join(),
++        roomKey: await generateEncryptionKey(),
++      };
++      await expect(
++        saveToFirebase(wrongKey as Portal, createScene("second"), appState),
++      ).rejects.toThrow();
++
++      expect(store.kept.get(room.url)).toBe(kept);
++      expect(
++        store.requests.filter(({ method }) => method === "PUT"),
++      ).toHaveLength(1);
++    });
++
++    it("should fail to save when the store doesn't take the scene", async () => {
++      const room = await createRoom();
++      const portal = room.join();
++      const scene = createScene("first");
++
++      store.failWith(500);
++      await expect(saveToFirebase(portal, scene, appState)).rejects.toThrow(
++        "HTTP storage",
++      );
++
++      // too big: told to the user as that, by what `Collab` reads in the error
++      store.failWith(413, () => store.requests.at(-1)?.method === "PUT");
++      await expect(saveToFirebase(portal, scene, appState)).rejects.toThrow(
++        /is longer than.*?bytes/,
++      );
++      expect(isSavedToFirebase(portal, scene)).toBe(false);
++    });
++  });
++
++  describe("files", () => {
++    it("should load what was saved", async () => {
++      const room = await createRoom();
++      const prefix = `/files/rooms/${room.roomId}`;
++      const file = createFile("a".repeat(40), "PLAINTEXT-IMAGE");
++
++      const saved = await saveFilesToFirebase({
++        prefix,
++        files: await encodeFilesForUpload({
++          files: new Map([file]),
++          encryptionKey: room.roomKey,
++          maxBytes: FILE_UPLOAD_MAX_BYTES,
++        }),
++      });
++      expect(saved).toEqual({ savedFiles: [file[0]], erroredFiles: [] });
++
++      // in one path segment, with the room in it
++      const url = `/api/v2/files/rooms-${room.roomId}-${file[0]}`;
++      expect(store.requests.map(({ method, url }) => [method, url])).toEqual([
++        ["PUT", url],
++      ]);
++      const sent = text(store.requests[0].body!);
++      expect(sent).not.toContain(room.roomKey);
++      expect(sent).not.toContain(file[1].dataURL);
++
++      // as `Collab` asks for them: the same prefix without the leading slash
++      const { loadedFiles, erroredFiles } = await loadFilesFromFirebase(
++        prefix.slice(1),
++        room.roomKey,
++        [file[0]],
++      );
++      expect(erroredFiles.size).toBe(0);
++      expect(loadedFiles).toEqual([
++        expect.objectContaining({
++          id: file[0],
++          mimeType: "image/png",
++          dataURL: file[1].dataURL,
++        }),
++      ]);
++    });
++
++    it("should keep the same file of two rooms, and of a link, apart", async () => {
++      // a file's id is the hash of its content: the same image has the same
++      // id wherever it is, and is encrypted with the key of each place
++      const file = createFile("b".repeat(40), "the same image");
++      const places = [
++        { prefix: "/files/rooms/room1", key: await generateEncryptionKey() },
++        { prefix: "/files/rooms/room2", key: await generateEncryptionKey() },
++        {
++          prefix: "/files/shareLinks/1234567890123456",
++          key: await generateEncryptionKey(),
++        },
++      ];
++
++      for (const { prefix, key } of places) {
++        await saveFilesToFirebase({
++          prefix,
++          files: await encodeFilesForUpload({
++            files: new Map([file]),
++            encryptionKey: key,
++            maxBytes: FILE_UPLOAD_MAX_BYTES,
++          }),
++        });
++      }
++
++      // one path segment each, of `[A-Za-z0-9_-]`
++      expect(store.requests.map(({ method, url }) => [method, url])).toEqual([
++        ["PUT", `/api/v2/files/rooms-room1-${file[0]}`],
++        ["PUT", `/api/v2/files/rooms-room2-${file[0]}`],
++        ["PUT", `/api/v2/files/shareLinks-1234567890123456-${file[0]}`],
++      ]);
++      expect(store.kept.size).toBe(3);
++
++      for (const { prefix, key } of places) {
++        const { loadedFiles, erroredFiles } = await loadFilesFromFirebase(
++          prefix,
++          key,
++          [file[0]],
++        );
++        expect(erroredFiles.size).toBe(0);
++        expect(loadedFiles.map(({ dataURL }) => dataURL)).toEqual([
++          file[1].dataURL,
++        ]);
++      }
++    });
++
++    it("should report the files that failed, and not throw", async () => {
++      const room = await createRoom();
++      const prefix = `/files/shareLinks/1234567890123456`;
++      const good = createFile("c".repeat(40), "good");
++      const refused = createFile("d".repeat(40), "refused");
++      const unreachable = createFile("e".repeat(40), "unreachable");
++      const files = await encodeFilesForUpload({
++        files: new Map([good, refused, unreachable]),
++        encryptionKey: room.roomKey,
++        maxBytes: FILE_UPLOAD_MAX_BYTES,
++      });
++
++      store.failWith(413, (url) => url.endsWith(refused[0]));
++      vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
++        url.endsWith(unreachable[0])
++          ? Promise.reject(new TypeError("Failed to fetch"))
++          : store.fetch(url, init),
++      );
++
++      const saved = await saveFilesToFirebase({ prefix, files });
++      expect(saved.savedFiles).toEqual([good[0]]);
++      expect(saved.erroredFiles.sort()).toEqual([refused[0], unreachable[0]]);
++
++      vi.spyOn(console, "error").mockImplementation(() => {});
++      const missing = "f".repeat(40) as FileId;
++      const loaded = await loadFilesFromFirebase(prefix, room.roomKey, [
++        good[0],
++        refused[0],
++        unreachable[0],
++        missing,
++      ]);
++      expect(loaded.loadedFiles.map(({ id }) => id)).toEqual([good[0]]);
++      expect([...loaded.erroredFiles.keys()].sort()).toEqual([
++        refused[0],
++        unreachable[0],
++        missing,
++      ]);
++
++      // one that can't be decrypted, too
++      const wrongKey = await generateEncryptionKey();
++      const unreadable = await loadFilesFromFirebase(prefix, wrongKey, [
++        good[0],
++      ]);
++      expect(unreadable.loadedFiles).toEqual([]);
++      expect([...unreadable.erroredFiles.keys()]).toEqual([good[0]]);
++    });
++
++    it("should store the bytes of an export under their path", async () => {
++      const bytes = new Uint8Array([1, 2, 3]);
++
++      await uploadBytesToFirebase("/migrations/scenes/abc_DEF-123", bytes, {
++        customMetadata: { data: "left out" },
++      });
++
++      const url = "/api/v2/files/migrations-scenes-abc_DEF-123";
++      expect(store.requests.map(({ method, url }) => [method, url])).toEqual([
++        ["PUT", url],
++      ]);
++      expect(store.kept.get(url)).toEqual(bytes);
++
++      store.failWith(500);
++      await expect(
++        uploadBytesToFirebase("/migrations/scenes/abc", bytes),
++      ).rejects.toThrow("HTTP storage");
++    });
++  });
++});
++
++describe("without the HTTP store", () => {
++  afterEach(() => {
++    vi.unstubAllEnvs();
++  });
++
++  it("should keep files in Firebase", async () => {
++    vi.stubEnv("VITE_APP_STORAGE_BACKEND", "");
++    vi.resetModules();
++    const storage = await import("../data/storage");
++
++    // the SDK is asked for, which is what fails here: this many times
++    const before = sdk.imports;
++    await expect(
++      storage.saveFilesToFirebase({
++        prefix: "/files/shareLinks/id",
++        files: [{ id: "file" as FileId, buffer: new Uint8Array([1]) }],
++      }),
++    ).rejects.toThrow();
++    expect(sdk.imports).toBe(before + 1);
++  });
++});
+diff --git a/excalidraw-app/vite-env.d.ts b/excalidraw-app/vite-env.d.ts
+index ade60e8..9bfe2b6 100644
+--- a/excalidraw-app/vite-env.d.ts
++++ b/excalidraw-app/vite-env.d.ts
+@@ -17,6 +17,12 @@ interface ImportMetaEnv {
+ 
+   VITE_APP_FIREBASE_CONFIG: string;
+ 
++  // where collab rooms and image files are kept: "http" for the store at
++  // VITE_APP_HTTP_STORAGE_BACKEND_URL (no trailing slash), anything else
++  // for Firebase
++  VITE_APP_STORAGE_BACKEND: string;
++  VITE_APP_HTTP_STORAGE_BACKEND_URL: string;
++
+   // whether to disable live reload / HMR. Usuaully what you want to do when
+   // debugging Service Workers.
+   VITE_APP_DEV_DISABLE_LIVE_RELOAD: string;
