@@ -92,12 +92,11 @@ speed (`e6rx.10`: NVFP4, 2-step pDMD, INT8 attention; `max-h3/README.md`).
 playground (`e6rx.16`-`.19`); H3 Image edit, Krea 2 style reference and
 the H3 video spike are open (`e6rx.20`, `.21`, `.23`).
 
-**Detour 2026-12-20, built:** Excalidraw (`oupr`) at
+**Detour 2026-12-20, done:** Excalidraw (`oupr`) at
 `draw.gw.mesh.internal` — our build of upstream as a patch series
 (ADR-0054) with a store and the official relay; collaboration, share
-links, presentations, nothing leaves the origin. Live after the ghcr
-packages go public and `main` is pushed. A personal workload riding
-the cluster, not a goal.
+links, presentations, nothing leaves the origin. A personal workload
+riding the cluster, not a goal.
 
 **Detour 2026-12-13:** the bank record (spike `z7jp`) — SpareBank 1's
 personal API into an append-only log (`finance/`) with a read side for

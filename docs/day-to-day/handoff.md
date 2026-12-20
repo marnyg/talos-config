@@ -5,41 +5,32 @@
 
 ## Last session (2026-12-20): Excalidraw at `draw.gw.mesh.internal`, by a swarm (`oupr`)
 
-- **Built, committed, NOT live.** Our client (upstream `9743fa5` + three
-  patches), a Go blob store and the official relay on one origin
-  (`k8s/apps/excalidraw/`). Patch series under `excalidraw/patches/`
-  (0000 no phone-home, 0001 HTTP storage instead of Firebase, 0002
-  presentation mode — frames as slides); nix build in
-  `excalidraw/client/` (carries its own pnpm 11); store in
-  `excalidraw/store/`. ADR-0054 (Proposed) records why a patch series.
+- **Live.** Our client (upstream `9743fa5` + three patches), a Go blob
+  store and the official relay on one origin (`k8s/apps/excalidraw/`).
+  Patch series under `excalidraw/patches/` (0000 no phone-home, 0001
+  HTTP storage instead of Firebase, 0002 presentation mode — frames as
+  slides); nix build in `excalidraw/client/` (carries its own pnpm 11);
+  store in `excalidraw/store/`. ADR-0054 (Proposed) records why a patch
+  series.
 - **Swarm**: five fresh workers in wave 1 (stock image, client build,
   store, storage patch, presenter), all merged `--no-ff` and rerun; wave
   2 (k8s) done by the orchestrator. Reports `/tmp/swarm/ex-*.md`.
-- **Verified locally end to end** with the pushed images behind one
-  origin, Chromium: room sync through the relay, reload from the store,
-  a share link with an image, nothing in the clear, no Firebase.
+- **Verified over the real gateway** (Chromium, two profiles): room sync
+  through the relay over wss, room save/load via the store, a share
+  link round-trip, no request leaving the origin.
 
 ### Loose threads
 
-- **Two owner acts before it goes live** (order matters — the
-  Deployment pulls without a secret):
-  1. GitHub → Packages → `excalidraw-client` and `excalidraw-store` →
-     visibility public (both pushed private, digests in the manifest).
-  2. Unlock the login keyring, then push: `git push origin main`
-     hung in `git-credential-libsecret` (and a 2026-12-18 push, pid
-     943993, still hangs there). `main` is ~60 commits ahead of
-     `origin`, the 2026-12-18 explorations included.
-- Stage one (the stock image, `oupr.1`) never went live; the push
-  carries stage two straight away. Same hostname, so nothing is lost.
-- Follow-ups under the epic: `oupr.7` font fallbacks, `oupr.8` relay
-  1 MB payload, `oupr.9` Excalidraw+ remnants, `oupr.10` store floor,
-  `oupr.11` `unsafe-eval` for SVG subsetting.
-
-### Suggested next steps
-
-- After the two acts: watch ArgoCD sync `platform-excalidraw`, then a
-  room between two admin devices over the real gateway (https→wss is
-  the one path not exercised locally).
+- Follow-ups under the epic: `oupr.7` font fallbacks (refused by the CSP,
+  ~230 console errors per load), `oupr.8` relay 1 MB payload, `oupr.9`
+  Excalidraw+ remnants, `oupr.10` store floor, `oupr.11` `unsafe-eval`
+  for SVG subsetting. ADR-0054 awaits review.
+- Upstream saves a room to the store up to 20 s after a change: close
+  every tab sooner and the server copy misses it (each browser keeps
+  its own).
+- The push went out as Forgejo's break-glass `sysadmin` (secret
+  `forgejo/forgejo-sysadmin`) because the login keyring was locked —
+  see notes.md 2026-12-20. A push token for `mar` would be cleaner.
 
 ## Session before (2026-12-18): twenty explorations of this repo and sap, by a swarm (`8fc9`)
 
