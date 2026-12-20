@@ -69,6 +69,10 @@
           # The homeostat (epic geon): pure Go (modernc sqlite), no cgo.
           # See homeostat/nix/default.nix.
           homeostat = import ./homeostat/nix { inherit pkgs lib; self = self'; };
+          # Excalidraw's web app (epic oupr): upstream at one pinned commit
+          # with excalidraw/patches on top, built with pnpm, and the stdlib
+          # Go server its image runs. See excalidraw/client/nix/default.nix.
+          excalidrawClient = import ./excalidraw/client/nix { inherit pkgs lib; self = self'; };
         in
         lib.mkMerge [
           {
@@ -99,6 +103,10 @@
             # nix build .#actual-push    — the ledger → Actual pusher + its
             # tests (finance/actual-push/default.nix).
             packages.actual-push = import ./finance/actual-push { inherit pkgs lib; };
+            # nix build .#excalidraw-client — the static web root: pinned
+            # upstream + excalidraw/patches, same-origin endpoints baked in
+            # (excalidraw/client/nix/default.nix; x86_64-linux).
+            packages.excalidraw-client = excalidrawClient.web;
 
             # sap's native pieces, re-exported for hand-run go builds and
             # scripts/test-iroh.sh:
@@ -480,6 +488,16 @@
               self = inputs.self;
               nix2container = inputs'.nix2container.packages.nix2container;
               actualPush = import ./finance/actual-push { inherit pkgs lib; };
+            };
+            # nix build .#excalidraw-client-image — the web root and the
+            # server in front of it, as a pod image
+            # (excalidraw/client/image.nix; driver: build.sh there).
+            packages.excalidraw-client-image = import ./excalidraw/client/image.nix {
+              inherit pkgs lib;
+              self = inputs.self;
+              nix2container = inputs'.nix2container.packages.nix2container;
+              web = excalidrawClient.web;
+              server = excalidrawClient.serverStatic;
             };
             # The actors, network, agent-child and agent-parent images are
             # sap's (github.com/marnyg/sap: actors/build.sh,
