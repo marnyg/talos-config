@@ -1,0 +1,2606 @@
+diff --git a/excalidraw-app/comments/CommentPins.tsx b/excalidraw-app/comments/CommentPins.tsx
+new file mode 100644
+index 0000000..5680159
+--- /dev/null
++++ b/excalidraw-app/comments/CommentPins.tsx
+@@ -0,0 +1,414 @@
++import { useExcalidrawStateValue } from "@excalidraw/excalidraw";
++import { CloseIcon } from "@excalidraw/excalidraw/components/icons";
++import clsx from "clsx";
++import { useEffect, useState } from "react";
++
++import { usePresentation } from "../presentation/usePresentation";
++
++import { canDelete, getFirstLine } from "./model";
++import { COMMENTS_STRINGS as STRINGS, formatTime } from "./strings";
++import {
++  useAuthorName,
++  useCommentsController,
++  useThreads,
++} from "./useComments";
++
++import "./Comments.scss";
++
++import type { CommentsController } from "./controller";
++import type { Comment, Thread } from "./model";
++import type { KeyboardEvent, PointerEvent } from "react";
++
++/** the card's width, in px (as in Comments.scss) */
++const CARD_WIDTH = 288;
++/** room between a pin's point and its card */
++const CARD_GAP = 36;
++
++type Viewport = {
++  scrollX: number;
++  scrollY: number;
++  zoom: number;
++  width: number;
++  height: number;
++};
++
++/** where a scene point is on the editor's screen, in px from its corner */
++const toScreen = (viewport: Viewport, x: number, y: number) => ({
++  left: (x + viewport.scrollX) * viewport.zoom,
++  top: (y + viewport.scrollY) * viewport.zoom,
++});
++
++/** beside the pin, on the side where the card fits */
++const cardPosition = (viewport: Viewport, x: number, y: number) => {
++  const { left, top } = toScreen(viewport, x, y);
++  const right = left + CARD_GAP + CARD_WIDTH <= viewport.width;
++  return {
++    left: right ? left + CARD_GAP : Math.max(left - CARD_GAP - CARD_WIDTH, 8),
++    top: Math.min(
++      Math.max(top - CARD_GAP, 8),
++      Math.max(viewport.height - 200, 8),
++    ),
++  };
++};
++
++const initial = (name: string) => (name.trim()[0] ?? "?").toUpperCase();
++
++/** Ctrl/Cmd+Enter sends, Esc gives up; the editor sees neither. */
++const onEditorKeys =
++  (submit: () => void, cancel: () => void) =>
++  (event: KeyboardEvent<HTMLTextAreaElement>) => {
++    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
++      event.preventDefault();
++      event.stopPropagation();
++      submit();
++    } else if (event.key === "Escape") {
++      event.preventDefault();
++      event.stopPropagation();
++      cancel();
++    }
++  };
++
++const Composer = ({
++  placeholder,
++  submitLabel,
++  onSubmit,
++  onCancel,
++  autoFocus,
++  testId,
++}: {
++  placeholder: string;
++  submitLabel: string;
++  /** @returns whether the text was taken (and the box is to be emptied) */
++  onSubmit: (text: string) => boolean;
++  onCancel: () => void;
++  autoFocus?: boolean;
++  testId: string;
++}) => {
++  const [text, setText] = useState("");
++  const submit = () => {
++    if (onSubmit(text)) {
++      setText("");
++    }
++  };
++  return (
++    <form
++      className="comment-composer"
++      onSubmit={(event) => {
++        event.preventDefault();
++        submit();
++      }}
++    >
++      <textarea
++        className="comment-composer__text"
++        data-testid={testId}
++        placeholder={placeholder}
++        title={STRINGS.submitHint}
++        value={text}
++        rows={2}
++        autoFocus={autoFocus}
++        onChange={(event) => setText(event.target.value)}
++        onKeyDown={onEditorKeys(submit, onCancel)}
++      />
++      <div className="comment-composer__actions">
++        <button
++          type="button"
++          className="comment-button"
++          onClick={() => onCancel()}
++        >
++          {STRINGS.cancel}
++        </button>
++        <button
++          type="submit"
++          className="comment-button comment-button--primary"
++          disabled={!text.trim()}
++        >
++          {submitLabel}
++        </button>
++      </div>
++    </form>
++  );
++};
++
++const CommentItem = ({
++  comment,
++  me,
++  onDelete,
++}: {
++  comment: Comment;
++  me: string;
++  onDelete: () => void;
++}) => (
++  <li className="comment" data-testid="comment">
++    {comment.deleted ? (
++      <p className="comment__deleted">{STRINGS.deleted}</p>
++    ) : (
++      <>
++        <div className="comment__meta">
++          <span className="comment__author">{comment.author}</span>
++          <time
++            className="comment__time"
++            dateTime={new Date(comment.at).toISOString()}
++            title={new Date(comment.at).toLocaleString()}
++          >
++            {formatTime(comment.at)}
++          </time>
++          {canDelete(comment, me) && (
++            <button
++              type="button"
++              className="comment-link"
++              title={STRINGS.deleteTitle}
++              onClick={onDelete}
++            >
++              {STRINGS.delete}
++            </button>
++          )}
++        </div>
++        <p className="comment__text">{comment.text}</p>
++      </>
++    )}
++  </li>
++);
++
++const ThreadCard = ({
++  thread,
++  controller,
++  style,
++}: {
++  thread: Thread;
++  controller: CommentsController;
++  style: { left: number; top: number };
++}) => {
++  const me = useAuthorName();
++  return (
++    <section
++      className="comment-card"
++      style={style}
++      role="dialog"
++      aria-label={STRINGS.thread}
++      data-testid="comment-thread"
++    >
++      <header className="comment-card__header">
++        {thread.resolved && thread.resolvedBy && (
++          <span className="comment-card__status">
++            {STRINGS.resolvedBy(thread.resolvedBy)}
++          </span>
++        )}
++        <button
++          type="button"
++          className="comment-button"
++          data-testid="comment-resolve"
++          onClick={() => controller.resolve(thread.id, !thread.resolved)}
++        >
++          {thread.resolved ? STRINGS.reopen : STRINGS.resolve}
++        </button>
++        <button
++          type="button"
++          className="comment-card__close"
++          title={STRINGS.close}
++          aria-label={STRINGS.close}
++          onClick={() => controller.close()}
++        >
++          {CloseIcon}
++        </button>
++      </header>
++      <ul className="comment-card__comments">
++        {[thread.root, ...thread.replies].map((comment) => (
++          <CommentItem
++            key={comment.id}
++            comment={comment}
++            me={me}
++            onDelete={() => controller.delete(comment.id)}
++          />
++        ))}
++      </ul>
++      <Composer
++        // a fresh box for every thread
++        key={thread.id}
++        placeholder={STRINGS.placeholderReply}
++        submitLabel={STRINGS.submitReply}
++        testId="comment-reply"
++        onSubmit={(text) => controller.reply(thread.id, text)}
++        onCancel={() => controller.close()}
++      />
++    </section>
++  );
++};
++
++/**
++ * Takes the next click on the canvas, for the pin of a new comment. Covers
++ * the canvas only: the editor's UI stays above it.
++ */
++const PlacingLayer = ({ controller }: { controller: CommentsController }) => {
++  const appState = useExcalidrawStateValue(["scrollX", "scrollY", "zoom"]);
++
++  useEffect(() => {
++    const onKeyDown = (event: globalThis.KeyboardEvent) => {
++      if (event.key === "Escape") {
++        event.preventDefault();
++        event.stopPropagation();
++        controller.cancelPlacing();
++      }
++    };
++    // capture phase on window: before the editor's own handlers on document
++    window.addEventListener("keydown", onKeyDown, true);
++    return () => window.removeEventListener("keydown", onKeyDown, true);
++  }, [controller]);
++
++  if (!appState) {
++    return null;
++  }
++  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
++    event.preventDefault();
++    event.stopPropagation();
++    const rect = event.currentTarget.getBoundingClientRect();
++    const zoom = appState.zoom.value;
++    controller.place({
++      x: (event.clientX - rect.left) / zoom - appState.scrollX,
++      y: (event.clientY - rect.top) / zoom - appState.scrollY,
++    });
++  };
++  return (
++    <div
++      className="comments-placing"
++      data-testid="comments-placing"
++      title={STRINGS.addHint}
++      onPointerDown={onPointerDown}
++    >
++      <div className="comments-placing__hint">
++        {STRINGS.addHint}
++        <button
++          type="button"
++          className="comment-button"
++          onPointerDown={(event) => event.stopPropagation()}
++          onClick={() => controller.cancelPlacing()}
++        >
++          {STRINGS.cancelPlacing}
++        </button>
++      </div>
++    </div>
++  );
++};
++
++/**
++ * The comments on the canvas: a pin per open thread (and the open thread's,
++ * resolved or not), the open thread's card, the pin being placed. DOM over
++ * the canvas, not scene graphics: never in an export. Hidden while
++ * presenting. Mounted for as long as the editor is.
++ */
++export const CommentPins = () => {
++  const { controller, state } = useCommentsController();
++  const { state: presentation } = usePresentation();
++  const threads = useThreads();
++  const appState = useExcalidrawStateValue([
++    "scrollX",
++    "scrollY",
++    "zoom",
++    "width",
++    "height",
++  ]);
++  const presenting = presentation.presenting;
++  useEffect(() => {
++    if (presenting) {
++      controller?.close();
++    }
++  }, [presenting, controller]);
++
++  if (!controller || !appState || presenting) {
++    return null;
++  }
++
++  const viewport: Viewport = {
++    scrollX: appState.scrollX,
++    scrollY: appState.scrollY,
++    zoom: appState.zoom.value,
++    width: appState.width,
++    height: appState.height,
++  };
++  const openThread = threads.find((thread) => thread.id === state.openThreadId);
++  const pins = threads.filter(
++    (thread) => !thread.resolved || thread.id === state.openThreadId,
++  );
++
++  return (
++    <div
++      className="comments-layer"
++      aria-label={STRINGS.pins}
++      data-testid="comments-layer"
++    >
++      {pins.map((thread) => {
++        const author = thread.root.deleted
++          ? thread.replies[0]?.author ?? ""
++          : thread.root.author;
++        const firstLine = thread.root.deleted
++          ? STRINGS.deleted
++          : getFirstLine(thread.root.text);
++        return (
++          <button
++            key={thread.id}
++            type="button"
++            className={clsx("comment-pin", {
++              "comment-pin--open": thread.id === state.openThreadId,
++              "comment-pin--resolved": thread.resolved,
++            })}
++            style={toScreen(viewport, thread.x, thread.y)}
++            title={STRINGS.pin(author, firstLine)}
++            aria-label={STRINGS.pin(author, firstLine)}
++            data-testid="comment-pin"
++            data-thread-id={thread.id}
++            onPointerDown={(event) => event.stopPropagation()}
++            onClick={() =>
++              thread.id === state.openThreadId
++                ? controller.close()
++                : controller.open(thread.id)
++            }
++          >
++            <span className="comment-pin__label">{initial(author)}</span>
++            {thread.replies.length > 0 && (
++              <span className="comment-pin__count">
++                {thread.replies.length + 1}
++              </span>
++            )}
++          </button>
++        );
++      })}
++
++      {state.draft && (
++        <>
++          <div
++            className="comment-pin comment-pin--open comment-pin--draft"
++            style={toScreen(viewport, state.draft.x, state.draft.y)}
++            data-testid="comment-draft-pin"
++          >
++            <span className="comment-pin__label">+</span>
++          </div>
++          <section
++            className="comment-card"
++            style={cardPosition(viewport, state.draft.x, state.draft.y)}
++            role="dialog"
++            aria-label={STRINGS.add}
++            data-testid="comment-new"
++          >
++            <Composer
++              autoFocus
++              placeholder={STRINGS.placeholderNew}
++              submitLabel={STRINGS.submitNew}
++              testId="comment-new-text"
++              onSubmit={(text) => !!controller.submitDraft(text)}
++              onCancel={() => controller.close()}
++            />
++          </section>
++        </>
++      )}
++
++      {openThread && (
++        <ThreadCard
++          thread={openThread}
++          controller={controller}
++          style={cardPosition(viewport, openThread.x, openThread.y)}
++        />
++      )}
++
++      {state.placing && <PlacingLayer controller={controller} />}
++    </div>
++  );
++};
+diff --git a/excalidraw-app/comments/Comments.scss b/excalidraw-app/comments/Comments.scss
+new file mode 100644
+index 0000000..c5af37b
+--- /dev/null
++++ b/excalidraw-app/comments/Comments.scss
+@@ -0,0 +1,354 @@
++.excalidraw {
++  // ---------------------------------------------------------------------------
++  // the sidebar tab
++  // ---------------------------------------------------------------------------
++
++  .comments-tab {
++    display: flex;
++    flex-direction: column;
++    gap: 0.75rem;
++    padding: 0.75rem;
++    flex: 1 1 auto;
++    min-height: 0;
++    overflow-y: auto;
++    font-size: 0.875rem;
++    color: var(--text-primary-color);
++  }
++
++  .comments-tab__empty,
++  .comments-tab__hint {
++    margin: 0;
++    line-height: 1.5;
++    color: var(--color-gray-60);
++  }
++
++  .comments-tab__hint {
++    font-size: 0.75rem;
++  }
++
++  .comments-tab__threads {
++    display: flex;
++    flex-direction: column;
++    gap: 0.25rem;
++    margin: 0;
++    padding: 0;
++    list-style: none;
++  }
++
++  .comments-tab__thread {
++    display: flex;
++    flex-direction: column;
++    align-items: stretch;
++    gap: 0.125rem;
++    width: 100%;
++    padding: 0.5rem;
++    border: 1px solid var(--default-border-color);
++    border-radius: var(--border-radius-lg);
++    background: none;
++    font: inherit;
++    color: inherit;
++    text-align: start;
++    cursor: pointer;
++
++    &:hover {
++      background: var(--button-hover-bg);
++    }
++
++    &--open {
++      border-color: var(--color-primary);
++      background: var(--color-surface-primary-container);
++    }
++
++    &--resolved {
++      opacity: 0.75;
++    }
++  }
++
++  .comments-tab__meta {
++    display: flex;
++    gap: 0.5rem;
++    align-items: baseline;
++  }
++
++  .comments-tab__first-line {
++    overflow: hidden;
++    white-space: nowrap;
++    text-overflow: ellipsis;
++  }
++
++  .comments-tab__replies {
++    font-size: 0.75rem;
++    color: var(--color-gray-60);
++  }
++
++  .comments-tab__resolved {
++    summary {
++      cursor: pointer;
++      padding: 0.25rem 0;
++      color: var(--color-gray-60);
++    }
++
++    .comments-tab__threads {
++      margin-top: 0.25rem;
++    }
++  }
++
++  // ---------------------------------------------------------------------------
++  // on the canvas
++  // ---------------------------------------------------------------------------
++
++  .comments-layer {
++    position: absolute;
++    inset: 0;
++    overflow: hidden;
++    // over the interactive canvas (which comes later in the document, at
++    // --zIndex-interactiveCanvas), under the editor's UI (--zIndex-layerUI)
++    z-index: var(--zIndex-canvasButtons);
++    pointer-events: none;
++  }
++
++  .comment-pin {
++    position: absolute;
++    // the pin's point is its bottom-left corner
++    transform: translateY(-100%);
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    width: 1.75rem;
++    height: 1.75rem;
++    padding: 0;
++    border: 2px solid var(--island-bg-color);
++    border-radius: 50% 50% 50% 0;
++    background: var(--color-primary);
++    box-shadow: var(--shadow-island);
++    color: #fff;
++    font: inherit;
++    font-size: 0.75rem;
++    font-weight: 700;
++    cursor: pointer;
++    pointer-events: auto;
++
++    &:hover,
++    &--open {
++      background: var(--color-primary-darker);
++    }
++
++    &--resolved {
++      background: var(--color-gray-50);
++    }
++
++    &--draft {
++      cursor: default;
++    }
++  }
++
++  .comment-pin__count {
++    position: absolute;
++    top: -0.5rem;
++    right: -0.5rem;
++    min-width: 1rem;
++    padding: 0 0.2rem;
++    border-radius: 0.5rem;
++    background: var(--island-bg-color);
++    color: var(--text-primary-color);
++    font-size: 0.625rem;
++    line-height: 1rem;
++  }
++
++  .comment-card {
++    position: absolute;
++    // as CARD_WIDTH in CommentPins.tsx
++    width: 288px;
++    max-height: 60%;
++    display: flex;
++    flex-direction: column;
++    gap: 0.5rem;
++    padding: 0.5rem 0.75rem 0.75rem;
++    border-radius: var(--border-radius-lg);
++    background: var(--island-bg-color);
++    box-shadow: var(--shadow-island);
++    color: var(--text-primary-color);
++    font-size: 0.875rem;
++    pointer-events: auto;
++    user-select: text;
++  }
++
++  .comment-card__header {
++    display: flex;
++    align-items: center;
++    justify-content: flex-end;
++    gap: 0.25rem;
++  }
++
++  .comment-card__status {
++    flex: 1 1 auto;
++    font-size: 0.75rem;
++    color: var(--color-gray-60);
++  }
++
++  .comment-card__close {
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    width: 1.75rem;
++    height: 1.75rem;
++    padding: 0;
++    border: 0;
++    border-radius: var(--border-radius-md);
++    background: none;
++    color: inherit;
++    cursor: pointer;
++
++    svg {
++      width: 1rem;
++      height: 1rem;
++    }
++
++    &:hover {
++      background: var(--button-hover-bg);
++    }
++  }
++
++  .comment-card__comments {
++    display: flex;
++    flex-direction: column;
++    gap: 0.75rem;
++    margin: 0;
++    padding: 0;
++    list-style: none;
++    overflow-y: auto;
++    min-height: 0;
++  }
++
++  .comment__meta {
++    display: flex;
++    gap: 0.5rem;
++    align-items: baseline;
++  }
++
++  .comment__author {
++    font-weight: 600;
++    overflow: hidden;
++    white-space: nowrap;
++    text-overflow: ellipsis;
++  }
++
++  .comment__time {
++    flex: 0 0 auto;
++    font-size: 0.75rem;
++    color: var(--color-gray-60);
++  }
++
++  .comment__text {
++    margin: 0.125rem 0 0;
++    white-space: pre-wrap;
++    overflow-wrap: anywhere;
++  }
++
++  .comment__deleted {
++    margin: 0;
++    font-style: italic;
++    color: var(--color-gray-60);
++  }
++
++  .comment-link {
++    margin-inline-start: auto;
++    padding: 0;
++    border: 0;
++    background: none;
++    font: inherit;
++    font-size: 0.75rem;
++    color: var(--color-gray-60);
++    cursor: pointer;
++
++    &:hover {
++      color: var(--color-danger);
++      text-decoration: underline;
++    }
++  }
++
++  .comment-composer {
++    display: flex;
++    flex-direction: column;
++    gap: 0.5rem;
++  }
++
++  .comment-composer__text {
++    box-sizing: border-box;
++    width: 100%;
++    min-height: 3rem;
++    resize: vertical;
++    padding: 0.375rem 0.5rem;
++    border: 1px solid var(--default-border-color);
++    border-radius: var(--border-radius-md);
++    background: var(--input-bg-color, transparent);
++    color: inherit;
++    font: inherit;
++
++    &:focus {
++      outline: none;
++      border-color: var(--color-primary);
++    }
++  }
++
++  .comment-composer__actions {
++    display: flex;
++    justify-content: flex-end;
++    gap: 0.5rem;
++  }
++
++  .comment-button {
++    padding: 0.25rem 0.625rem;
++    border: 1px solid var(--default-border-color);
++    border-radius: var(--border-radius-md);
++    background: none;
++    color: inherit;
++    font: inherit;
++    font-size: 0.8125rem;
++    cursor: pointer;
++
++    &:hover:not(:disabled) {
++      background: var(--button-hover-bg);
++    }
++
++    &:disabled {
++      opacity: 0.4;
++      cursor: default;
++    }
++
++    &--primary {
++      border-color: var(--color-primary);
++      background: var(--color-primary);
++      color: #fff;
++
++      &:hover:not(:disabled) {
++        background: var(--color-primary-darker);
++      }
++    }
++  }
++
++  .comments-placing {
++    position: absolute;
++    inset: 0;
++    cursor: crosshair;
++    pointer-events: auto;
++  }
++
++  .comments-placing__hint {
++    position: absolute;
++    // below the toolbar and its hint line
++    top: 7rem;
++    left: 50%;
++    transform: translateX(-50%);
++    display: flex;
++    align-items: center;
++    gap: 0.75rem;
++    padding: 0.375rem 0.5rem 0.375rem 0.75rem;
++    border-radius: var(--border-radius-lg);
++    background: var(--island-bg-color);
++    box-shadow: var(--shadow-island);
++    color: var(--text-primary-color);
++    font-size: 0.875rem;
++    cursor: default;
++  }
++}
+diff --git a/excalidraw-app/comments/CommentsTab.tsx b/excalidraw-app/comments/CommentsTab.tsx
+new file mode 100644
+index 0000000..f06bd35
+--- /dev/null
++++ b/excalidraw-app/comments/CommentsTab.tsx
+@@ -0,0 +1,126 @@
++import { FilledButton } from "@excalidraw/excalidraw/components/FilledButton";
++import { messageCircleIcon } from "@excalidraw/excalidraw/components/icons";
++import clsx from "clsx";
++
++import { getFirstLine } from "./model";
++import { COMMENTS_STRINGS as STRINGS, formatTime } from "./strings";
++import {
++  useAuthorName,
++  useCommentsController,
++  useThreads,
++} from "./useComments";
++
++import "./Comments.scss";
++
++import type { CommentsController } from "./controller";
++import type { Thread } from "./model";
++
++const ThreadItem = ({
++  thread,
++  open,
++  controller,
++}: {
++  thread: Thread;
++  open: boolean;
++  controller: CommentsController;
++}) => {
++  const author = thread.root.deleted ? "" : thread.root.author;
++  return (
++    <li>
++      <button
++        type="button"
++        className={clsx("comments-tab__thread", {
++          "comments-tab__thread--open": open,
++          "comments-tab__thread--resolved": thread.resolved,
++        })}
++        data-testid="comments-tab-thread"
++        data-thread-id={thread.id}
++        onClick={() => controller.open(thread.id, { reveal: true })}
++      >
++        <span className="comments-tab__meta">
++          <span className="comment__author">{author}</span>
++          <time
++            className="comment__time"
++            dateTime={new Date(thread.root.at).toISOString()}
++          >
++            {formatTime(thread.root.at)}
++          </time>
++        </span>
++        <span
++          className={clsx("comments-tab__first-line", {
++            comment__deleted: thread.root.deleted,
++          })}
++        >
++          {thread.root.deleted
++            ? STRINGS.deleted
++            : getFirstLine(thread.root.text)}
++        </span>
++        {thread.replies.length > 0 && (
++          <span className="comments-tab__replies">
++            {STRINGS.replies(thread.replies.length)}
++          </span>
++        )}
++      </button>
++    </li>
++  );
++};
++
++/** The sidebar's comments tab: "add comment", and the scene's threads. */
++export const CommentsTab = () => {
++  const { controller, state } = useCommentsController();
++  const threads = useThreads();
++  // asks the server who we are as soon as the tab shows
++  useAuthorName();
++
++  if (!controller) {
++    return null;
++  }
++
++  const open = threads.filter((thread) => !thread.resolved);
++  const resolved = threads.filter((thread) => thread.resolved);
++  const list = (items: Thread[]) => (
++    <ul className="comments-tab__threads">
++      {items.map((thread) => (
++        <ThreadItem
++          key={thread.id}
++          thread={thread}
++          open={thread.id === state.openThreadId}
++          controller={controller}
++        />
++      ))}
++    </ul>
++  );
++
++  return (
++    <div className="comments-tab" data-testid="comments-tab">
++      <FilledButton
++        fullWidth
++        size="large"
++        icon={messageCircleIcon}
++        className="comments-tab__add"
++        onClick={() =>
++          state.placing ? controller.cancelPlacing() : controller.startPlacing()
++        }
++      >
++        {state.placing ? STRINGS.cancelPlacing : STRINGS.add}
++      </FilledButton>
++
++      {threads.length ? (
++        <>
++          {open.length > 0 && list(open)}
++          {resolved.length > 0 && (
++            <details className="comments-tab__resolved">
++              <summary>{STRINGS.resolvedSection(resolved.length)}</summary>
++              {list(resolved)}
++            </details>
++          )}
++        </>
++      ) : (
++        <p className="comments-tab__empty" data-testid="comments-empty">
++          {STRINGS.empty}
++        </p>
++      )}
++      <p className="comments-tab__hint">{STRINGS.hint}</p>
++    </div>
++  );
++};
+diff --git a/excalidraw-app/comments/author.ts b/excalidraw-app/comments/author.ts
+new file mode 100644
+index 0000000..f2ac650
+--- /dev/null
++++ b/excalidraw-app/comments/author.ts
+@@ -0,0 +1,50 @@
++// Who is writing: the member's mesh name, as our client's server reports it
++// (`GET /whoami`, from the X-Mesh-Name header the mesh gateway sets on every
++// request), else the collaboration username, else "anonymous".
++//
++// Attribution, not proof: the name ends up in scene data, which every member
++// of a room can write.
++
++import { importUsernameFromLocalStorage } from "../data/localStorage";
++
++export const WHOAMI_PATH = "/whoami";
++
++export const ANONYMOUS = "anonymous";
++
++let meshName: string | null = null;
++let request: Promise<string> | null = null;
++
++/**
++ * Asks the server once per page; later calls get the same answer. An error,
++ * or a server that isn't ours (the dev server answers with the app's HTML),
++ * is an empty name.
++ */
++export const fetchMeshName = (): Promise<string> => {
++  if (!request) {
++    request = fetch(WHOAMI_PATH, {
++      cache: "no-store",
++      credentials: "same-origin",
++      headers: { Accept: "application/json" },
++    })
++      .then((response) => (response.ok ? response.json() : null))
++      .then((body) =>
++        body && typeof body.name === "string" ? body.name.trim() : "",
++      )
++      .catch(() => "")
++      .then((name) => {
++        meshName = name;
++        return name;
++      });
++  }
++  return request;
++};
++
++/** The name to sign with now (the mesh name once it has arrived). */
++export const getAuthorName = (): string =>
++  meshName || importUsernameFromLocalStorage()?.trim() || ANONYMOUS;
++
++/** for tests: forget the answer */
++export const resetAuthorName = () => {
++  meshName = null;
++  request = null;
++};
+diff --git a/excalidraw-app/comments/controller.ts b/excalidraw-app/comments/controller.ts
+new file mode 100644
+index 0000000..a53327a
+--- /dev/null
++++ b/excalidraw-app/comments/controller.ts
+@@ -0,0 +1,273 @@
++// Drives comments on one editor instance, through its public imperative API
++// only. No React here: the sidebar tab and the pins on the canvas are two
++// views of this controller (see `useComments.ts`).
++
++import { CaptureUpdateAction } from "@excalidraw/excalidraw";
++
++import { newElementWith } from "@excalidraw/element";
++
++import type {
++  ExcalidrawElement,
++  ExcalidrawGenericElement,
++} from "@excalidraw/element/types";
++import type {
++  ExcalidrawImperativeAPI,
++  UnsubscribeCallback,
++} from "@excalidraw/excalidraw/types";
++
++import { fetchMeshName, getAuthorName } from "./author";
++import {
++  createReply,
++  createThread,
++  deleteComment,
++  getThreads,
++  isCommentElement,
++  setResolved,
++} from "./model";
++
++export type CommentsState = Readonly<{
++  /** "add comment" was chosen: the next click on the canvas drops the pin */
++  placing: boolean;
++  /** a pin dropped, its first comment not written yet (scene coordinates) */
++  draft: Readonly<{ x: number; y: number }> | null;
++  /** the thread shown open on the canvas */
++  openThreadId: string | null;
++}>;
++
++export const IDLE_COMMENTS_STATE: CommentsState = {
++  placing: false,
++  draft: null,
++  openThreadId: null,
++};
++
++const isUnlockedMarker = (element: ExcalidrawElement) =>
++  !element.locked && !element.isDeleted && isCommentElement(element);
++
++export class CommentsController {
++  private state: CommentsState = IDLE_COMMENTS_STATE;
++  private listeners = new Set<() => void>();
++
++  // (the editor drops these subscriptions when it unmounts)
++  constructor(private readonly api: ExcalidrawImperativeAPI) {
++    // a click on a comment's marker would show the editor's "unlock"
++    // button for an element nobody can see: never for a marker
++    api.onStateChange(["activeLockedId"], (appState) => {
++      const id = appState.activeLockedId;
++      const element = id ? this.findElement(id) : undefined;
++      if (element && isCommentElement(element)) {
++        api.updateScene({ appState: { activeLockedId: null } });
++      }
++    });
++    // a click on the canvas closes what is open
++    api.onPointerDown(() => this.close());
++    // the canvas menu's "Unlock all" unlocks markers too, which select-all
++    // would then pick: lock them again, as a correction rather than an edit
++    api.onChange((elements) => {
++      if (elements.some((element) => isUnlockedMarker(element))) {
++        queueMicrotask(() => this.relockMarkers());
++      }
++    });
++  }
++
++  private relockMarkers() {
++    if (this.api.isDestroyed) {
++      return;
++    }
++    const elements = this.api.getSceneElementsIncludingDeleted();
++    if (!elements.some((element) => isUnlockedMarker(element))) {
++      return;
++    }
++    this.api.updateScene({
++      elements: elements.map((element) =>
++        isUnlockedMarker(element)
++          ? newElementWith(element as ExcalidrawGenericElement, {
++              locked: true,
++            })
++          : element,
++      ),
++      captureUpdate: CaptureUpdateAction.NEVER,
++    });
++  }
++
++  // ---------------------------------------------------------------------------
++  // state, for the views
++  // ---------------------------------------------------------------------------
++
++  getState = (): CommentsState => this.state;
++
++  subscribe = (listener: () => void): UnsubscribeCallback => {
++    this.listeners.add(listener);
++    return () => {
++      this.listeners.delete(listener);
++    };
++  };
++
++  private setState(patch: Partial<CommentsState>) {
++    const next = { ...this.state, ...patch };
++    if (
++      next.placing === this.state.placing &&
++      next.draft === this.state.draft &&
++      next.openThreadId === this.state.openThreadId
++    ) {
++      return;
++    }
++    this.state = next;
++    for (const listener of [...this.listeners]) {
++      listener();
++    }
++  }
++
++  /** The name comments are signed with now. */
++  getMe = () => getAuthorName();
++
++  /** Starts asking the server who we are (once per page). */
++  identify = () => fetchMeshName();
++
++  getThreads = () =>
++    this.api.isDestroyed ? [] : getThreads(this.api.getSceneElements());
++
++  private findElement(id: string): ExcalidrawElement | undefined {
++    return this.api.getSceneElementsMapIncludingDeleted().get(id);
++  }
++
++  // ---------------------------------------------------------------------------
++  // placing a pin, and its first comment
++  // ---------------------------------------------------------------------------
++
++  /** "Add comment": the next click on the canvas drops a pin. */
++  startPlacing = () => {
++    this.identify();
++    if (!this.api.getEditorInterface().canFitSidebar) {
++      // a sidebar that doesn't fit beside the canvas covers it
++      this.api.updateScene({ appState: { openSidebar: null } });
++    }
++    this.setState({ placing: true, draft: null, openThreadId: null });
++  };
++
++  cancelPlacing = () => this.setState({ placing: false });
++
++  /** Drops the pin at a point of the scene; the thread starts once written. */
++  place = (point: { x: number; y: number }) => {
++    this.setState({ placing: false, draft: { x: point.x, y: point.y } });
++  };
++
++  /**
++   * Writes the first comment of the dropped pin.
++   * @returns the new thread's id, or `null` for an empty text
++   */
++  submitDraft = (text: string): string | null => {
++    const draft = this.state.draft;
++    if (!draft || this.api.isDestroyed) {
++      return null;
++    }
++    const root = createThread(draft, text, this.getMe(), Date.now());
++    if (!root) {
++      return null;
++    }
++    this.writeElements((elements) => [...elements, root]);
++    this.setState({ draft: null, openThreadId: root.id });
++    return root.id;
++  };
++
++  // ---------------------------------------------------------------------------
++  // threads
++  // ---------------------------------------------------------------------------
++
++  /** Opens a thread on the canvas; `reveal` also brings its pin into view. */
++  open = (threadId: string, { reveal = false } = {}) => {
++    const thread = this.getThreads().find(
++      (candidate) => candidate.id === threadId,
++    );
++    if (!thread) {
++      return;
++    }
++    this.identify();
++    this.setState({ openThreadId: thread.id, placing: false, draft: null });
++    if (reveal) {
++      this.api.setViewport({
++        target: [thread.x, thread.y, thread.x, thread.y],
++        fit: "none",
++        // clear of the editor's UI, the open sidebar included
++        offsets: { ui: true },
++        animation: !window.matchMedia?.("(prefers-reduced-motion: reduce)")
++          ?.matches,
++      });
++    }
++  };
++
++  /** Closes what is open: the thread, the unwritten pin, "add comment". */
++  close = () => {
++    this.setState({ openThreadId: null, draft: null, placing: false });
++  };
++
++  /** @returns whether a reply was written */
++  reply = (threadId: string, text: string): boolean => {
++    const thread = this.getThreads().find(
++      (candidate) => candidate.id === threadId,
++    );
++    const reply = thread && createReply(thread, text, this.getMe(), Date.now());
++    if (!reply) {
++      return false;
++    }
++    this.writeElements((elements) => [...elements, reply]);
++    return true;
++  };
++
++  /** Resolves (or with `false`, reopens) a thread: anyone may. */
++  resolve = (threadId: string, resolved = true) => {
++    this.update((elements) =>
++      setResolved(elements, threadId, resolved, this.getMe(), Date.now()),
++    );
++    if (resolved && this.state.openThreadId === threadId) {
++      this.setState({ openThreadId: null });
++    }
++  };
++
++  /** Deletes one of one's own comments. */
++  delete = (commentId: string) => {
++    this.update((elements) => deleteComment(elements, commentId, this.getMe()));
++    const open = this.state.openThreadId;
++    if (open && !this.getThreads().some((thread) => thread.id === open)) {
++      this.setState({ openThreadId: null });
++    }
++  };
++
++  private update(
++    change: (
++      elements: readonly ExcalidrawElement[],
++    ) => readonly ExcalidrawElement[] | null,
++  ) {
++    if (this.api.isDestroyed) {
++      return;
++    }
++    const next = change(this.api.getSceneElementsIncludingDeleted());
++    if (next) {
++      this.writeElements(() => next);
++    }
++  }
++
++  private writeElements(
++    update: (
++      elements: readonly ExcalidrawElement[],
++    ) => readonly ExcalidrawElement[],
++  ) {
++    this.api.updateScene({
++      // deleted elements included: `updateScene` replaces the scene
++      elements: update(this.api.getSceneElementsIncludingDeleted()),
++      // an ordinary edit: undoable, and synced like any other change
++      captureUpdate: CaptureUpdateAction.IMMEDIATELY,
++    });
++  }
++}
++
++const controllers = new WeakMap<ExcalidrawImperativeAPI, CommentsController>();
++
++/** The one controller of an editor instance. */
++export const getCommentsController = (api: ExcalidrawImperativeAPI) => {
++  let controller = controllers.get(api);
++  if (!controller) {
++    controller = new CommentsController(api);
++    controllers.set(api, controller);
++  }
++  return controller;
++};
+diff --git a/excalidraw-app/comments/index.ts b/excalidraw-app/comments/index.ts
+new file mode 100644
+index 0000000..80be9f2
+--- /dev/null
++++ b/excalidraw-app/comments/index.ts
+@@ -0,0 +1,2 @@
++export { CommentPins } from "./CommentPins";
++export { CommentsTab } from "./CommentsTab";
+diff --git a/excalidraw-app/comments/model.ts b/excalidraw-app/comments/model.ts
+new file mode 100644
+index 0000000..ff17c42
+--- /dev/null
++++ b/excalidraw-app/comments/model.ts
+@@ -0,0 +1,386 @@
++// Comments are scene elements: one invisible, locked marker per comment,
++// carrying the comment in `customData.comment`. Everything in this file is
++// pure: it turns elements into threads and threads into element updates, and
++// knows nothing about the editor instance, the DOM or React.
++//
++// One element per comment, not per thread: the collaboration layer keeps the
++// newest revision of each element whole (by version, then versionNonce), so
++// two members replying at once to a thread kept in one element would lose a
++// reply. A thread's first comment (its root) carries the pin and the
++// resolved state; a reply is its own element, pointing at the root's id.
++
++import { newElement, newElementWith } from "@excalidraw/element";
++
++import type {
++  ExcalidrawElement,
++  ExcalidrawGenericElement,
++} from "@excalidraw/element/types";
++
++/** where a comment lives on its element: `element.customData.comment` */
++export const COMMENT_DATA_KEY = "comment";
++
++/** the format of `customData.comment`; a reader skips any other */
++export const COMMENT_DATA_VERSION = 1;
++
++/** longest comment kept, in characters (scene data, synced to everyone) */
++export const MAX_COMMENT_LENGTH = 5000;
++
++/** the marker's side, in scene units: tiny, but not 0 × 0 (see below) */
++const MARKER_SIZE = 1;
++
++/** What a comment element carries, as stored. */
++export type CommentData = {
++  v: typeof COMMENT_DATA_VERSION;
++  /** id of the thread's root element; the root's own id on the root */
++  thread: string;
++  author: string;
++  text: string;
++  /** when it was written, ms since the epoch (the writer's clock) */
++  at: number;
++  // ----- on the root only ----------------------------------------------------
++  resolved?: boolean;
++  resolvedBy?: string;
++  resolvedAt?: number;
++  /** the root's author deleted it while the thread had replies */
++  deleted?: boolean;
++};
++
++export type Comment = {
++  /** id of the element */
++  id: string;
++  thread: string;
++  author: string;
++  text: string;
++  at: number;
++  /** a deleted root kept for its replies: no text, no author shown */
++  deleted: boolean;
++};
++
++export type Thread = {
++  /** id of the root element */
++  id: string;
++  /** the pin, in scene coordinates */
++  x: number;
++  y: number;
++  root: Comment;
++  replies: Comment[];
++  resolved: boolean;
++  resolvedBy: string | null;
++  resolvedAt: number | null;
++  /** the newest comment's time: threads are listed by it */
++  lastAt: number;
++};
++
++const isString = (value: unknown): value is string => typeof value === "string";
++const isTime = (value: unknown): value is number =>
++  typeof value === "number" && Number.isFinite(value);
++
++/**
++ * The comment an element carries, or `null`. Scene data is written by every
++ * member of a room, so nothing in it is taken on trust: a malformed comment
++ * is no comment.
++ */
++export const getCommentData = (
++  element: ExcalidrawElement,
++): CommentData | null => {
++  const data = element.customData?.[COMMENT_DATA_KEY];
++  if (
++    !data ||
++    typeof data !== "object" ||
++    data.v !== COMMENT_DATA_VERSION ||
++    !isString(data.thread) ||
++    !isString(data.author) ||
++    !isString(data.text) ||
++    !isTime(data.at)
++  ) {
++    return null;
++  }
++  return data as CommentData;
++};
++
++export const isCommentElement = (element: ExcalidrawElement) =>
++  getCommentData(element) !== null;
++
++const toComment = (element: ExcalidrawElement, data: CommentData) => ({
++  id: element.id,
++  thread: data.thread,
++  author: data.author,
++  text: data.text.slice(0, MAX_COMMENT_LENGTH),
++  at: data.at,
++  deleted: element.id === data.thread && data.deleted === true,
++});
++
++const byTimeThenId = (a: Comment, b: Comment) =>
++  a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
++
++/**
++ * The scene's threads: open ones first, then resolved ones, each group with
++ * the most recently active first. Deleted elements are not comments; a reply
++ * whose root is gone is not shown, nor is a deleted root left without
++ * replies.
++ */
++export const getThreads = (
++  elements: readonly ExcalidrawElement[],
++): Thread[] => {
++  const roots: { element: ExcalidrawElement; data: CommentData }[] = [];
++  const replies = new Map<string, Comment[]>();
++  for (const element of elements) {
++    if (element.isDeleted) {
++      continue;
++    }
++    const data = getCommentData(element);
++    if (!data) {
++      continue;
++    }
++    if (data.thread === element.id) {
++      roots.push({ element, data });
++    } else {
++      const list = replies.get(data.thread) ?? [];
++      list.push(toComment(element, data));
++      replies.set(data.thread, list);
++    }
++  }
++
++  const threads: Thread[] = [];
++  for (const { element, data } of roots) {
++    const root = toComment(element, data);
++    const threadReplies = (replies.get(element.id) ?? []).sort(byTimeThenId);
++    if (root.deleted && !threadReplies.length) {
++      continue;
++    }
++    const resolved = data.resolved === true;
++    threads.push({
++      id: element.id,
++      x: element.x,
++      y: element.y,
++      root,
++      replies: threadReplies,
++      resolved,
++      resolvedBy:
++        resolved && isString(data.resolvedBy) ? data.resolvedBy : null,
++      resolvedAt: resolved && isTime(data.resolvedAt) ? data.resolvedAt : null,
++      lastAt: Math.max(root.at, ...threadReplies.map((reply) => reply.at)),
++    });
++  }
++
++  return threads.sort(
++    (a, b) =>
++      Number(a.resolved) - Number(b.resolved) ||
++      b.lastAt - a.lastAt ||
++      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
++  );
++};
++
++/** The first line of a comment, for a list. */
++export const getFirstLine = (text: string) =>
++  text.trim().split("\n", 1)[0].trim();
++
++/** Text as it is stored: trimmed, bounded; `null` when nothing is left. */
++export const normalizeText = (text: string): string | null => {
++  const trimmed = text.trim().slice(0, MAX_COMMENT_LENGTH);
++  return trimmed ? trimmed : null;
++};
++
++/**
++ * The marker: an element nobody sees or picks. Transparent and at opacity 0,
++ * so neither the canvas nor a PNG/SVG export shows it; locked, so select-all,
++ * box selection and the eraser pass it by. Not 0 × 0: the editor deletes
++ * "invisibly small" elements when it loads a scene, and the comment with it.
++ */
++const newMarker = (
++  x: number,
++  y: number,
++  data: (id: string) => CommentData,
++): NonNullable<ExcalidrawGenericElement> => {
++  const marker = newElement({
++    type: "rectangle",
++    x,
++    y,
++    width: MARKER_SIZE,
++    height: MARKER_SIZE,
++    strokeColor: "transparent",
++    backgroundColor: "transparent",
++    fillStyle: "solid",
++    strokeWidth: 1,
++    strokeStyle: "solid",
++    roughness: 0,
++    opacity: 0,
++    roundness: null,
++    locked: true,
++  });
++  // the root's data names its own id, which exists only now
++  return newElementWith(
++    marker,
++    { customData: { [COMMENT_DATA_KEY]: data(marker.id) } },
++    true,
++  );
++};
++
++/** A new thread at a point of the canvas: its root comment's element. */
++export const createThread = (
++  point: { x: number; y: number },
++  text: string,
++  author: string,
++  now: number,
++) => {
++  const normalized = normalizeText(text);
++  if (normalized === null) {
++    return null;
++  }
++  return newMarker(point.x, point.y, (id) => ({
++    v: COMMENT_DATA_VERSION,
++    thread: id,
++    author,
++    text: normalized,
++    at: now,
++  }));
++};
++
++/** A reply to a thread: its own element, on the thread's pin. */
++export const createReply = (
++  thread: Pick<Thread, "id" | "x" | "y">,
++  text: string,
++  author: string,
++  now: number,
++) => {
++  const normalized = normalizeText(text);
++  if (normalized === null) {
++    return null;
++  }
++  return newMarker(thread.x, thread.y, () => ({
++    v: COMMENT_DATA_VERSION,
++    thread: thread.id,
++    author,
++    text: normalized,
++    at: now,
++  }));
++};
++
++const updateData = (
++  element: ExcalidrawElement,
++  update: (data: CommentData) => CommentData,
++): ExcalidrawElement => {
++  const data = getCommentData(element)!;
++  return newElementWith(element as ExcalidrawGenericElement, {
++    customData: { ...element.customData, [COMMENT_DATA_KEY]: update(data) },
++  });
++};
++
++/**
++ * Resolves or reopens a thread (anyone may). Returns the scene with the
++ * root updated, or `null` when there is nothing to do.
++ */
++export const setResolved = (
++  elements: readonly ExcalidrawElement[],
++  threadId: string,
++  resolved: boolean,
++  by: string,
++  now: number,
++): ExcalidrawElement[] | null => {
++  const root = elements.find((element) => element.id === threadId);
++  const data = root && !root.isDeleted ? getCommentData(root) : null;
++  if (!root || !data || data.thread !== root.id) {
++    return null;
++  }
++  if ((data.resolved === true) === resolved) {
++    return null;
++  }
++  return elements.map((element) =>
++    element === root
++      ? updateData(
++          element,
++          ({ resolved: _r, resolvedBy, resolvedAt, ...rest }) =>
++            resolved
++              ? { ...rest, resolved: true, resolvedBy: by, resolvedAt: now }
++              : rest,
++        )
++      : element,
++  );
++};
++
++/** Whether `me` may delete the comment: their own, and not already gone. */
++export const canDelete = (comment: Comment, me: string) =>
++  !comment.deleted && comment.author === me;
++
++/**
++ * Deletes one's own comment. A reply's element is deleted. A root with
++ * replies stays as an empty "deleted" root, so that the thread and its pin
++ * stay with the others' replies; a root without is deleted with its thread.
++ * When the last reply under an emptied root goes, the root goes too.
++ *
++ * Returns the scene with the change, or `null` when `me` may not (not their
++ * comment, or no such comment). One `updateScene`: one undo step.
++ */
++export const deleteComment = (
++  elements: readonly ExcalidrawElement[],
++  commentId: string,
++  me: string,
++): ExcalidrawElement[] | null => {
++  const target = elements.find((element) => element.id === commentId);
++  const data = target && !target.isDeleted ? getCommentData(target) : null;
++  if (!target || !data || !canDelete(toComment(target, data), me)) {
++    return null;
++  }
++  const liveReplies = (except?: string) =>
++    elements.filter((element) => {
++      if (element.isDeleted || element.id === except) {
++        return false;
++      }
++      const reply = getCommentData(element);
++      return (
++        !!reply && reply.thread === data.thread && element.id !== data.thread
++      );
++    });
++
++  const isRoot = target.id === data.thread;
++  if (isRoot) {
++    const keep = liveReplies().length > 0;
++    return elements.map((element) => {
++      if (element !== target) {
++        return element;
++      }
++      return keep
++        ? updateData(element, (rootData) => ({
++            ...rootData,
++            text: "",
++            deleted: true,
++          }))
++        : newElementWith(element, { isDeleted: true });
++    });
++  }
++
++  const root = elements.find((element) => element.id === data.thread);
++  const rootData = root && !root.isDeleted ? getCommentData(root) : null;
++  const dropRoot =
++    !!root && rootData?.deleted === true && !liveReplies(target.id).length;
++  return elements.map((element) =>
++    element === target || (dropRoot && element === root)
++      ? newElementWith(element, { isDeleted: true })
++      : element,
++  );
++};
++
++/** Whether two thread lists show the same (for re-rendering only on change). */
++export const isSameThreadList = (a: readonly Thread[], b: readonly Thread[]) =>
++  a.length === b.length &&
++  a.every((thread, index) => {
++    const other = b[index];
++    return (
++      thread.id === other.id &&
++      thread.x === other.x &&
++      thread.y === other.y &&
++      thread.resolved === other.resolved &&
++      thread.resolvedBy === other.resolvedBy &&
++      thread.resolvedAt === other.resolvedAt &&
++      isSameComment(thread.root, other.root) &&
++      thread.replies.length === other.replies.length &&
++      thread.replies.every((reply, i) => isSameComment(reply, other.replies[i]))
++    );
++  });
++
++const isSameComment = (a: Comment, b: Comment) =>
++  a.id === b.id &&
++  a.text === b.text &&
++  a.author === b.author &&
++  a.at === b.at &&
++  a.deleted === b.deleted;
+diff --git a/excalidraw-app/comments/strings.ts b/excalidraw-app/comments/strings.ts
+new file mode 100644
+index 0000000..7d5d0eb
+--- /dev/null
++++ b/excalidraw-app/comments/strings.ts
+@@ -0,0 +1,45 @@
++// Every user-facing string of the comments feature, in one place: English
++// only for now, so that they can move to the locale files in one go.
++
++export const COMMENTS_STRINGS = {
++  add: "Add comment",
++  addHint: "Click where the comment belongs",
++  cancelPlacing: "Cancel (Esc)",
++  empty: "No comments yet. Add one, then click where it belongs on the canvas.",
++  hint: "Comments are part of the drawing: everyone in this room, and every copy of it, has them.",
++  resolvedSection: (count: number) => `Resolved (${count})`,
++  replies: (count: number) => (count === 1 ? "1 reply" : `${count} replies`),
++  placeholderNew: "Write a comment…",
++  placeholderReply: "Reply…",
++  submitNew: "Comment",
++  submitReply: "Reply",
++  submitHint: "Ctrl+Enter sends, Esc closes",
++  cancel: "Cancel",
++  resolve: "Resolve",
++  reopen: "Reopen",
++  resolvedBy: (name: string) => `Resolved by ${name}`,
++  delete: "Delete",
++  deleteTitle: "Delete your comment",
++  deleted: "Comment deleted",
++  close: "Close",
++  pin: (author: string, firstLine: string) =>
++    `Comment by ${author}: ${firstLine}`,
++  thread: "Comment thread",
++  pins: "Comments on the canvas",
++} as const;
++
++/** A comment's time, short: today's as a time, older ones as a date. */
++export const formatTime = (at: number, now = Date.now()) => {
++  const date = new Date(at);
++  const sameDay = new Date(now).toDateString() === date.toDateString();
++  return sameDay
++    ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
++    : date.toLocaleDateString(undefined, {
++        day: "numeric",
++        month: "short",
++        year:
++          new Date(now).getFullYear() === date.getFullYear()
++            ? undefined
++            : "numeric",
++      });
++};
+diff --git a/excalidraw-app/comments/useComments.ts b/excalidraw-app/comments/useComments.ts
+new file mode 100644
+index 0000000..984f616
+--- /dev/null
++++ b/excalidraw-app/comments/useComments.ts
+@@ -0,0 +1,82 @@
++import { useExcalidrawAPI } from "@excalidraw/excalidraw";
++import { useEffect, useRef, useState, useSyncExternalStore } from "react";
++
++import type { ExcalidrawElement } from "@excalidraw/element/types";
++
++import { getAuthorName } from "./author";
++import { IDLE_COMMENTS_STATE, getCommentsController } from "./controller";
++import { getThreads, isSameThreadList } from "./model";
++
++import type { CommentsController, CommentsState } from "./controller";
++import type { Thread } from "./model";
++
++const subscribeToNothing = () => () => {};
++const getIdleState = () => IDLE_COMMENTS_STATE;
++
++/**
++ * The editor's comments controller and its current state. Must render inside
++ * <Excalidraw>; `controller` is `null` until the editor is ready.
++ */
++export const useCommentsController = (): {
++  controller: CommentsController | null;
++  state: CommentsState;
++} => {
++  const api = useExcalidrawAPI();
++  const controller =
++    api && !api.isDestroyed ? getCommentsController(api) : null;
++  const state = useSyncExternalStore(
++    controller?.subscribe ?? subscribeToNothing,
++    controller?.getState ?? getIdleState,
++  );
++  return { controller, state };
++};
++
++/**
++ * The scene's threads, kept current. The scene changes on every stroke, the
++ * threads seldom: the component re-renders only when a comment changed.
++ */
++export const useThreads = (): readonly Thread[] => {
++  const api = useExcalidrawAPI();
++  const [threads, setThreads] = useState<readonly Thread[]>([]);
++  const latest = useRef(threads);
++
++  useEffect(() => {
++    if (!api || api.isDestroyed) {
++      return;
++    }
++    const update = (
++      elements: readonly ExcalidrawElement[] = api.getSceneElements(),
++    ) => {
++      const next = getThreads(elements);
++      if (!isSameThreadList(latest.current, next)) {
++        latest.current = next;
++        setThreads(next);
++      }
++    };
++    update();
++    return api.onChange((elements) => update(elements));
++  }, [api]);
++
++  return threads;
++};
++
++/**
++ * The name comments are signed with, once the server has said (or not).
++ * Asks it on first use.
++ */
++export const useAuthorName = (): string => {
++  const { controller } = useCommentsController();
++  const [name, setName] = useState(getAuthorName);
++  useEffect(() => {
++    let live = true;
++    controller?.identify().then(() => {
++      if (live) {
++        setName(getAuthorName());
++      }
++    });
++    return () => {
++      live = false;
++    };
++  }, [controller]);
++  return name;
++};
+diff --git a/excalidraw-app/components/AppSidebar.tsx b/excalidraw-app/components/AppSidebar.tsx
+index 426f174..5895250 100644
+--- a/excalidraw-app/components/AppSidebar.tsx
++++ b/excalidraw-app/components/AppSidebar.tsx
+@@ -1,74 +1,17 @@
+-import { DefaultSidebar, Sidebar, THEME } from "@excalidraw/excalidraw";
++import { DefaultSidebar, Sidebar } from "@excalidraw/excalidraw";
+ import {
+   messageCircleIcon,
+   presentationIcon,
+ } from "@excalidraw/excalidraw/components/icons";
+-import { LinkButton } from "@excalidraw/excalidraw/components/LinkButton";
+ import { useUIAppState } from "@excalidraw/excalidraw/context/ui-appState";
+ 
++import { CommentPins, CommentsTab } from "../comments";
+ import { PresentationControls, PresentationTab } from "../presentation";
+ 
+ import "./AppSidebar.scss";
+ 
+-type SidebarPromoCopyProps = {
+-  text: string;
+-};
+-
+-const SidebarPromoCopy = (props: SidebarPromoCopyProps) => {
+-  return (
+-    <div className="app-sidebar-promo-copy">
+-      <div className="app-sidebar-promo-illustration" aria-hidden="true">
+-        <svg
+-          xmlns="http://www.w3.org/2000/svg"
+-          viewBox="0 0 300 250"
+-          className="app-sidebar-promo-heart"
+-        >
+-          <path
+-            d="M 145 75
+-           C 110 35, 60 55, 65 120
+-           C 70 180, 140 190, 215 200
+-           C 225 180, 260 110, 235 55
+-           C 210 -5, 140 20, 160 105"
+-            fill="none"
+-            stroke="#D06B64"
+-            strokeWidth="16"
+-            strokeLinecap="round"
+-          />
+-        </svg>
+-
+-        <div className="app-sidebar-promo-trial-note excalifont">
+-          14 days of
+-          <br />
+-          free trial
+-        </div>
+-        <svg
+-          className="app-sidebar-promo-trial-arrow"
+-          viewBox="0 0 72 48"
+-          fill="none"
+-          xmlns="http://www.w3.org/2000/svg"
+-        >
+-          <path
+-            d="M5 6C23 1 50 8 48 32"
+-            stroke="currentColor"
+-            strokeWidth="2"
+-            strokeLinecap="round"
+-          />
+-          <path
+-            d="M42 26L48 32L54 26"
+-            stroke="currentColor"
+-            strokeWidth="2"
+-            strokeLinecap="round"
+-            strokeLinejoin="round"
+-          />
+-        </svg>
+-      </div>
+-      <div className="app-sidebar-promo-text">{props.text}</div>
+-    </div>
+-  );
+-};
+-
+ const AppSidebarTabs = () => {
+-  const { theme, openSidebar } = useUIAppState();
++  const { openSidebar } = useUIAppState();
+ 
+   return (
+     <DefaultSidebar>
+@@ -87,25 +30,7 @@ const AppSidebarTabs = () => {
+         </Sidebar.TabTrigger>
+       </DefaultSidebar.TabTriggers>
+       <Sidebar.Tab tab="comments">
+-        <div className="app-sidebar-promo-container">
+-          <div
+-            className="app-sidebar-promo-image"
+-            style={{
+-              ["--image-source" as any]: `url(/sidebar-comments-promo-${
+-                theme === THEME.DARK ? "dark" : "light"
+-              }.jpg)`,
+-              opacity: 0.9,
+-            }}
+-          />
+-          <SidebarPromoCopy text="Make comments with Excalidraw+" />
+-          <LinkButton
+-            href={`${
+-              import.meta.env.VITE_APP_PLUS_LP
+-            }/plus?utm_source=excalidraw&utm_medium=app&utm_content=comments_promo#excalidraw-redirect`}
+-          >
+-            Sign up now
+-          </LinkButton>
+-        </div>
++        <CommentsTab />
+       </Sidebar.Tab>
+       <Sidebar.Tab tab="presentation" className="px-3">
+         <PresentationTab />
+@@ -117,6 +42,8 @@ const AppSidebarTabs = () => {
+ export const AppSidebar = () => (
+   <>
+     <AppSidebarTabs />
++    {/* not in the sidebar: pins live on the canvas */}
++    <CommentPins />
+     {/* not in the sidebar: that is closed while presenting */}
+     <PresentationControls />
+   </>
+diff --git a/excalidraw-app/tests/comments.test.ts b/excalidraw-app/tests/comments.test.ts
+new file mode 100644
+index 0000000..c8f3044
+--- /dev/null
++++ b/excalidraw-app/tests/comments.test.ts
+@@ -0,0 +1,345 @@
++import {
++  reconcileElements,
++  restoreElements,
++  serializeAsJSON,
++} from "@excalidraw/excalidraw";
++import { getDefaultAppState } from "@excalidraw/excalidraw/appState";
++import {
++  isInvisiblySmallElement,
++  newElementWith,
++  shouldIgnoreElementFromSelection,
++  syncInvalidIndices,
++} from "@excalidraw/element";
++
++import type {
++  ExcalidrawElement,
++  OrderedExcalidrawElement,
++} from "@excalidraw/element/types";
++import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
++import type { AppState } from "@excalidraw/excalidraw/types";
++
++import {
++  COMMENT_DATA_KEY,
++  canDelete,
++  createReply,
++  createThread,
++  deleteComment,
++  getCommentData,
++  getFirstLine,
++  getThreads,
++  isSameThreadList,
++  normalizeText,
++  setResolved,
++} from "../comments/model";
++
++const appState = () =>
++  ({ ...getDefaultAppState(), width: 1600, height: 900 } as AppState);
++
++const thread = (text: string, author: string, at: number, x = 0, y = 0) =>
++  createThread({ x, y }, text, author, at)!;
++
++const texts = (elements: readonly ExcalidrawElement[]) =>
++  getThreads(elements).map((t) => [
++    t.root.deleted ? "(deleted)" : t.root.text,
++    ...t.replies.map((reply) => reply.text),
++  ]);
++
++/** a peer's copy of a scene, as it arrives over the wire */
++const copy = <T extends ExcalidrawElement>(elements: readonly T[]) =>
++  JSON.parse(JSON.stringify(elements)) as T[];
++
++describe("comments: the element", () => {
++  it("is an invisible, locked marker at the pin, carrying the comment", () => {
++    const root = thread("  Look here\nsecond line  ", "alice", 1000, 120, -40);
++    expect(root).toMatchObject({
++      type: "rectangle",
++      x: 120,
++      y: -40,
++      width: 1,
++      height: 1,
++      opacity: 0,
++      strokeColor: "transparent",
++      backgroundColor: "transparent",
++      locked: true,
++      isDeleted: false,
++    });
++    expect(root.customData).toEqual({
++      [COMMENT_DATA_KEY]: {
++        v: 1,
++        thread: root.id,
++        author: "alice",
++        text: "Look here\nsecond line",
++        at: 1000,
++      },
++    });
++    // nobody selects it, and loading a scene doesn't throw it away as
++    // "invisibly small"
++    expect(shouldIgnoreElementFromSelection(root)).toBe(true);
++    expect(isInvisiblySmallElement(root)).toBe(false);
++  });
++
++  it("takes no empty comment", () => {
++    expect(createThread({ x: 0, y: 0 }, "  \n ", "alice", 1)).toBeNull();
++    const root = thread("hi", "alice", 1);
++    expect(createReply({ id: root.id, x: 0, y: 0 }, "", "bob", 2)).toBeNull();
++    expect(normalizeText("x".repeat(6000))).toHaveLength(5000);
++  });
++
++  it("reads only well-formed comments", () => {
++    const root = thread("hi", "alice", 1);
++    const bad = (data: unknown) =>
++      newElementWith(root, { customData: { [COMMENT_DATA_KEY]: data } });
++    expect(getCommentData(root)).not.toBeNull();
++    for (const data of [
++      null,
++      "hi",
++      { ...root.customData!.comment, v: 2 },
++      { ...root.customData!.comment, author: 3 },
++      { ...root.customData!.comment, text: undefined },
++      { ...root.customData!.comment, at: "yesterday" },
++    ]) {
++      expect(getCommentData(bad(data))).toBeNull();
++    }
++    expect(getThreads([bad({ thread: root.id })])).toEqual([]);
++  });
++
++  it("survives an .excalidraw file, the server's copy and loading", () => {
++    const root = thread("hi", "alice", 1);
++    const reply = createReply(getThreads([root])[0], "yo", "bob", 2)!;
++    const scene = syncInvalidIndices([root, reply]);
++    for (const type of ["local", "database"] as const) {
++      const json = serializeAsJSON(scene, appState(), {}, type);
++      const loaded = restoreElements(JSON.parse(json).elements, null, {
++        // as the editor loads a scene
++        deleteInvisibleElements: true,
++        repairBindings: true,
++      });
++      expect(texts(loaded)).toEqual([["hi", "yo"]]);
++      expect(loaded.every((element) => element.locked)).toBe(true);
++    }
++  });
++});
++
++describe("comments: threads", () => {
++  it("groups replies under their thread, oldest first", () => {
++    const a = thread("A", "alice", 100, 10, 20);
++    const b = thread("B", "bob", 200);
++    const threadA = getThreads([a])[0];
++    const r2 = createReply(threadA, "A2", "bob", 300)!;
++    const r1 = createReply(threadA, "A1", "carol", 150)!;
++    const threads = getThreads([a, b, r2, r1]);
++    // the most recently active first
++    expect(texts([a, b, r2, r1])).toEqual([["A", "A1", "A2"], ["B"]]);
++    expect(threads[0]).toMatchObject({
++      id: a.id,
++      x: 10,
++      y: 20,
++      resolved: false,
++      lastAt: 300,
++    });
++    expect(threads[0].replies.map((reply) => reply.author)).toEqual([
++      "carol",
++      "bob",
++    ]);
++    // a reply sits on its thread's pin
++    expect([r1.x, r1.y]).toEqual([10, 20]);
++  });
++
++  it("lists open threads first, each group by latest activity", () => {
++    const old = thread("old", "a", 1);
++    const mid = thread("mid", "a", 2);
++    const recent = thread("recent", "a", 3);
++    const resolvedOld = thread("resolved old", "a", 4);
++    const resolvedNew = thread("resolved new", "a", 5);
++    let scene: ExcalidrawElement[] = [
++      old,
++      mid,
++      recent,
++      resolvedOld,
++      resolvedNew,
++    ];
++    scene = setResolved(scene, resolvedOld.id, true, "b", 10)!;
++    scene = setResolved(scene, resolvedNew.id, true, "b", 11)!;
++    // a reply brings an old thread up
++    scene.push(createReply(getThreads([old])[0], "bump", "c", 6)!);
++    expect(texts(scene).map((t) => t[0])).toEqual([
++      "old",
++      "recent",
++      "mid",
++      "resolved new",
++      "resolved old",
++    ]);
++  });
++
++  it("is resolved and reopened by anyone, on the root alone", () => {
++    const root = thread("A", "alice", 1);
++    const reply = createReply(getThreads([root])[0], "B", "bob", 2)!;
++    const resolved = setResolved([root, reply], root.id, true, "carol", 5)!;
++    expect(resolved[1]).toBe(reply);
++    expect(getThreads(resolved)[0]).toMatchObject({
++      resolved: true,
++      resolvedBy: "carol",
++      resolvedAt: 5,
++    });
++    // nothing to do twice
++    expect(setResolved(resolved, root.id, true, "dave", 6)).toBeNull();
++    // and not on a reply
++    expect(setResolved(resolved, reply.id, true, "dave", 6)).toBeNull();
++
++    const reopened = setResolved(resolved, root.id, false, "dave", 7)!;
++    expect(getThreads(reopened)[0]).toMatchObject({
++      resolved: false,
++      resolvedBy: null,
++      resolvedAt: null,
++    });
++    expect(getCommentData(reopened[0])).toEqual(getCommentData(root));
++    expect(reopened[0].version).toBeGreaterThan(resolved[0].version);
++  });
++
++  it("shows the first line of a comment", () => {
++    expect(getFirstLine("  one\ntwo\n")).toBe("one");
++    expect(getFirstLine("\n\nthree")).toBe("three");
++  });
++
++  it("tells a changed thread list from the same one", () => {
++    const root = thread("A", "alice", 1);
++    const before = getThreads([root]);
++    expect(isSameThreadList(before, getThreads([root]))).toBe(true);
++    const resolved = setResolved([root], root.id, true, "b", 2)!;
++    expect(isSameThreadList(before, getThreads(resolved))).toBe(false);
++  });
++});
++
++describe("comments: deleting one's own", () => {
++  const setup = () => {
++    const root = thread("question", "alice", 1);
++    const t = getThreads([root])[0];
++    const bobs = createReply(t, "answer", "bob", 2)!;
++    const alices = createReply(t, "thanks", "alice", 3)!;
++    return { root, bobs, alices, scene: [root, bobs, alices] };
++  };
++
++  it("lets the author alone delete a comment", () => {
++    const { scene, bobs } = setup();
++    const replies = getThreads(scene)[0].replies;
++    expect(canDelete(replies[0], "bob")).toBe(true);
++    expect(canDelete(replies[0], "alice")).toBe(false);
++    expect(deleteComment(scene, bobs.id, "alice")).toBeNull();
++    expect(deleteComment(scene, "nope", "alice")).toBeNull();
++
++    const after = deleteComment(scene, bobs.id, "bob")!;
++    expect(texts(after)).toEqual([["question", "thanks"]]);
++    // the element is deleted, not removed: undo and collaborators see it go
++    expect(after.find((e) => e.id === bobs.id)!.isDeleted).toBe(true);
++    expect(after).toHaveLength(3);
++  });
++
++  it("keeps a thread with replies when its first comment goes, emptied", () => {
++    const { scene, root, bobs, alices } = setup();
++    const after = deleteComment(scene, root.id, "alice")!;
++    const [t] = getThreads(after);
++    expect(t.root).toMatchObject({ deleted: true, text: "" });
++    expect(t.replies.map((reply) => reply.text)).toEqual(["answer", "thanks"]);
++    expect(canDelete(t.root, "alice")).toBe(false);
++    expect(deleteComment(after, root.id, "alice")).toBeNull();
++
++    // the last reply going takes the emptied root, and with it the thread
++    const fewer = deleteComment(after, bobs.id, "bob")!;
++    expect(texts(fewer)).toEqual([["(deleted)", "thanks"]]);
++    const none = deleteComment(fewer, alices.id, "alice")!;
++    expect(getThreads(none)).toEqual([]);
++    expect(none.every((element) => element.isDeleted)).toBe(true);
++  });
++
++  it("deletes a thread without replies with its first comment", () => {
++    const root = thread("lonely", "alice", 1);
++    const after = deleteComment([root], root.id, "alice")!;
++    expect(after[0].isDeleted).toBe(true);
++    expect(getThreads(after)).toEqual([]);
++  });
++
++  it("shows no reply whose thread is gone", () => {
++    const { scene, root } = setup();
++    const gone = scene.map((element) =>
++      element === root ? newElementWith(element, { isDeleted: true }) : element,
++    );
++    expect(getThreads(gone)).toEqual([]);
++  });
++});
++
++describe("comments: two members at once", () => {
++  /**
++   * A room's start: both members have the same scene. Returns each one's
++   * copy, as reconciled scenes are.
++   */
++  const room = (elements: ExcalidrawElement[]) => {
++    const scene = syncInvalidIndices(elements);
++    return {
++      alice: copy(scene) as OrderedExcalidrawElement[],
++      bob: copy(scene) as OrderedExcalidrawElement[],
++    };
++  };
++  /** what `to` has once the update `from` sent has arrived */
++  const receive = (
++    to: readonly OrderedExcalidrawElement[],
++    from: readonly ExcalidrawElement[],
++  ) =>
++    reconcileElements(
++      to,
++      copy(syncInvalidIndices([...from])) as RemoteExcalidrawElement[],
++      appState(),
++    );
++
++  it("keeps both replies written at the same time", () => {
++    const root = thread("question", "carol", 1);
++    const { alice, bob } = room([root]);
++    const t = getThreads(alice)[0];
++    const alices = [...alice, createReply(t, "from alice", "alice", 10)!];
++    const bobs = [...bob, createReply(t, "from bob", "bob", 10)!];
++
++    const atAlice = receive(syncInvalidIndices(alices), bobs);
++    const atBob = receive(syncInvalidIndices(bobs), alices);
++    for (const scene of [atAlice, atBob]) {
++      expect(
++        getThreads(scene)[0]
++          .replies.map((reply) => reply.text)
++          .sort(),
++      ).toEqual(["from alice", "from bob"]);
++    }
++  });
++
++  it("keeps a reply written while someone else resolves", () => {
++    const root = thread("question", "carol", 1);
++    const { alice, bob } = room([root]);
++    const alices = setResolved(alice, root.id, true, "alice", 10)!;
++    const bobs = [
++      ...bob,
++      createReply(getThreads(bob)[0], "but wait", "bob", 10)!,
++    ];
++    const merged = receive(syncInvalidIndices(alices), bobs);
++    expect(getThreads(merged)[0]).toMatchObject({ resolved: true });
++    expect(getThreads(merged)[0].replies.map((r) => r.text)).toEqual([
++      "but wait",
++    ]);
++  });
++
++  it("would lose one of two replies kept in one element (why not)", () => {
++    // the design this replaces: a thread as one element, replies in a list
++    const root = thread("question", "carol", 1);
++    const { alice, bob } = room([root]);
++    const withReply = (elements: OrderedExcalidrawElement[], text: string) =>
++      elements.map((element) =>
++        newElementWith(element, {
++          customData: {
++            replies: [...(element.customData?.replies ?? []), text],
++          },
++        }),
++      );
++    const merged = receive(
++      syncInvalidIndices(withReply(alice, "from alice")),
++      withReply(bob, "from bob"),
++    );
++    // same version on both sides: the lower versionNonce wins, whole
++    expect(merged[0].customData?.replies).toHaveLength(1);
++  });
++});
+diff --git a/excalidraw-app/tests/comments.test.tsx b/excalidraw-app/tests/comments.test.tsx
+new file mode 100644
+index 0000000..e5cd4fe
+--- /dev/null
++++ b/excalidraw-app/tests/comments.test.tsx
+@@ -0,0 +1,345 @@
++import { newFrameElement, newElement } from "@excalidraw/element";
++import { actionUnlockAllElements } from "@excalidraw/excalidraw/actions/actionElementLock";
++import { actionSelectAll } from "@excalidraw/excalidraw/actions/actionSelectAll";
++import { API } from "@excalidraw/excalidraw/tests/helpers/api";
++import { Keyboard } from "@excalidraw/excalidraw/tests/helpers/ui";
++import {
++  act,
++  fireEvent,
++  mockBoundingClientRect,
++  render,
++  restoreOriginalGetBoundingClientRect,
++  waitFor,
++} from "@excalidraw/excalidraw/tests/test-utils";
++import { vi } from "vitest";
++
++import ExcalidrawApp from "../App";
++import { resetAuthorName } from "../comments/author";
++import { getCommentsController } from "../comments/controller";
++import { getCommentData, getThreads } from "../comments/model";
++import { getPresentationController } from "../presentation/controller";
++
++const { h } = window;
++
++// the app is rendered whole: nothing of it may reach out
++vi.mock("../../excalidraw-app/data/firebase.ts", () => ({
++  loadFromFirebase: async () => null,
++  saveToFirebase: () => {},
++  isSavedToFirebase: () => true,
++  loadFilesFromFirebase: async () => ({ loadedFiles: [], erroredFiles: [] }),
++  saveFilesToFirebase: async () => ({
++    savedFiles: new Map(),
++    erroredFiles: new Map(),
++  }),
++}));
++
++vi.mock("socket.io-client", () => ({
++  default: () => ({
++    close: () => {},
++    on: () => {},
++    once: () => {},
++    off: () => {},
++    emit: () => {},
++    io: {
++      reconnectionDelay: () => {},
++      randomizationFactor: () => {},
++      reconnectionDelayMax: () => {},
++    },
++  }),
++}));
++
++const SCREEN = { width: 1600, height: 900 };
++
++const query = <T extends HTMLElement = HTMLElement>(selector: string) =>
++  document.querySelector<T>(selector);
++const queryAll = (selector: string) => [
++  ...document.querySelectorAll<HTMLElement>(selector),
++];
++const byTestId = <T extends HTMLElement = HTMLElement>(id: string) =>
++  query<T>(`[data-testid="${id}"]`);
++
++const openTab = () => {
++  act(() => {
++    h.app.toggleSidebar({ name: "default", tab: "comments", force: true });
++  });
++};
++
++const buttonByText = (text: string, root: ParentNode = document) =>
++  [...root.querySelectorAll("button")].find(
++    (button) => button.textContent === text,
++  ) as HTMLButtonElement;
++
++const type = (textarea: HTMLTextAreaElement, text: string) =>
++  fireEvent.change(textarea, { target: { value: text } });
++
++const send = (textarea: HTMLTextAreaElement) =>
++  fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
++
++const threads = () => getThreads(h.elements);
++
++/** the user's way: "Add comment", a click on the canvas, a text */
++const addComment = async (clientX: number, clientY: number, text: string) => {
++  openTab();
++  fireEvent.click(buttonByText("Add comment"));
++  const layer = await waitFor(() => {
++    const placing = byTestId("comments-placing");
++    expect(placing).not.toBeNull();
++    return placing!;
++  });
++  fireEvent.pointerDown(layer, { clientX, clientY });
++  const textarea = await waitFor(() => {
++    const box = byTestId<HTMLTextAreaElement>("comment-new-text");
++    expect(box).not.toBeNull();
++    return box!;
++  });
++  type(textarea, text);
++  send(textarea);
++  await waitFor(() => expect(byTestId("comment-thread")).not.toBeNull());
++};
++
++const whoami = (name: string | null) =>
++  vi.fn(async (url: string) => {
++    expect(url).toBe("/whoami");
++    return name === null
++      ? new Response("<!doctype html>", { status: 200 })
++      : Response.json({ name });
++  });
++
++describe("comments, through the editor", () => {
++  let fetchMock: ReturnType<typeof whoami>;
++
++  beforeAll(() => {
++    mockBoundingClientRect(SCREEN);
++  });
++
++  afterAll(() => {
++    restoreOriginalGetBoundingClientRect();
++  });
++
++  beforeEach(async () => {
++    resetAuthorName();
++    localStorage.clear();
++    fetchMock = whoami("alice");
++    vi.stubGlobal("fetch", fetchMock);
++    await render(<ExcalidrawApp />);
++    act(() => {
++      h.app.refreshEditorInterface();
++      h.app.refresh();
++    });
++    API.setAppState({ scrollX: 100, scrollY: 50, zoom: { value: 2 as any } });
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++    if (!h.app.api.isDestroyed) {
++      act(() => {
++        getPresentationController(h.app.api).stop();
++        getCommentsController(h.app.api).close();
++      });
++    }
++  });
++
++  it("drops a pin, opens its thread, takes replies, resolves and reopens", async () => {
++    openTab();
++    expect(byTestId("comments-empty")).not.toBeNull();
++    // the advert is gone
++    expect(query(".app-sidebar-promo-container")).toBeNull();
++
++    await addComment(500, 300, "Is this\nthe right colour?");
++
++    // a pin where the click was: screen (500, 300) at zoom 2, scrolled
++    const [thread] = threads();
++    expect([thread.x, thread.y]).toEqual([500 / 2 - 100, 300 / 2 - 50]);
++    expect(thread.root).toMatchObject({
++      author: "alice",
++      text: "Is this\nthe right colour?",
++    });
++    expect(fetchMock).toHaveBeenCalledTimes(1);
++    const pin = byTestId("comment-pin")!;
++    expect(pin.style.left).toBe("500px");
++    expect(pin.style.top).toBe("300px");
++
++    // one element per comment, invisible and locked
++    expect(h.elements).toHaveLength(1);
++    expect(h.elements[0]).toMatchObject({ opacity: 0, locked: true });
++
++    // the tab lists it: author, time, first line
++    const item = byTestId("comments-tab-thread")!;
++    expect(item.textContent).toContain("alice");
++    expect(item.textContent).toContain("Is this");
++    expect(item.textContent).not.toContain("right colour");
++
++    // a reply, from someone else
++    localStorage.clear();
++    resetAuthorName();
++    vi.stubGlobal("fetch", whoami("bob"));
++    act(() => getCommentsController(h.app.api).close());
++    fireEvent.click(byTestId("comment-pin")!);
++    await waitFor(() => expect(byTestId("comment-thread")).not.toBeNull());
++    await waitFor(() =>
++      expect(getCommentsController(h.app.api).getMe()).toBe("bob"),
++    );
++    const reply = byTestId<HTMLTextAreaElement>("comment-reply")!;
++    type(reply, "Yes, keep it");
++    send(reply);
++    await waitFor(() => expect(threads()[0].replies).toHaveLength(1));
++    expect(threads()[0].replies[0]).toMatchObject({
++      author: "bob",
++      text: "Yes, keep it",
++      thread: thread.id,
++    });
++    expect(h.elements).toHaveLength(2);
++    expect(reply.value).toBe("");
++    expect(queryAll('[data-testid="comment"]')).toHaveLength(2);
++    // bob may delete his reply, not alice's comment
++    const [first, second] = queryAll('[data-testid="comment"]');
++    expect(buttonByText("Delete", first)).toBeUndefined();
++    expect(buttonByText("Delete", second)).toBeDefined();
++
++    // anyone resolves: the thread goes to the resolved section, its pin away
++    fireEvent.click(byTestId("comment-resolve")!);
++    expect(threads()[0]).toMatchObject({ resolved: true, resolvedBy: "bob" });
++    await waitFor(() => expect(byTestId("comment-pin")).toBeNull());
++    const resolvedSection = query(".comments-tab__resolved")!;
++    expect(resolvedSection.querySelector("summary")!.textContent).toBe(
++      "Resolved (1)",
++    );
++    expect(resolvedSection.hasAttribute("open")).toBe(false);
++
++    // clicking it in the list brings its pin into view and opens it
++    const setViewport = vi.spyOn(h.app.api, "setViewport");
++    fireEvent.click(
++      resolvedSection.querySelector('[data-testid="comments-tab-thread"]')!,
++    );
++    expect(setViewport).toHaveBeenCalledWith(
++      expect.objectContaining({
++        target: [thread.x, thread.y, thread.x, thread.y],
++        fit: "none",
++      }),
++    );
++    await waitFor(() => expect(byTestId("comment-thread")).not.toBeNull());
++    expect(byTestId("comment-pin")).not.toBeNull();
++    expect(byTestId("comment-resolve")!.textContent).toBe("Reopen");
++    fireEvent.click(byTestId("comment-resolve")!);
++    expect(threads()[0].resolved).toBe(false);
++
++    // a click on the canvas closes the thread
++    fireEvent.pointerDown(h.app.interactiveCanvas!, {
++      clientX: 50,
++      clientY: 50,
++    });
++    fireEvent.pointerUp(h.app.interactiveCanvas!, { clientX: 50, clientY: 50 });
++    await waitFor(() => expect(byTestId("comment-thread")).toBeNull());
++  });
++
++  it("signs with the collaboration name, then 'anonymous', when the server has none", async () => {
++    vi.stubGlobal("fetch", whoami(null));
++    localStorage.setItem(
++      "excalidraw-collab",
++      JSON.stringify({ username: "Carol" }),
++    );
++    await addComment(400, 400, "first");
++    expect(threads()[0].root.author).toBe("Carol");
++
++    localStorage.clear();
++    await addComment(600, 400, "second");
++    expect(threads().map((thread) => thread.root.author)).toContain(
++      "anonymous",
++    );
++  });
++
++  it("takes Esc to give up placing a pin, and writes nothing", async () => {
++    openTab();
++    fireEvent.click(buttonByText("Add comment"));
++    await waitFor(() => expect(byTestId("comments-placing")).not.toBeNull());
++    fireEvent.keyDown(document, { key: "Escape" });
++    await waitFor(() => expect(byTestId("comments-placing")).toBeNull());
++    expect(h.elements).toHaveLength(0);
++    expect(API.getUndoStack()).toHaveLength(0);
++  });
++
++  it("deletes one's own comment, and undo brings it back", async () => {
++    await addComment(500, 300, "oops");
++    expect(h.elements).toHaveLength(1);
++    fireEvent.click(buttonByText("Delete", byTestId("comment-thread")!));
++    expect(threads()).toEqual([]);
++    expect(h.elements[0].isDeleted).toBe(true);
++    await waitFor(() => expect(byTestId("comment-pin")).toBeNull());
++
++    Keyboard.undo();
++    expect(threads().map((thread) => thread.root.text)).toEqual(["oops"]);
++    await waitFor(() => expect(byTestId("comment-pin")).not.toBeNull());
++    Keyboard.redo();
++    expect(threads()).toEqual([]);
++  });
++
++  it("keeps the markers out of select-all and the editor's unlock button", async () => {
++    const rect = newElement({
++      type: "rectangle",
++      x: 0,
++      y: 0,
++      width: 100,
++      height: 100,
++    });
++    API.setElements([rect]);
++    await addComment(500, 300, "note");
++    act(() => getCommentsController(h.app.api).close());
++
++    API.executeAction(actionSelectAll);
++    expect(Object.keys(h.state.selectedElementIds)).toEqual([rect.id]);
++
++    act(() => h.app.api.selection.clear());
++
++    // a click right beside the pin hits the marker, a locked element: the
++    // editor would offer to unlock it
++    const marker = h.elements.find((element) => getCommentData(element))!;
++    const unlocks: (string | null)[] = [];
++    const stop = h.app.api.onStateChange(["activeLockedId"], (state) =>
++      unlocks.push(state.activeLockedId),
++    );
++    fireEvent.pointerDown(h.app.interactiveCanvas!, {
++      clientX: 501,
++      clientY: 301,
++    });
++    fireEvent.pointerUp(h.app.interactiveCanvas!, {
++      clientX: 501,
++      clientY: 301,
++    });
++    await waitFor(() => expect(unlocks).toEqual([marker.id, null]));
++    expect(h.state.activeLockedId).toBeNull();
++    stop();
++
++    // the canvas menu's "Unlock all" (there for the markers alone): they are
++    // locked again at once, and stay out of select-all
++    const undoSteps = API.getUndoStack().length;
++    API.executeAction(actionUnlockAllElements);
++    await waitFor(() =>
++      expect(h.elements.filter((element) => getCommentData(element))).toEqual([
++        expect.objectContaining({ locked: true }),
++      ]),
++    );
++    expect(API.getUndoStack()).toHaveLength(undoSteps + 1);
++    API.executeAction(actionSelectAll);
++    expect(Object.keys(h.state.selectedElementIds)).toEqual([rect.id]);
++  });
++
++  it("hides the pins while presenting", async () => {
++    API.setElements([newFrameElement({ x: 0, y: 0, width: 800, height: 450 })]);
++    await addComment(500, 300, "on a slide");
++    expect(byTestId("comments-layer")).not.toBeNull();
++
++    act(() => {
++      getPresentationController(h.app.api).start();
++    });
++    await waitFor(() => expect(byTestId("comments-layer")).toBeNull());
++    expect(byTestId("comment-pin")).toBeNull();
++    expect(byTestId("comment-thread")).toBeNull();
++
++    act(() => {
++      getPresentationController(h.app.api).stop();
++    });
++    await waitFor(() => expect(byTestId("comment-pin")).not.toBeNull());
++    // the thread that was open is closed, not lost
++    expect(threads()).toHaveLength(1);
++  });
++});
