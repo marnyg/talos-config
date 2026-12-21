@@ -27,8 +27,9 @@ Applied in this order; each patch assumes the ones before it.
 | `0001-http-storage` | scenes, rooms and files go to our own store over HTTP instead of Firebase | `0001-http-storage.md` |
 | `0002-presentation` | the presenter | `0002-presentation.md` |
 | `0003-no-plus` | no Excalidraw+: no promo, menu link, sign-up, export card or sign-in cookie | `0003-no-plus.md` |
+| `0004-comments` | comments: pins on the canvas, threads stored in the drawing, author from `/whoami` | `0004-comments.md` |
 
-A patch keeps to its files so the three can be redone independently when
+A patch keeps to its files so each can be redone independently when
 the pin moves. A new patch takes the next number; nothing lists the
 patches by name, so landing the file is all it takes for the build to
 apply it.

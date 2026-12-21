@@ -25,6 +25,12 @@
 //   - Inline scripts run only if they are the ones in index.html: their
 //     hashes go into script-src, there is no 'unsafe-inline' for scripts.
 //
+// One path is not a file: GET /whoami answers {"name": …} with the mesh
+// name the gateway put in X-Mesh-Name (it drops any the caller sent), so
+// the app can sign a comment (excalidraw/patches/0004-comments). That is
+// attribution, not authority: the name travels in scene data that any
+// member of a room can write.
+//
 // Standard library only, like vmpower: no go.sum, nothing to vendor.
 package main
 
@@ -33,6 +39,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -234,6 +241,10 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Path
+	if p == "/whoami" {
+		whoami(w, r)
+		return
+	}
 	if p == "/" {
 		p = "/index.html"
 	}
@@ -255,6 +266,24 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("ETag", f.etag)
 	// The zero time: no Last-Modified, the ETag alone decides a 304.
 	http.ServeContent(w, r, "", time.Time{}, fh)
+}
+
+// meshNameHeader is set by the gateway on every request it proxies
+// (config-server/gateway: HeaderName), from the caller's member cert.
+const meshNameHeader = "X-Mesh-Name"
+
+// whoami tells the app who the gateway says is asking: the mesh name, or
+// "" when there is none (a request that did not come through the
+// gateway, e.g. a port-forward or a local run).
+func whoami(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	// per caller: no cache may hand one member's name to another
+	h.Set("Cache-Control", "no-store")
+	b, _ := json.Marshal(struct {
+		Name string `json:"name"`
+	}{r.Header.Get(meshNameHeader)})
+	_, _ = w.Write(append(b, '\n'))
 }
 
 func main() {
