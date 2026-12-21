@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -199,5 +200,41 @@ func TestPolicy(t *testing.T) {
 	}
 	if strings.Contains(script, "'unsafe-inline'") {
 		t.Errorf("script-src allows inline: %s", script)
+	}
+}
+
+// /whoami says what the gateway said, as JSON, never cached, with the
+// headers every response has.
+func TestWhoami(t *testing.T) {
+	s := build(t)
+	for _, c := range []struct {
+		hdr  []string
+		want string
+	}{
+		{[]string{"X-Mesh-Name", "alice"}, `{"name":"alice"}`},
+		{[]string{"X-Mesh-Name", `bob "the" <builder>`}, `{"name":"bob \"the\" \u003cbuilder\u003e"}`},
+		{nil, `{"name":""}`},
+	} {
+		res := get(s, "GET", "/whoami", c.hdr...)
+		body, _ := io.ReadAll(res.Body)
+		if res.StatusCode != 200 || strings.TrimSpace(string(body)) != c.want {
+			t.Errorf("%v: status %d, body %q, want %s", c.hdr, res.StatusCode, body, c.want)
+		}
+		for h, want := range map[string]string{
+			"Content-Type":            "application/json",
+			"Cache-Control":           "no-store",
+			"X-Content-Type-Options":  "nosniff",
+			"Content-Security-Policy": s.csp,
+		} {
+			if got := res.Header.Get(h); got != want {
+				t.Errorf("%v: %s %q, want %q", c.hdr, h, got, want)
+			}
+		}
+		if res.Header.Get("ETag") != "" {
+			t.Errorf("%v: an ETag on a per-caller answer", c.hdr)
+		}
+	}
+	if res := get(s, "POST", "/whoami", "X-Mesh-Name", "alice"); res.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST /whoami: status %d", res.StatusCode)
 	}
 }
