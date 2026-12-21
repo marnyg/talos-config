@@ -15,6 +15,10 @@
 - **Swarm**: five fresh workers in wave 1 (stock image, client build,
   store, storage patch, presenter), all merged `--no-ff` and rerun; wave
   2 (k8s) done by the orchestrator. Reports `/tmp/swarm/ex-*.md`.
+- **Later the same night**: patch 0003 (no Excalidraw+ anywhere) and 0004
+  (comments — pins on the canvas, threads stored as invisible locked
+  scene elements, one per comment; author from `GET /whoami` =
+  `X-Mesh-Name`), two more swarm workers; client `651c259` live.
 - **Verified over the real gateway** (Chromium, two profiles): room sync
   through the relay over wss, room save/load via the store, a share
   link round-trip, no request leaving the origin.
@@ -23,8 +27,10 @@
 
 - Follow-ups under the epic: `oupr.7` font fallbacks (refused by the CSP,
   ~230 console errors per load), `oupr.8` relay 1 MB payload, `oupr.9`
-  Excalidraw+ remnants, `oupr.10` store floor, `oupr.11` `unsafe-eval`
-  for SVG subsetting. ADR-0054 awaits review.
+  `oupr.10` store floor, `oupr.11` `unsafe-eval` for SVG
+  subsetting, `oupr.13` hide the dead AI buttons. Comment pins widen
+  export bounds (an invisible marker counts); live two-member comment
+  sync is unit-tested, not watched. ADR-0054 awaits review.
 - Upstream saves a room to the store up to 20 s after a change: close
   every tab sooner and the server copy misses it (each browser keeps
   its own).
