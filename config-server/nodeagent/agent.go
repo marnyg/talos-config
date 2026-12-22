@@ -51,6 +51,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -123,6 +124,11 @@ type Options struct {
 	Serve map[string]StreamHandler
 	// BindAddr is the UDP socket; "" ⇒ all interfaces, ephemeral port.
 	BindAddr string
+	// Direct offers peers this member's public IPv4 address, learned from
+	// the hub, so remote paths can leave the relay (direct.go, ADR-0055).
+	// Both ends of a path need it. Members see the address in the
+	// reach-me-at.
+	Direct bool
 	// HTTP is the client for the hub's WAN endpoints; nil ⇒ 30 s timeout.
 	HTTP *http.Client
 	// Log; nil ⇒ log.Default().
@@ -168,6 +174,7 @@ type Agent struct {
 	beatMu   sync.Mutex
 	lastBeat atomic.Int64
 	kick     chan struct{}
+	moved    chan struct{} // NetworkChanged, for direct.run
 
 	mu     sync.Mutex
 	kit    *issuer.Kit
@@ -200,7 +207,7 @@ func Start(o Options) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Agent{o: o, log: o.Log, http: o.HTTP, accept: accept, facets: facets, kick: make(chan struct{}, 1)}
+	a := &Agent{o: o, log: o.Log, http: o.HTTP, accept: accept, facets: facets, kick: make(chan struct{}, 1), moved: make(chan struct{}, 1)}
 	ep, err := irohtransport.Bind(priv, irohtransport.Options{BindAddr: o.BindAddr, Relay: o.Config.Relay, StreamALPNs: alpns, OnConnLost: a.connLost})
 	if err != nil {
 		return nil, err
@@ -315,6 +322,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if len(a.facets) > 0 {
 		go a.serveConns(ctx)
 	}
+	if a.o.Direct {
+		d := &direct{ep: a.ep.Raw(), http: addrClient(), url: strings.TrimRight(a.o.Config.Hub, "/") + AddrPath, logf: a.log.Printf}
+		go d.run(ctx, a.moved)
+	}
 
 	backoff := minBackoff
 	for a.Kit() == nil {
@@ -416,6 +427,10 @@ func (a *Agent) Kick() {
 // transport's liveness pings.
 func (a *Agent) NetworkChanged() {
 	a.http.CloseIdleConnections()
+	select {
+	case a.moved <- struct{}{}:
+	default:
+	}
 	a.Kick()
 }
 

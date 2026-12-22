@@ -77,6 +77,12 @@
 // also forwards by name, :22 above, keeps riding that facet), or
 // `-bridge <name>/tcp@8080=127.0.0.1:8080` without one.
 //
+// Direct remote paths (ADR-0055): with -direct the member asks the hub
+// what public address it is seen from and offers it to its peers, so two
+// members behind ordinary home NATs talk to each other and the relay
+// only introduces them. Where the NAT does not allow it (cellular, many
+// offices) the relay carries the path as before.
+//
 // State (~/.config/talos-mesh/<name>.iroh/, or -state DIR): the same
 // layout as a node's /var/lib/p0agent (nodeagent.State): key,
 // kit.json, bundle.json, hub.json, mark. The key is the only state;
@@ -124,6 +130,7 @@ func main() {
 		bindAddr = flag.String("bind", "", "UDP bind address (default all interfaces, ephemeral port)")
 		beat     = flag.Duration("beat", nodeagent.DefaultBeat, "renewal beat interval")
 		tunMode  = flag.Bool("tun", false, "desktop presentation: utun + 198.18/15 fake IPs + split DNS instead of bridges (root at start; drops to -user)")
+		direct   = flag.Bool("direct", false, "offer peers this device's public IPv4 address, learned from the hub, so remote paths can hole-punch instead of staying on the relay (ADR-0055; both ends need it)")
 		runAs    = flag.String("user", "_talosmesh", "with -tun: the user to drop to after the privileged setup")
 	)
 	flag.Var(&br, "bridge", "<member>/<facet>[@<port>]=<host:port> local TCP bridge; repeatable (any facet with a kind; the receiver decides; @<port> for a facet the member forwards as <host>:*)")
@@ -227,7 +234,7 @@ func main() {
 	// a caller-only member, read as a node by presentations (zone.KindOf).
 	a, err := nodeagent.Start(nodeagent.Options{
 		Config: nodeagent.Config{Hub: *hub, Relay: *relay}, State: state,
-		Kind: policy.KindDevice, Forward: fw,
+		Kind: policy.KindDevice, Forward: fw, Direct: *direct,
 		BindAddr: *bindAddr, Log: logger, BeatEvery: *beat,
 	})
 	if err != nil {

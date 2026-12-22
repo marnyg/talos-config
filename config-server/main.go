@@ -297,6 +297,7 @@ func (s *server) mux() *http.ServeMux {
 	mux.HandleFunc("GET /sealed", s.handleSealed)
 	mux.HandleFunc("GET "+wellKnownSpeakAsPath, s.handleWellKnownSpeakAs)
 	mux.HandleFunc("GET "+wellKnownReachMeAtPath, s.handleWellKnownReachMeAt)
+	mux.HandleFunc("GET "+nodeagent.AddrPath, s.handleObservedAddr)
 	mux.HandleFunc("GET /status", s.handleStatus)
 	mux.HandleFunc("POST /status/login", s.handleStatusLogin)
 	mux.HandleFunc("POST /status/logout", s.handleStatusLogout)
