@@ -67,6 +67,9 @@ func TestSleeperReturnsThroughEnforcingRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A gated relay builds an HTTPS client and wants a root for it; the
+	// nix sandbox has none (as in TestRelayChild).
+	t.Setenv("SSL_CERT_FILE", testCABundle(t))
 	sup, err := newRelaySupervisor(bin, relayPort, hook)
 	if err != nil {
 		t.Fatal(err)
