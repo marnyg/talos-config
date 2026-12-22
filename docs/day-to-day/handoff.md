@@ -5,11 +5,12 @@
 
 ## Last session (2026-12-22): one dead peer froze the mesh; the way to direct remote paths (ADR-0055)
 
-- **Fixed, not yet on any device**: `meshtun.Pool` dialed under its lock,
+- **Fixed, live on `beelink` and `nixos`** (the Mac and phone still run
+  the old daemon): `meshtun.Pool` dialed under its lock,
   so ssh retrying the sleeping Mac stalled every flow on `beelink` for
   minutes at a time (`7fd48f4`). One shared dial per (member, facet) now.
-- **Built, inert until deployed**: `GET /mesh/addr` on the hub and
-  `irohup -direct` (`c6e47a5`). Measured first: `beelink` (remote) and
+- **Live**: `GET /mesh/addr` on the hub (deployed as `de0f133`, unsealed)
+  and `irohup -direct` (`c6e47a5`); the pair above talks directly. Measured first: `beelink` (remote) and
   `nixos` (house) punch, and iroh goes direct within 1 s once each side
   knows its public address.
 - **The internet exit** is in the nixos repo (`mesh-egress`): sing-box on
@@ -18,10 +19,9 @@
 
 ### Loose threads
 
-- **Owner**: deploy the hub and unseal; accept or refuse ADR-0055 and its
-  proposed wording for invariant 5 (`invariants.md` is unedited).
-- After the deploy, look for `direct paths: offering …` on both daemons
-  and measure the direct throughput.
+- **Owner**: accept or refuse ADR-0055 and its proposed wording for invariant 5 (`invariants.md` is unedited).
+- Direct throughput is unmeasured: the remote network was down to 1-2
+  Mbps by the time the path was up. The house also refuses outbound :853.
 - A mesh connection carries about 100 streams at once; flow 101 to the
   same (member, facet) hangs without a log line. `mesh-egress`
   multiplexes under it, `gw/ingress-http` does not.

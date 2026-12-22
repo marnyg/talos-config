@@ -1,9 +1,9 @@
 # ADR-0055: The hub introduces remote members; the internet exit is a device behind an any-port facet
 
-- Status: Proposed 2026-12-22. Pool fix, `GET /mesh/addr` and
-  `irohup -direct` are built and tested. **Nothing is direct yet**: the
-  hub needs a deploy (and an unseal) to serve the route, and both ends
-  of a path need `-direct`, which is off by default.
+- Status: Proposed 2026-12-22, **live the same day**: hub `de0f133`,
+  `-direct` on `nixos` and `beelink`, which reach each other directly
+  (`95.111.187.243:47031` ↔ `80.212.67.203:36635`, seen on the wire).
+  Off by default everywhere else. Invariant 5's wording awaits the owner.
 - Date: 2026-12-22
 - Related: ADR-0006 (remote is relay-by-default; its measurements stand),
   ADR-0022 (QUIC address discovery off; **its Option B is still not
