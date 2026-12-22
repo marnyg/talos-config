@@ -3,11 +3,135 @@
 package meshtun
 
 import (
+	"context"
+	"errors"
 	"io"
+	"log"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	irohtransport "github.com/marnyg/sap/iroh-transport"
 )
+
+var errDialed = errors.New("dialed")
+
+// stuckPool dials "dead" until release is closed (or the pool closes)
+// and answers errDialed at once for any other member.
+func stuckPool(t *testing.T) (p *Pool, dials *atomic.Int64, release chan struct{}) {
+	t.Helper()
+	dials, release = new(atomic.Int64), make(chan struct{})
+	p = newPool(nil, log.New(io.Discard, "", 0), func(ctx context.Context, name, _ string) (*irohtransport.Conn, error) {
+		if name != "dead" {
+			return nil, errDialed
+		}
+		dials.Add(1)
+		select {
+		case <-release:
+			return nil, errDialed
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	t.Cleanup(p.Close)
+	return p, dials, release
+}
+
+func waitErr(t *testing.T, ch <-chan error, what string) error {
+	t.Helper()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: still blocked", what)
+		return nil
+	}
+}
+
+func openAsync(ctx context.Context, p *Pool, name, facet string) <-chan error {
+	ch := make(chan error, 1)
+	go func() { _, err := p.Open(ctx, name, facet); ch <- err }()
+	return ch
+}
+
+func waitDials(t *testing.T, dials *atomic.Int64) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); dials.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no dial started")
+		}
+	}
+}
+
+// A member that does not answer must not stall flows to the others, nor
+// the status surface (2026-12-22: ssh retrying a sleeping laptop froze
+// every flow on the device, one 15 s dial at a time).
+func TestDeadMemberDoesNotBlockOthers(t *testing.T) {
+	p, dials, _ := stuckPool(t)
+	dead := openAsync(t.Context(), p, "dead", "ssh")
+	waitDials(t, dials)
+
+	if err := waitErr(t, openAsync(t.Context(), p, "gw", "ingress-http"), "open to another member"); !errors.Is(err, errDialed) {
+		t.Errorf("other member: %v, want its own dial's answer", err)
+	}
+	paths := make(chan error, 1)
+	go func() { p.Paths(); paths <- nil }()
+	_ = waitErr(t, paths, "Paths")
+	select {
+	case err := <-dead:
+		t.Fatalf("dead member answered early: %v", err)
+	default:
+	}
+}
+
+// Flows to one pair share a dial and its outcome, so N retries against a
+// dead member cost one timeout, not N in a row; a caller that gives up
+// leaves without ending the dial for the rest.
+func TestFlowsShareOneDial(t *testing.T) {
+	p, dials, release := stuckPool(t)
+	first := openAsync(t.Context(), p, "dead", "ssh")
+	waitDials(t, dials)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	quitter := openAsync(ctx, p, "dead", "ssh")
+	cancel()
+	if err := waitErr(t, quitter, "cancelled caller"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled caller: %v", err)
+	}
+
+	const n = 20
+	waiting := make([]<-chan error, n)
+	for i := range waiting {
+		waiting[i] = openAsync(t.Context(), p, "dead", "ssh")
+	}
+	time.Sleep(50 * time.Millisecond) // let them reach the wait
+	if got := dials.Load(); got != 1 {
+		t.Errorf("%d dials in flight for one pair, want 1", got)
+	}
+	close(release)
+	for _, ch := range append(waiting, first) {
+		if err := waitErr(t, ch, "sharer"); !errors.Is(err, errDialed) {
+			t.Errorf("sharer: %v", err)
+		}
+	}
+	// A failure is not cached: the next flow dials again.
+	before := dials.Load()
+	_ = waitErr(t, openAsync(t.Context(), p, "dead", "ssh"), "after failure")
+	if got := dials.Load(); got != before+1 {
+		t.Errorf("dials after a failure = %d, want %d", got, before+1)
+	}
+}
+
+// Close ends the dials in flight.
+func TestCloseAbandonsDials(t *testing.T) {
+	p, dials, _ := stuckPool(t)
+	ch := openAsync(t.Context(), p, "dead", "ssh")
+	waitDials(t, dials)
+	p.Close()
+	if err := waitErr(t, ch, "open across Close"); !errors.Is(err, context.Canceled) {
+		t.Errorf("open across Close: %v", err)
+	}
+}
 
 // TestCopyCountedIsLive is the property the status surface needs: the
 // counter moves while the copy is still running. Accounting at the end

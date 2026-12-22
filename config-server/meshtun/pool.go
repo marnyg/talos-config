@@ -38,12 +38,33 @@ import (
 // client of that pair and redialed when it is gone (the node rebooted,
 // idle timeout). Both presentations use it: a bridge is one pair for
 // the life of a listener, the tun is whatever pairs flows name.
+//
+// A pair with no live connection has at most one dial in flight, shared
+// by every flow that wants the pair, and mu is never held across it: a
+// member that does not answer costs its own callers one dial timeout
+// and nobody else anything. (Until 2026-12-22 the dial ran under mu, so
+// ssh retrying a sleeping laptop stalled every flow on the device.)
 type Pool struct {
-	a   *nodeagent.Agent
-	log *log.Logger
+	a    *nodeagent.Agent
+	log  *log.Logger
+	dial func(ctx context.Context, name, facet string) (*irohtransport.Conn, error)
 
-	mu    sync.Mutex
-	conns map[string]*irohtransport.Conn
+	// ctx bounds the dials: they outlive the flow that asked first (the
+	// others still wait on them), not the pool.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	conns   map[string]*irohtransport.Conn
+	dialing map[string]*dialCall
+}
+
+// dialCall is one dial in flight; conn and err are set before done is
+// closed and not written after.
+type dialCall struct {
+	done chan struct{}
+	conn *irohtransport.Conn
+	err  error
 }
 
 // NewPool wraps a's Dial. logger nil ⇒ log.Default().
@@ -51,7 +72,17 @@ func NewPool(a *nodeagent.Agent, logger *log.Logger) *Pool {
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &Pool{a: a, log: logger, conns: map[string]*irohtransport.Conn{}}
+	return newPool(a, logger, func(ctx context.Context, name, facet string) (*irohtransport.Conn, error) {
+		return dialMember(ctx, a, name, facet, logger)
+	})
+}
+
+func newPool(a *nodeagent.Agent, logger *log.Logger, dial func(ctx context.Context, name, facet string) (*irohtransport.Conn, error)) *Pool {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Pool{
+		a: a, log: logger, dial: dial, ctx: ctx, cancel: cancel,
+		conns: map[string]*irohtransport.Conn{}, dialing: map[string]*dialCall{},
+	}
 }
 
 // Open returns a fresh stream to name/facet: the cached connection if
@@ -107,8 +138,10 @@ func (p *Pool) Paths() []string {
 	return out
 }
 
-// Close drops every pooled connection.
+// Close drops every pooled connection and abandons the dials in flight;
+// a pool is not usable after it.
 func (p *Pool) Close() {
+	p.cancel()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for k, c := range p.conns {
@@ -117,24 +150,52 @@ func (p *Pool) Close() {
 	}
 }
 
+// get is the pair's live connection, or the outcome of the one dial in
+// flight for it — started here if there is none. ctx bounds this
+// caller's wait, not the dial.
 func (p *Pool) get(ctx context.Context, name, facet string) (*irohtransport.Conn, error) {
 	key := name + "/" + facet
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if c := p.conns[key]; c != nil {
 		if c.Alive() {
+			p.mu.Unlock()
 			return c, nil
 		}
 		p.log.Printf("%s: connection gone — redialing", key)
 		_ = c.Close()
 		delete(p.conns, key)
 	}
-	c, err := dialMember(ctx, p.a, name, facet, p.log)
-	if err != nil {
-		return nil, err
+	d := p.dialing[key]
+	if d == nil {
+		d = &dialCall{done: make(chan struct{})}
+		p.dialing[key] = d
+		go p.run(d, key, name, facet)
 	}
-	p.conns[key] = c
-	return c, nil
+	p.mu.Unlock()
+	select {
+	case <-d.done:
+		return d.conn, d.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// run performs d and files its connection, in one step with retiring d,
+// so a caller sees the dial or its result and never starts a second.
+func (p *Pool) run(d *dialCall, key, name, facet string) {
+	conn, err := p.dial(p.ctx, name, facet)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil && p.ctx.Err() != nil { // Close ran and will not see conn
+		_ = conn.Close()
+		conn, err = nil, p.ctx.Err()
+	}
+	if err == nil {
+		p.conns[key] = conn
+	}
+	d.conn, d.err = conn, err
+	delete(p.dialing, key)
+	close(d.done)
 }
 
 func (p *Pool) drop(name, facet string, c *irohtransport.Conn) {
