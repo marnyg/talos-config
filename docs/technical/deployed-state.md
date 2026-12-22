@@ -403,6 +403,8 @@ history and, where the numbers still matter, in ADR-0006 and
   open while cold. Checked live 18:55:42Z: a throwaway key was refused
   (`relay access: denied ed:0022… (gated (11 members))`), no member was.
   Back to `observe` is a deploy (and an unseal).
+  **On `observe` since 2026-12-22** (`c374e00`): it had locked out a Mac
+  that slept through a deploy (ADR-0056).
 
 ## Protocol network on fly — _verified 2026-11-28_
 

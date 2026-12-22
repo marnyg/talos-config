@@ -482,7 +482,8 @@ provisioning or recovery path may depend on it.
   the Issuer's actor facets. **The iroh relay is not a facet**: it is
   a keyless transport child whose access hook sees only a NodeId, so
   no grant can be presented to it — relay access is membership-implied
-  (blocklist + beat cache, `5gz`), and the `relay` *verb* is reserved
+  (blocklist + beat cache, `5gz`; a member the cache lacks introduces
+  itself over HTTPS, ADR-0056), and the `relay` *verb* is reserved
   for the protocol's M3 envelope relay, a different thing _(ruled
   2026-09-18, `359.8.5` grill-design)_. _(2026-11-28, protocol
   ADR-0012: this is the **hub's** relay. The protocol network's own

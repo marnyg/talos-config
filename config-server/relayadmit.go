@@ -15,6 +15,11 @@ import (
 // through this relay, so a freshly deployed hub with an empty beat
 // cache would otherwise lock every remote member out forever (the
 // cold-cache trap). Five minutes is a beat interval with margin.
+//
+// The window alone only helps a member that is awake for it: one that
+// slept through a deploy stayed out (marius-mac, 2026-12-22). Since
+// ADR-0056 a member introduces itself over HTTPS (present.go) and needs
+// no window; this is for daemons from before that.
 const relayColdWindow = 5 * time.Minute
 
 // relayAdmitter decides relay admission from the hub's state. Inputs

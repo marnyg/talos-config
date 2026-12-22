@@ -161,6 +161,7 @@ type Agent struct {
 	log    *log.Logger
 	http   *http.Client
 	ep     *irohtransport.Endpoint
+	signer cert.Signer
 	actor  *actor.Actor
 	accept map[string]string // ALPN → facet, restricted to Forward ∪ Serve
 	facets []string          // sorted Forward ∪ Serve keys
@@ -175,6 +176,7 @@ type Agent struct {
 	lastBeat atomic.Int64
 	kick     chan struct{}
 	moved    chan struct{} // NetworkChanged, for direct.run
+	knownAt  cert.ActorID  // the hubkey that has this member witnessed (beatMu)
 
 	mu     sync.Mutex
 	kit    *issuer.Kit
@@ -219,7 +221,8 @@ func Start(o Options) (*Agent, error) {
 	if a.http == nil {
 		a.http = hubClient()
 	}
-	a.actor = actor.New(cert.NewEdSigner(priv), ep)
+	a.signer = cert.NewEdSigner(priv)
+	a.actor = actor.New(a.signer, ep)
 	a.actor.Clock = o.Clock
 	// The reach-me-at advertises the facets served and their ports, so a
 	// presentation reads this member's kind and its ports from the plane
@@ -629,6 +632,7 @@ func (a *Agent) beat(ctx context.Context) error {
 	if err := a.actor.UpdateLocation(hub.ID(), &hub.ReachMeAt); err != nil {
 		return fmt.Errorf("nodeagent: hub location: %w", err)
 	}
+	a.introduce(ctx, kit, hub)
 	a.grantBeat(kit, hub)
 	if _, err := a.actor.PublishLocation(LocationTTL); err != nil {
 		return err
@@ -670,9 +674,34 @@ func (a *Agent) beat(ctx context.Context) error {
 	if err := a.o.State.SaveMark(a.actor.LowWater()); err != nil {
 		a.log.Printf("persisting mark: %v", err)
 	}
+	a.knownAt = hub.ID()
 	a.beats.Add(1)
 	a.log.Printf("beat ok: %d grants, %d blocked, %d names, hub %s", len(b.Grants), len(b.Blocklist), len(b.NameMap), hub.ID())
 	return nil
+}
+
+// introduce makes this member known to a hub it has not beaten at yet
+// (ADR-0056). Such a hub may refuse it the relay, which is the only way
+// to beat, so it is told over HTTPS first; the relay client is then
+// between retries, and the beat waits for it as long as for a dial.
+// Failure is only logged: the beat may get through regardless (a relay
+// that is open, or a hub that knows this member from elsewhere).
+func (a *Agent) introduce(ctx context.Context, kit *issuer.Kit, hub HubRecord) {
+	if a.knownAt == hub.ID() {
+		return
+	}
+	body, err := issuer.EncodePresentation(*kit, hub.ID(), a.signer)
+	if err == nil {
+		err = present(ctx, a.http, strings.TrimRight(a.o.Config.Hub, "/"), body)
+	}
+	if err != nil {
+		a.log.Printf("introduce: %v", err)
+		return
+	}
+	a.knownAt = hub.ID()
+	octx, cancel := context.WithTimeout(ctx, a.dialTimeout())
+	defer cancel()
+	_ = a.ep.Online(octx)
 }
 
 // dialTimeout bounds one dial: DialTimeout or its default.

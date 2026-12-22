@@ -21,6 +21,10 @@ const (
 	WellKnownReachMeAt = "/.well-known/talos-hub/reach-me-at"
 )
 
+// PresentPath is where a member shows the hub its member cert without
+// the relay (issuer.Presentation, ADR-0056).
+const PresentPath = "/mesh/present"
+
 // ErrTokenDead: the hub rejected the token for good (401/409). Only a
 // fresh config serve helps; retrying is pointless.
 var ErrTokenDead = errors.New("nodeagent: boot token rejected; the node needs a fresh config serve")
@@ -83,6 +87,27 @@ func fetchCert(ctx context.Context, c *http.Client, url string) (cert.Cert, erro
 		return cert.Cert{}, fmt.Errorf("nodeagent: %s: %w", url, err)
 	}
 	return cc, nil
+}
+
+// present posts one issuer.Presentation. A hub from before ADR-0056 has
+// no such route; that is no error, it is the hub this member beat before.
+func present(ctx context.Context, c *http.Client, base string, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+PresentPath, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+	switch resp.StatusCode {
+	case http.StatusNoContent, http.StatusNotFound:
+		return nil
+	}
+	return fmt.Errorf("nodeagent: %s: %d %s", PresentPath, resp.StatusCode, strings.TrimSpace(string(msg)))
 }
 
 // Enroll redeems the boot token for node's Kit (POST EnrollPath). The

@@ -298,23 +298,32 @@ func (i *Issuer) verifyMember(raw json.RawMessage, from cert.ActorID, proofSpeak
 	if err != nil {
 		return cert.Cert{}, fmt.Errorf("%w: %v", ErrMember, err)
 	}
-	if m.Can != cert.VerbMember {
-		return cert.Cert{}, fmt.Errorf("%w: not a member cert", ErrMember)
-	}
-	if err := cert.Verify(m); err != nil {
-		return cert.Cert{}, fmt.Errorf("%w: %v", ErrMember, err)
-	}
-	if m.Cav.Unknown {
-		return cert.Cert{}, fmt.Errorf("%w: unknown caveat", ErrMember)
-	}
-	if m.Exp <= now {
-		return cert.Cert{}, fmt.Errorf("%w: expired", ErrMember)
-	}
-	if m.Aud != string(from) {
-		return cert.Cert{}, fmt.Errorf("%w: aud %s is not the caller %s", ErrMember, m.Aud, from)
-	}
-	if m.Iss != i.ID() && !cert.SpeaksFor(i.Wallet(), m.Iss, cert.VerbMember, proofSpeakAs, now) {
-		return cert.Cert{}, fmt.Errorf("%w: issuer %s is not a hot key of %s", ErrMember, m.Iss, i.Wallet())
+	if err := i.checkMember(m, from, proofSpeakAs, now); err != nil {
+		return cert.Cert{}, err
 	}
 	return m, nil
+}
+
+// checkMember is verifyMember on a decoded cert (Present decodes a whole
+// bundle).
+func (i *Issuer) checkMember(m cert.Cert, from cert.ActorID, proofSpeakAs []cert.Cert, now int64) error {
+	if m.Can != cert.VerbMember {
+		return fmt.Errorf("%w: not a member cert", ErrMember)
+	}
+	if err := cert.Verify(m); err != nil {
+		return fmt.Errorf("%w: %v", ErrMember, err)
+	}
+	if m.Cav.Unknown {
+		return fmt.Errorf("%w: unknown caveat", ErrMember)
+	}
+	if m.Exp <= now {
+		return fmt.Errorf("%w: expired", ErrMember)
+	}
+	if m.Aud != string(from) {
+		return fmt.Errorf("%w: aud %s is not the caller %s", ErrMember, m.Aud, from)
+	}
+	if m.Iss != i.ID() && !cert.SpeaksFor(i.Wallet(), m.Iss, cert.VerbMember, proofSpeakAs, now) {
+		return fmt.Errorf("%w: issuer %s is not a hot key of %s", ErrMember, m.Iss, i.Wallet())
+	}
+	return nil
 }

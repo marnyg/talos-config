@@ -11,7 +11,8 @@ package issuer
 //     What the Issuer does see is every member cert it signs at Mint
 //     (since 5gz: a minted member is known before its first beat, so
 //     the relay gate lets that beat through) and every one presented at
-//     #bundle — hubkey-signed {aud: NodeId, cav.name, cav.groups},
+//     #bundle or, when the relay is shut to the member, over HTTPS
+//     (Present, ADR-0056) — hubkey-signed {aud: NodeId, cav.name, cav.groups},
 //     verified by verifyMember — and that cert IS the proof of the
 //     binding. The map ships those certs as-is: the receiver resolves
 //     their issuer through the bundled speak-as exactly as it does for

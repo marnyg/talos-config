@@ -35,8 +35,9 @@ GIT_REF = "main"
 # protocol network (marnyg-sap-net, ADR-0051) 2026-11-28, and again
 # since 2026-12-22: a member asleep through the 5 open minutes after a
 # deploy is refused the relay, and the relay is its only way to the beat
-# that would make it known (marius-mac, after de0f133). `enforce` again
-# once a member can prove itself to the hub without the relay.
+# that would make it known (marius-mac, after de0f133). Daemons that
+# introduce themselves over HTTPS (ADR-0056) are immune: `enforce` again
+# once the Mac, the phone and the TV run one.
 RELAY_GATE = "observe"
 # Mesh devices are no longer declared here (ADR-0012): enrollment is
 # wallet-signed, the device generates its keypair locally, and the
