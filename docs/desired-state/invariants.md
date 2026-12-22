@@ -119,9 +119,12 @@ this list is the checkable form.
    surface and, behind the same TLS terminator, the members' iroh
    relay — ADR-0022) and the KMS disk-unseal listener on `:8443`. No
    UDP port, no second entrypoint, no home-IP pinning into device
-   configs. Every remote member path is relay-by-default through this
-   one surface (ADR-0006); LAN paths hole-punch direct and are not
-   public.
+   configs. Remote member paths fall back to this one surface
+   (ADR-0006); a member that opts in may hole-punch a remote path
+   (ADR-0055). LAN paths hole-punch direct. No member listens on a
+   forwarded port.
+   _(Amended 2026-12-22, ADR-0055 — was "every remote member path is
+   relay-by-default through this one surface".)_
    _(Amended 2026-11-28, ADR-0051, spike `k7sd` — was "the hub is the
    only public surface", unscoped.)_ **The protocol network is not
    this deployment.** Its relay and lighthouse are a separate public

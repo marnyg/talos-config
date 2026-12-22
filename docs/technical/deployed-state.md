@@ -325,7 +325,9 @@ history and, where the numbers still matter, in ADR-0006 and
   re-enrolled as admins 2026-10-10, same NodeId, so every group-gated
   UI opens on it — and it carries apid/kube-api/rdp grants too).
   Name→NodeId is witnessed from the beat, not compiled (ADR-0024).
-- **Paths.** Remote members relay through the hub (ADR-0006/0022);
+- **Paths.** Remote members relay through the hub (ADR-0006/0022),
+  except `nixos` ↔ `beelink`, which punch direct (`-direct`, ADR-0055,
+  2026-12-22);
   same-LAN members hole-punch direct — phone on home Wi-Fi measured
   LAN-direct to the gateway (`*ip:10.0.0.67`), on 5G `*relay`, HTTP
   200 in 0.10 s (2026-09-20). Throughput/4K playback over the relay is

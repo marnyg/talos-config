@@ -1,9 +1,10 @@
 # ADR-0055: The hub introduces remote members; the internet exit is a device behind an any-port facet
 
-- Status: Proposed 2026-12-22, **live the same day**: hub `de0f133`,
+- Status: Accepted 2026-12-22, **live the same day**: hub `de0f133`,
   `-direct` on `nixos` and `beelink`, which reach each other directly
   (`95.111.187.243:47031` ↔ `80.212.67.203:36635`, seen on the wire).
-  Off by default everywhere else. Invariant 5's wording awaits the owner.
+  Off by default everywhere else.
+- Amends: invariant 5
 - Date: 2026-12-22
 - Related: ADR-0006 (remote is relay-by-default; its measurements stand),
   ADR-0022 (QUIC address discovery off; **its Option B is still not
@@ -81,15 +82,14 @@ not touched.
   house's address.
 - Neutral: Android and the gateway do not set `Direct`.
 
-### Open: invariant 5
+### Invariant 5, amended
 
 "Every remote member path is relay-by-default through this one surface
 (ADR-0006); LAN paths hole-punch direct and are not public." The public
 surface is unchanged (TCP, one hostname), but the second half no longer
-describes a `-direct` pair. Proposed wording, **for the owner to
-accept**: "Remote member paths fall back to this one surface; a member
-that opts in may hole-punch a remote path (ADR-0055). No member listens
-on a forwarded port." `invariants.md` is unedited until then.
+describes a `-direct` pair. Accepted by the owner 2026-12-22: "Remote
+member paths fall back to this one surface; a member that opts in may
+hole-punch a remote path. No member listens on a forwarded port."
 
 ### Confirmation
 

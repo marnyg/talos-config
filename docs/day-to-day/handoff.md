@@ -19,7 +19,7 @@
 
 ### Loose threads
 
-- **Owner**: accept or refuse ADR-0055 and its proposed wording for invariant 5 (`invariants.md` is unedited).
+- ADR-0055 accepted by the owner; invariant 5 amended to match.
 - Direct throughput is unmeasured: the remote network was down to 1-2
   Mbps by the time the path was up. The house also refuses outbound :853.
 - A mesh connection carries about 100 streams at once; flow 101 to the

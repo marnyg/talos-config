@@ -13,6 +13,9 @@
   property of the mesh; the nebula measurements and ADR-0002's
   criterion numbering below are history. "Revisit when" (native IPv6)
   stands unchanged — iroh punches on v6 exactly as described.
+- Revised by: ADR-0055 (2026-12-22) — the relay is the fallback, not the
+  only remote path: members that opt in punch where both NATs allow it.
+  The symmetric NATs measured here still relay.
 
 ## Context and Problem Statement
 

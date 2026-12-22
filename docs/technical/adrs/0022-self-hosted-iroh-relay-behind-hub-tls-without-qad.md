@@ -9,6 +9,9 @@
   the access hook (`5gz`, now only the membership gate) and the scratch
   app teardown (`kql`, once cp1's agent is repointed in `359.8.3`).)_
 - Date: 2026-09-13
+- Revised by: ADR-0055 (2026-12-22) — QAD stays off, but the hub tells an
+  opted-in member its public address, so remote punching works between
+  port-preserving NATs without Option B
 - Related: ADR-0006 (remote members relay by default; remote-direct is
   not a goal), ADR-0016 (identity-native mesh), ADR-0021 (in-house
   iroh Go binding), `docs/mesh-v3-iroh.md` §P0.1 (the data),

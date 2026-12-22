@@ -372,8 +372,8 @@ flowchart LR
     C --> D["lookup: peers fetch the\nname map on their own beat"]
     D --> P["presentation (v3, device-local):\nname map → fake IP, IP:port → (member, facet)"]
     P --> E{"path selection"}
-    E -->|"LAN, punchable"| F["direct peer path"]
-    E -->|"remote (CGNAT etc.)"| G["relay via hub\n(ADR-0006: relay-by-default)"]
+    E -->|"LAN, or remote with both\nopted in and punchable (ADR-0055)"| F["direct peer path"]
+    E -->|"otherwise (CGNAT etc.)"| G["relay via hub\n(ADR-0006)"]
 ```
 
 - **Registration** — a member's first act on any network: beat the
