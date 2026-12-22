@@ -3,7 +3,31 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-20): Excalidraw at `draw.gw.mesh.internal`, by a swarm (`oupr`)
+## Last session (2026-12-22): one dead peer froze the mesh; the way to direct remote paths (ADR-0055)
+
+- **Fixed, not yet on any device**: `meshtun.Pool` dialed under its lock,
+  so ssh retrying the sleeping Mac stalled every flow on `beelink` for
+  minutes at a time (`7fd48f4`). One shared dial per (member, facet) now.
+- **Built, inert until deployed**: `GET /mesh/addr` on the hub and
+  `irohup -direct` (`c6e47a5`). Measured first: `beelink` (remote) and
+  `nixos` (house) punch, and iroh goes direct within 1 s once each side
+  knows its public address.
+- **The internet exit** is in the nixos repo (`mesh-egress`): sing-box on
+  `nixos`' loopback, reached under the existing `tcp` grant. Tried live
+  over the relay: 21 Mbps, 150 parallel requests, house LAN refused.
+
+### Loose threads
+
+- **Owner**: deploy the hub and unseal; accept or refuse ADR-0055 and its
+  proposed wording for invariant 5 (`invariants.md` is unedited).
+- After the deploy, look for `direct paths: offering …` on both daemons
+  and measure the direct throughput.
+- A mesh connection carries about 100 streams at once; flow 101 to the
+  same (member, facet) hangs without a log line. `mesh-egress`
+  multiplexes under it, `gw/ingress-http` does not.
+- No beads were filed: this clone has no database.
+
+## Session before (2026-12-20): Excalidraw at `draw.gw.mesh.internal`, by a swarm (`oupr`)
 
 - **Live.** Our client (upstream `9743fa5` + three patches), a Go blob
   store and the official relay on one origin (`k8s/apps/excalidraw/`).
@@ -38,7 +62,7 @@
   `forgejo/forgejo-sysadmin`) because the login keyring was locked —
   see notes.md 2026-12-20. A push token for `mar` would be cleaner.
 
-## Session before (2026-12-18): twenty explorations of this repo and sap, by a swarm (`8fc9`)
+## Earlier (2026-12-18): twenty explorations of this repo and sap, by a swarm (`8fc9`)
 
 - **`docs/explorations/`** is new: 20 artifacts, one method and one
   concept each (plain-language, by-hand vectors, runnable minimum,
