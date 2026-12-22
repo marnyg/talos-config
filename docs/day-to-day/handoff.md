@@ -20,6 +20,11 @@
 ### Loose threads
 
 - ADR-0055 accepted by the owner; invariant 5 amended to match.
+- **`RELAY_GATE` is back to `observe`**: the deploy of `de0f133` locked
+  `marius-mac` out. It slept through the cold window (`relayColdWindow`,
+  5 min), and a refused member cannot beat, so it never becomes
+  witnessed. Needed before `enforce`: a way in over HTTPS, e.g. the
+  member posts its cert chain and the hub admits what verifies.
 - Direct throughput is unmeasured: the remote network was down to 1-2
   Mbps by the time the path was up. The house also refuses outbound :853.
 - A mesh connection carries about 100 streams at once; flow 101 to the
