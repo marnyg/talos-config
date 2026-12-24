@@ -1,0 +1,294 @@
+# Paperless-ngx: the document archive. Scans and PDFs go in (web upload,
+# the mobile apps' API, the consume folder), come out OCRed, indexed and
+# tagged. One pod runs upstream's whole process tree under s6 — web
+# server, Celery worker, scheduler, consume-folder watcher — beside the
+# Valkey broker the worker's queue needs.
+#
+# State: ONE Longhorn volume (ADR-0029) holds `data/` (db.sqlite3, the
+# search index, the classifier model) and `media/` (originals, archive
+# PDFs, thumbnails). One volume and not two so a snapshot — and so the
+# nightly Tigris backup (ADR-0044) — catches the database and the files
+# it points at in the same instant. All of it is data plane (invariant
+# 2's exception) and none of it is re-derivable: these are the only
+# copies of the documents once the paper is gone.
+#
+# SQLite, though upstream recommends PostgreSQL for new installs: one
+# owner, one task worker, so the single-writer limit is not met, and a
+# second stateful service would be a second thing to back up in step
+# with the files. Moving later is `document_exporter` → a fresh
+# instance → `document_importer`, not an in-place switch.
+#
+# The broker is a second container, not a Deployment of its own: it
+# holds nothing worth keeping (queued tasks; an upload in flight when
+# the pod dies is lost with /tmp anyway), it shares the web pod's life,
+# and bound to 127.0.0.1 it is unreachable from any other pod — there
+# is no NetworkPolicy on this CNI, and Valkey has no password here.
+#
+# HTTPS: the name is https like Vaultwarden's. The wire is plain HTTP
+# from the gateway inward (ADR-0009 pattern); TLS terminates on the
+# device (ADR-0033, meshtls) and the gateway + ingress-nginx forward
+# X-Forwarded-Proto: https, which PAPERLESS_PROXY_SSL_HEADER lets
+# Django believe (the only callers are nginx and probes; a pod lying
+# about the scheme gains nothing). PAPERLESS_URL also narrows the
+# accepted Host to that one name, which is why the probes below and
+# gatus send it.
+#
+# Identity: the Vaultwarden posture — the SIWE bridge gates
+# reachability on the Ingress (group admins, ingress.yaml), Paperless'
+# own login gates the archive. The first visit creates the superuser
+# (v3 prompts for it while no user exists); nothing is seeded from a
+# Secret. Not wired: Remote-User on X-Mesh-Name (that is a device, and
+# each device would become its own Paperless user with its own
+# documents) and OIDC against the bridge (the person gate; the right
+# next step if a second person ever gets an account).
+#
+# OCR language: Norwegian + English. The image ships eng/deu/fra/ita/
+# spa and installs anything else with apt at start, as root — which
+# upstream says cannot be combined with a rootless container. So the
+# `tessdata` init container builds the language directory instead: the
+# image's own files plus nor.traineddata (tessdata_fast, pinned by
+# commit and sha256, cached on the volume so a restart does not depend
+# on GitHub), into an emptyDir that TESSDATA_PREFIX points tesseract
+# at. A new language = one more line in that script and in
+# PAPERLESS_OCR_LANGUAGE.
+#
+# Non-root: upstream supports starting directly as an arbitrary uid
+# (no USERMAP_*); 1000 is the image's `paperless` user. Read-only root
+# with S6_READ_ONLY_ROOT; s6 keeps its state in /run, Paperless its
+# scratch in /tmp, fontconfig its cache in /var/cache/fontconfig (the
+# directory upstream makes world-writable for exactly this; without it
+# every font lookup logs "No writable cache directories"). init-folders
+# warns at start that the mount roots are "not owned by current user":
+# they are root:1000 setgid from fsGroup, and writable. enableServiceLinks is off because a Service named
+# `paperless` makes kubelet inject PAPERLESS_PORT=tcp://<ip>:8000,
+# which the web server reads as its port.
+#
+# Not here: Tika + Gotenberg (Office documents and .eml; PDFs and
+# images need neither), mail fetching, and a consume folder anyone can
+# reach — `consume/` is an emptyDir until an ingestion path is chosen
+# (a Syncthing folder or the files/ share are the candidates).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: paperless
+  namespace: paperless
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  # Pins the claim to the volume provisioned 2026-12-24: the class is
+  # Retain, so a claim recreated without this would bind a fresh empty
+  # volume and leave the archive behind as a Released PV.
+  volumeName: pvc-d3f57c10-b1c0-47a9-bb9b-a87d3ba34163
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paperless
+  namespace: paperless
+spec:
+  replicas: 1
+  # RWO volume + sqlite: no rolling update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: paperless
+  template:
+    metadata:
+      labels:
+        app: paperless
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: tessdata
+          image: ghcr.io/paperless-ngx/paperless-ngx:3.6.3@sha256:51992fd0d2b070a52c55b389025ee13d80991f05828f3c07b360e15d6a58b517
+          command:
+            - /bin/sh
+            - -ceu
+            - |
+              # The whole directory, not just *.traineddata: OCRmyPDF
+              # drives tesseract through configs/ and tessconfigs/
+              # (hocr, txt, pdf) and pdf.ttf, all found under
+              # TESSDATA_PREFIX.
+              cp -r /usr/share/tesseract-ocr/5/tessdata/. /tessdata/
+              # <lang> <sha256>, from tessdata_fast at the commit below.
+              rev=65727574dfcd264acbb0c3e07860e4e9e9b22185
+              while read -r lang sum; do
+                f=/cache/$lang.traineddata
+                if ! echo "$sum  $f" | sha256sum -c - >/dev/null 2>&1; then
+                  echo "fetching $lang.traineddata"
+                  curl -fsSL -o "$f.part" "https://github.com/tesseract-ocr/tessdata_fast/raw/$rev/$lang.traineddata"
+                  echo "$sum  $f.part" | sha256sum -c -
+                  mv "$f.part" "$f"
+                fi
+                cp "$f" /tessdata/
+              done <<'LANGS'
+              nor 0451eb4f8049ae78196806bf878a389a2f40f1386fe038568cf4441226ba6ef2
+              LANGS
+              ls /tessdata
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /cache
+              subPath: tessdata
+            - name: tessdata
+              mountPath: /tessdata
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      containers:
+        - name: paperless
+          # Pinned by digest; the 3.6.3 tag (== latest) resolved on
+          # 2026-12-24. The init container above runs the same image.
+          image: ghcr.io/paperless-ngx/paperless-ngx:3.6.3@sha256:51992fd0d2b070a52c55b389025ee13d80991f05828f3c07b360e15d6a58b517
+          env:
+            - name: PAPERLESS_URL
+              value: https://paperless.gw.mesh.internal
+            - name: PAPERLESS_PROXY_SSL_HEADER
+              value: '["HTTP_X_FORWARDED_PROTO", "https"]'
+            - name: PAPERLESS_PORT
+              value: "8000"
+            - name: PAPERLESS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: paperless-secret-key
+                  key: secret-key
+            - name: PAPERLESS_DBENGINE
+              value: sqlite
+            - name: PAPERLESS_REDIS
+              value: redis://127.0.0.1:6379
+            - name: PAPERLESS_TIME_ZONE
+              value: Europe/Oslo
+            - name: PAPERLESS_OCR_LANGUAGE
+              value: nor+eng
+            - name: TESSDATA_PREFIX
+              value: /tessdata
+            - name: S6_READ_ONLY_ROOT
+              value: "1"
+          ports:
+            - containerPort: 8000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /usr/src/paperless/data
+              subPath: data
+            - name: data
+              mountPath: /usr/src/paperless/media
+              subPath: media
+            - name: consume
+              mountPath: /usr/src/paperless/consume
+            - name: export
+              mountPath: /usr/src/paperless/export
+            - name: tessdata
+              mountPath: /tessdata
+              readOnly: true
+            - name: run
+              mountPath: /run
+            - name: tmp
+              mountPath: /tmp
+            - name: fontconfig
+              mountPath: /var/cache/fontconfig
+          # The first start migrates an empty database and builds the
+          # index before the web server listens; give it ten minutes.
+          startupProbe:
+            httpGet:
+              path: /accounts/login/
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: paperless.gw.mesh.internal
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /accounts/login/
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: paperless.gw.mesh.internal
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 768Mi
+            limits:
+              memory: 3Gi
+        - name: broker
+          # Pinned by digest; the 9.2.2-alpine tag (== 9-alpine)
+          # resolved on 2026-12-24. No persistence: see the header.
+          image: docker.io/valkey/valkey:9.2.2-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+          args:
+            - valkey-server
+            - --bind
+            - 127.0.0.1
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: broker
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: paperless
+        - name: consume
+          emptyDir: {}
+        - name: export
+          emptyDir: {}
+        - name: tessdata
+          emptyDir: {}
+        - name: run
+          emptyDir:
+            medium: Memory
+        - name: tmp
+          emptyDir: {}
+        - name: fontconfig
+          emptyDir: {}
+        - name: broker
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless
+  namespace: paperless
+spec:
+  selector:
+    app: paperless
+  ports:
+    - port: 8000
+      targetPort: 8000

@@ -130,6 +130,9 @@ spec:
           - {name: homeassistant}
           - {name: vaultwarden}
           - {name: actual}
+          # Paperless-ngx (htov): paperless.gw.mesh.internal — the
+          # document archive, OCR in Norwegian + English.
+          - {name: paperless}
           - {name: workouts}
           # Task app (epic 3vp0): tasks.gw.mesh.internal.
           - {name: tasks}

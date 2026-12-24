@@ -1,0 +1,6 @@
+# `paperless`: the Paperless-ngx document archive. Only Paperless lives
+# here. Inherits the cluster-wide PSS restricted default.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: paperless

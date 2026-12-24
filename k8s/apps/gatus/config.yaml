@@ -151,6 +151,16 @@ data:
         interval: 60s
         conditions: ["[STATUS] == 200"]
         alerts: [{type: ntfy}]
+      # Paperless answers 400 to any Host but its own name
+      # (PAPERLESS_URL in paperless/deployment.yaml).
+      - name: paperless
+        group: apps
+        url: http://paperless.paperless.svc:8000/accounts/login/
+        headers:
+          Host: paperless.gw.mesh.internal
+        interval: 60s
+        conditions: ["[STATUS] == 200"]
+        alerts: [{type: ntfy}]
       - name: homeassistant
         group: apps
         url: http://homeassistant.homeassistant.svc:8123/manifest.json

@@ -1,0 +1,41 @@
+# paperless.gw.mesh.internal, behind the group gate like Vaultwarden and
+# Actual (k8s/apps/media/ingress.yaml explains the mechanism). The web
+# app and the mobile apps (plain REST clients of /api/) all go through
+# the device's tunnel and carry the gateway-signed X-Mesh-Token, so a
+# non-member device never sees the login page. Paperless' own login is
+# the second gate (deployment.yaml).
+#
+# The UI holds one WebSocket (/ws/status/, live consumption progress);
+# ingress-nginx upgrades it without an annotation. The body cap is for
+# uploads: a scanned multi-page PDF at 300 dpi runs to tens of MB, and
+# nginx's default 1m would refuse nearly every real document.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: paperless
+  namespace: paperless
+  annotations:
+    # Dashboard tile; https like the other apps that hold a login
+    # (deployment.yaml).
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: Paperless
+    gethomepage.dev/group: Apps
+    gethomepage.dev/icon: paperless-ngx.png
+    gethomepage.dev/description: documents
+    gethomepage.dev/href: https://paperless.gw.mesh.internal
+    gethomepage.dev/pod-selector: app=paperless
+    gethomepage.dev/weight: "35"
+    nginx.ingress.kubernetes.io/proxy-body-size: 256m
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: paperless.gw.mesh.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: paperless
+                port:
+                  number: 8000

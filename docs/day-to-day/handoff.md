@@ -3,7 +3,44 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-22): one dead peer froze the mesh; the way to direct remote paths (ADR-0055)
+## Last session (2026-12-24): Paperless-ngx at `paperless.gw.mesh.internal` (`htov`)
+
+- **Live.** `k8s/apps/paperless/`: upstream image 3.6.3 rootless (uid
+  1000, read-only root) with a Valkey broker as a second container on
+  127.0.0.1; SQLite + media on one `longhorn-encrypted` volume (10 Gi,
+  in the nightly backup group); admins gate + Paperless' own login;
+  Gatus row, homepage tile. The header of `deployment.yaml` carries
+  every why.
+- **Norwegian OCR without root**: upstream installs extra languages
+  with apt as root; here an init container builds `TESSDATA_PREFIX`
+  from the image's tessdata plus a pinned `nor.traineddata` cached on
+  the volume. It must copy the whole directory — OCRmyPDF needs
+  `configs/`, `tessconfigs/` and `pdf.ttf` there, not only the
+  `.traineddata` files (the first try failed every document with
+  `TesseractConfigError`).
+- **Verified**: a Norwegian test invoice through the consume folder →
+  worker → OCR → archive PDF, æøå intact (then deleted, sanity check
+  clean); login page over the real gateway on https and http; 401
+  without a token.
+
+### Loose threads
+
+- **This checkout's `main` had diverged before the session and still
+  has**: local `b530c8c` (2026-12-23, an ADR-0055 "ledger of signed
+  decisions", unpushed) against GitHub's eight commits of 2026-12-22,
+  which carry a *different* ADR-0055 (remote members) and ADR-0056.
+  `handoff.md` conflicts; `invariants.md` merges but would then cite
+  ADR-0055 for two decisions. The Paperless commit went onto GitHub's
+  `main` from a side worktree; `b530c8c` was left alone — the owner
+  picks the number.
+- No account yet: the first visit creates the superuser.
+- No way in but web upload and the API: `consume/` is an emptyDir until
+  an ingestion path is chosen (a Syncthing folder, the `files/` share,
+  mail). No Tika/Gotenberg, so no Office documents or `.eml`.
+- The volume's first Tigris backup is tonight's run (03:45); Sunday's
+  `backup-verify` is the first restore test of it.
+
+## Session before (2026-12-22): one dead peer froze the mesh; the way to direct remote paths (ADR-0055)
 
 - **Fixed, live on `beelink` and `nixos`** (the Mac and phone still run
   the old daemon): `meshtun.Pool` dialed under its lock,

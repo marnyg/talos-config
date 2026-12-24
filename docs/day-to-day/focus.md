@@ -124,6 +124,12 @@ Assistant), are what remain. A personal workload riding the cluster,
 not a goal — though it is the first thing here that asks the parent
 for sessions on its own.
 
+**Detour 2026-12-24, done:** Paperless-ngx (`htov`) at
+`paperless.gw.mesh.internal` — the document archive, OCR in Norwegian
++ English, Vaultwarden posture (admins gate + its own login), SQLite
+and the files on one encrypted, backed-up volume. First account and a
+way in for scans (consume folder, phone app) remain.
+
 **Opened 2026-11-28:** the protocol network as its own public surface
 (spike `k7sd`, ADR-0051 Proposed) — `iroh-relay` + `cmd/lighthouse`
 in their own fly app, off the hub and off the cluster, so an agent can
