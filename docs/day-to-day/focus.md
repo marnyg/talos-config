@@ -130,6 +130,11 @@ for sessions on its own.
 and the files on one encrypted, backed-up volume. First account and a
 way in for scans (consume folder, phone app) remain.
 
+**Detour 2026-12-30, done:** YT Zero at `yt.gw.mesh.internal` —
+YouTube subscriptions as an inbox, upstream image, admins gate.
+Switching on its own login and subscribing to channels remain. A
+personal workload riding the cluster, not a goal.
+
 **Opened 2026-11-28:** the protocol network as its own public surface
 (spike `k7sd`, ADR-0051 Proposed) — `iroh-relay` + `cmd/lighthouse`
 in their own fly app, off the hub and off the cluster, so an agent can

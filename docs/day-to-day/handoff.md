@@ -3,7 +3,31 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-24): Paperless-ngx at `paperless.gw.mesh.internal` (`htov`)
+## Last session (2026-12-30): YT Zero at `yt.gw.mesh.internal`
+
+- **Live** (`6a474a5`). `k8s/apps/ytzero/`: upstream image 2026.12.13
+  by digest (github.com/Pelski/ytzero), uid 1000 on a read-only root,
+  sqlite on one `longhorn-encrypted` volume (10 Gi, nightly backup
+  group), admins gate, Gatus row, homepage tile under Media. The
+  header of `deployment.yaml` carries every why.
+- **Verified** from `beelink` over the real gateway: `/api/health` 200
+  on http and https about 5 min after the push, the page loads.
+
+### Loose threads
+
+- **The app has no login yet**: `/api/auth/status` answers
+  `method: none`, and the Service is reachable from any pod. Settings
+  → Authentication → "Shared login + profiles" on the first visit.
+- The yt-dlp plugin (downloads, direct streams) is off by the owner's
+  choice and unverified on the read-only root. Before switching it on:
+  a `longhorn-bulk-encrypted` volume for `/data/downloads`, and a look
+  at the self-updating `/data/bin/yt-dlp` (the one executable the
+  digest does not pin).
+- The TV (`media` group) gets 403 by design; accepted for now.
+- Upstream releases several times a week; the pin ages fast.
+- No bead: this clone has no database, and the owner declined one.
+
+## Session before (2026-12-24): Paperless-ngx at `paperless.gw.mesh.internal` (`htov`)
 
 - **Live.** `k8s/apps/paperless/`: upstream image 3.6.3 rootless (uid
   1000, read-only root) with a Valkey broker as a second container on
