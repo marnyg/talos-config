@@ -1,0 +1,7 @@
+# `freshrss`: the self-hosted feed reader. Only FreshRSS lives here.
+# No PSS label: the cluster default applies (enforce baseline, warn and
+# audit restricted), and the pod meets restricted.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: freshrss

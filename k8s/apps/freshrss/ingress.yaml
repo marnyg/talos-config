@@ -1,0 +1,45 @@
+# rss.gw.mesh.internal, behind the group gate like Vaultwarden and the
+# *arr apps (admins, the controller's global-auth-url;
+# k8s/apps/media/ingress.yaml explains the mechanism): a device outside
+# `admins` never reaches the page. FreshRSS' own login is the second
+# gate (deployment.yaml).
+#
+# Reader apps (Google Reader API on /api/greader.php, Fever on
+# /api/fever.php) come through the same name and the same gate: they
+# run on a member device, whose tunnel carries the gateway-signed
+# X-Mesh-Token for them. Both APIs are plain request/response; no
+# WebSocket, nothing long-held.
+#
+# The body cap matches the 32M upload limit the pod gives PHP (an OPML
+# or a ZIP export being imported).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: freshrss
+  namespace: freshrss
+  annotations:
+    # Dashboard tile; https because the page installs as an app and
+    # its login should not cross the device in the clear
+    # (deployment.yaml).
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: FreshRSS
+    gethomepage.dev/group: Apps
+    gethomepage.dev/icon: freshrss.png
+    gethomepage.dev/description: feeds
+    gethomepage.dev/href: https://rss.gw.mesh.internal
+    gethomepage.dev/pod-selector: app=freshrss
+    gethomepage.dev/weight: "36"
+    nginx.ingress.kubernetes.io/proxy-body-size: 32m
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: rss.gw.mesh.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: freshrss
+                port:
+                  number: 80

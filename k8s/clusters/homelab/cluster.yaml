@@ -160,6 +160,9 @@ spec:
           # twitchsen: twitch.gw.mesh.internal — Twitch streams and chat
           # without the Twitch page; the video is relayed by the pod.
           - {name: twitchsen}
+          # FreshRSS (f3tr): rss.gw.mesh.internal — the feed reader; the
+          # pod polls the feeds, reader apps sync over its API.
+          - {name: freshrss}
           - {name: nvidia-device-plugin}
           - {name: comfyui}
           - {name: nix-cache}

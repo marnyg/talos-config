@@ -1,0 +1,229 @@
+# FreshRSS (github.com/FreshRSS/FreshRSS, AGPL): a feed aggregator. The
+# pod polls the feeds one subscribes to and keeps the articles and
+# their read/starred state; the page, and reader apps over its Google
+# Reader and Fever APIs, show them. One pod, one Longhorn volume
+# (ADR-0029) under /var/www/FreshRSS/data: `config.php`, one directory
+# per user with its sqlite file, the favicon and feed caches, the
+# login tokens. All of it is data plane (invariant 2's exception); the
+# volume is in the nightly backup like every `longhorn-encrypted` one.
+# Losing it loses the subscriptions and the read state, not the
+# articles' sources — an OPML export is the portable copy of the list.
+#
+# sqlite, one file per user: one replica, Recreate. Upstream also
+# speaks PostgreSQL and MySQL; one reader does not need a second
+# stateful service.
+#
+# TWO CONTAINERS, ONE IMAGE. Upstream refreshes feeds from a cron
+# daemon inside the container (CRON_MIN), which needs root. Here
+# `refresh` is that cron job as a loop: the same
+# app/actualize_script.php every 30 min, as the same uid, on the same
+# volume. The script only fetches the feeds whose own interval has
+# passed (one hour by default, per feed in the UI), so the loop's
+# period is the finest interval a feed can have, not a load knob.
+# Without it nothing refreshes unless a page is open.
+#
+# Non-root on a read-only root: the image's entrypoint runs as root
+# (it edits php.ini and the Apache site, chowns the data, installs the
+# crontab), so both containers bypass it and do what is left of it
+# themselves:
+#   - port 80 as uid 33 (`www-data`): the pod lowers
+#     net.ipv4.ip_unprivileged_port_start (a namespaced sysctl that
+#     baseline and restricted PSS allow) instead of rewriting the
+#     image's `Listen 80`;
+#   - the php.ini edits become `-c php_admin_value …` on Apache's
+#     command line: the timezone, the 32M upload limits, and session
+#     garbage collection, which Debian leaves to the cron job that is
+#     not running;
+#   - cli/prepare.php lays the skeleton out on an empty volume;
+#     fsGroup does the chown.
+# Writable besides the volume: /tmp, Apache's pid directory and PHP's
+# session directory, all emptyDirs — a restart ends the sessions, and
+# "keep me logged in" survives it (its tokens are on the volume).
+# Checked 2026-12-30 (podman, uid 33, all capabilities dropped,
+# read-only root, empty data directory, the mounts below): the
+# installer's checks all pass, install + first user + a feed refresh
+# from the second process work, ~30 MiB resident idle.
+#
+# HTTPS: the name is https like Vaultwarden's. The wire is plain HTTP
+# from the gateway inward (ADR-0009 pattern); TLS terminates on the
+# device (ADR-0033, meshtls). The installer writes the address it is
+# reached at (X-Forwarded-Proto/-Host, which the gateway and
+# ingress-nginx send) into config.php as `base_url`, so run it at
+# https://rss.gw.mesh.internal. WebSub (push from a feed's hub) stays
+# off by itself: the installer enables it only for a public address,
+# and no hub can call back into the mesh. Feeds are polled.
+#
+# Identity: the Vaultwarden posture — the SIWE bridge gates
+# reachability on the Ingress (group admins, ingress.yaml), FreshRSS'
+# own login gates the feeds. THE FIRST VISIT IS THE INSTALLER: it
+# creates the config and the first (admin) user; nothing is seeded
+# from a Secret. Until it has run, whoever reaches the Service — any
+# pod, the sandboxed agent included — can run it, so run it right
+# after the first sync: database SQLite, authentication "Web form".
+# Do NOT pick "HTTP" authentication: it expects the web server or a
+# proxy in front to name the user, neither does here, and the page is
+# then a login with no way in (checked; the way back is
+# `php cli/reconfigure.php --auth-type form` in the pod). OIDC against
+# the bridge is possible (the image carries mod_auth_openidc,
+# OIDC_ENABLED) but is switched on by the entrypoint this pod skips;
+# not wired. Reader apps need Settings → Authentication → "Allow API
+# access" and an API password in the profile, separate from the
+# login's.
+#
+# Not here: third-party extensions. They are PHP dropped into
+# /var/www/FreshRSS/extensions, which is the read-only image; giving
+# that path a volume puts code the digest below does not pin in front
+# of the login.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: freshrss
+  namespace: freshrss
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: freshrss
+  namespace: freshrss
+spec:
+  replicas: 1
+  # RWO volume + sqlite: no rolling update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: freshrss
+  template:
+    metadata:
+      labels:
+        app: freshrss
+    spec:
+      # A Service named `freshrss` would inject FRESHRSS_PORT and its
+      # kin beside the FRESHRSS_* variables the app reads.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 33
+        runAsGroup: 33
+        fsGroup: 33
+        seccompProfile:
+          type: RuntimeDefault
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
+      containers:
+        - name: freshrss
+          # The Debian image (upstream's default); pinned by digest,
+          # the 1.31.1 tag's index resolved on 2026-12-30.
+          image: docker.io/freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43
+          # What Docker/entrypoint.sh and the image's CMD do, minus
+          # the parts that need root (header).
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              php -f ./cli/prepare.php >/dev/null
+              . /etc/apache2/envvars
+              exec apache2 -D FOREGROUND \
+                -c "php_admin_value date.timezone $TZ" \
+                -c "php_admin_value upload_max_filesize 32M" \
+                -c "php_admin_value post_max_size 32M" \
+                -c "php_admin_value session.gc_probability 1" \
+                -c "php_admin_flag session.upload_progress.enabled off"
+          env:
+            - name: TZ
+              value: Europe/Oslo
+          ports:
+            - containerPort: 80
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/www/FreshRSS/data
+            - name: tmp
+              mountPath: /tmp
+            - name: apache-run
+              mountPath: /run/apache2
+            - name: sessions
+              mountPath: /var/lib/php/sessions
+          # Upstream's own health check (cli/health.php) asks this
+          # page; it answers before and after the installer has run.
+          readinessProbe:
+            httpGet:
+              path: /api/
+              port: 80
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+        - name: refresh
+          image: docker.io/freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43
+          # Waits for the installer (no config.php, nothing to do).
+          # The sleep is in the background so TERM ends the pod at
+          # once instead of after the grace period.
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              trap 'exit 0' TERM INT
+              while :; do
+                if [ -f data/config.php ]; then
+                  php -d date.timezone="$TZ" ./app/actualize_script.php
+                fi
+                sleep 1800 &
+                wait $!
+              done
+          env:
+            - name: TZ
+              value: Europe/Oslo
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/www/FreshRSS/data
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: freshrss
+        - name: tmp
+          emptyDir: {}
+        - name: apache-run
+          emptyDir: {}
+        - name: sessions
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: freshrss
+  namespace: freshrss
+spec:
+  selector:
+    app: freshrss
+  ports:
+    - port: 80
+      targetPort: 80

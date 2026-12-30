@@ -215,6 +215,13 @@ data:
         interval: 60s
         conditions: ["[STATUS] == 200"]
         alerts: [{type: ntfy}]
+      # The page upstream's own health check asks (cli/health.php).
+      - name: freshrss
+        group: apps
+        url: http://freshrss.freshrss.svc/api/
+        interval: 60s
+        conditions: ["[STATUS] == 200"]
+        alerts: [{type: ntfy}]
       # Not "is the pod up" but "does the capturer need the owner":
       # 503 when the bank refused the refresh token, when the yearly
       # BankID login has under 14 days left, or when no run completed in
