@@ -3,7 +3,46 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-30, later): twitchsen at `twitch.gw.mesh.internal` (`ptsz`)
+## Last session (2026-12-30, evening): FreshRSS at `rss.gw.mesh.internal` (`f3tr`)
+
+- **Live** (`85c8109`). `k8s/apps/freshrss/`: the feed reader
+  (github.com/FreshRSS/FreshRSS 1.31.1), upstream's Debian image by
+  digest, uid 33 on a read-only root with the image's root entrypoint
+  bypassed, sqlite on one `longhorn-encrypted` volume (5 Gi, nightly
+  backup group, claim pinned), admins gate, Gatus row, homepage tile
+  under Apps. A second container, `refresh`, is upstream's cron job as
+  a loop (every 30 min). The header of `deployment.yaml` carries every
+  why.
+- **Verified** from the desktop over the real gateway: `/api/` 200 on
+  http and https about 4 min after the push, `/i/` shows the
+  installer; a request with no token gets 401 at the ingress; the
+  volume is encrypted, healthy and in the backup group. Before the
+  push, under podman with the pod's constraints: the installer's
+  checks, install + user + a feed refresh from the second process.
+- Committed on a branch off `github/main` in a worktree
+  (`/tmp/talos-freshrss`, branch `freshrss`) and pushed to GitHub
+  only, like the two sessions below: this checkout's `main` is still
+  the diverged one (`c4vu`). Nothing went to Forgejo.
+
+### Loose threads
+
+- **The installer has not been run**: until it has, any pod that
+  reaches the Service can run it and become the admin. Open
+  https://rss.gw.mesh.internal (the address is written into the config
+  from that request), SQLite, "Web form" authentication.
+- Reader apps: Settings → Authentication → "Allow API access", then
+  an API password in the profile. Not switched on.
+- `refresh` checks for the config once per pass, so the first
+  background refresh comes up to 30 min after the installer; adding a
+  feed in the page fetches it at once.
+- No third-party extensions (read-only image); OIDC against the
+  bridge not wired (the entrypoint that enables it is the one
+  bypassed).
+- A new version is a new tag and digest by hand, and a re-read of
+  upstream's `Docker/entrypoint.sh` for anything new the pod's own
+  start-up must mirror.
+
+## Earlier the same day (2026-12-30, later): twitchsen at `twitch.gw.mesh.internal` (`ptsz`)
 
 - **Live** (`8fbb03b`). `k8s/apps/twitchsen/`: a Twitch player without
   the Twitch page (github.com/zachvlat/twitchsen 1.7.1), upstream image

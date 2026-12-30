@@ -140,6 +140,12 @@ personal workload riding the cluster, not a goal.
 page, upstream image, the admins gate as its only login, the video
 relayed by the pod. Following channels remains. Likewise not a goal.
 
+**Detour 2026-12-30, done:** FreshRSS (`f3tr`) at
+`rss.gw.mesh.internal` — the feed reader, upstream image non-root,
+Vaultwarden posture, sqlite on an encrypted, backed-up volume. Running
+its installer (the first account) and subscribing remain. Likewise not
+a goal.
+
 **Opened 2026-11-28:** the protocol network as its own public surface
 (spike `k7sd`, ADR-0051 Proposed) — `iroh-relay` + `cmd/lighthouse`
 in their own fly app, off the hub and off the cluster, so an agent can

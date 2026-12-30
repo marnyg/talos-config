@@ -84,6 +84,10 @@ metadata:
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: longhorn-encrypted
+  # Pins the claim to the volume provisioned 2026-12-30: the class is
+  # Retain, so a claim recreated without this would bind a fresh empty
+  # volume and leave the feeds behind as a Released PV.
+  volumeName: pvc-fe50a9c0-6c05-4c9c-a453-09d6be6c3977
   resources:
     requests:
       storage: 5Gi
