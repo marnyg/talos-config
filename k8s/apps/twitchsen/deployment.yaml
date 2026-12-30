@@ -1,0 +1,137 @@
+# twitchsen (github.com/zachvlat/twitchsen, 1.7.1): a Twitch player
+# with no Twitch page around it — a followed-channels list, the stream
+# in a plain <video>, read-only chat. One node process:
+#
+# - `/api/stream/<channel>` spawns streamlink to resolve the channel's
+#   HLS playlist;
+# - `/api/hls` relays playlists and segments, so VIDEO BYTES GO THROUGH
+#   THIS POD (device → gateway → pod → Twitch's CDN), 3-8 Mbit/s per
+#   viewer by upstream's figure. On the LAN that is a direct path; a
+#   remote device pulls it through the hub's relay like Jellyfin does.
+#   The relay only fetches https://*.ttvnw.net (server.js,
+#   isAllowedHost), so it is not an open proxy for whoever reaches the
+#   Service;
+# - follows and custom CSS themes in sqlite (`node:sqlite`) under
+#   /app/backend/db — the one volume. Data plane (invariant 2's
+#   exception), in the nightly backup like every `longhorn-encrypted`
+#   volume. 1 Gi is the floor, the file is kilobytes.
+#
+# What still leaves the device, not the pod: chat is the browser's own
+# anonymous WebSocket to irc-ws.chat.twitch.tv, emote images come from
+# the Twitch/7TV/BTTV/FFZ CDNs, and index.html loads hls.js from
+# cdn.jsdelivr.net (version-tagged, no integrity hash) — without that
+# CDN there is no player. What leaves the pod besides Twitch: live
+# status of the followed channels is asked of api.ivr.fi
+# (LIVE_STATUS=off stops it and the online/offline split with it).
+#
+# Identity: the app has NO login and no setting for one. The group gate
+# on the Ingress (admins, ingress.yaml) is the only gate, and the
+# Service is reachable from any pod, the sandboxed agent included: what
+# that exposes is the follows list (read/write) and the themes, whose
+# CSS the page applies as written. Accepted for a list of channel
+# names; it is the reason nothing else should be put behind this app.
+#
+# sqlite means one process: one replica, Recreate.
+#
+# Non-root: the image has no USER and would run as root; its base is
+# node:alpine, so uid 1000 (`node`). Checked 2026-12-30 (podman, uid
+# 1000, all capabilities dropped, read-only root, empty volume, HOME
+# and /tmp as below): listens at once, / 200, a follow is written and
+# read back, streamlink runs (an offline channel answers 404 "stream
+# not found"), 31 MiB resident idle. NOT checked there: a live stream
+# played end to end.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: twitchsen
+  namespace: twitchsen
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: twitchsen
+  namespace: twitchsen
+spec:
+  replicas: 1
+  # RWO volume + sqlite: no rolling update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: twitchsen
+  template:
+    metadata:
+      labels:
+        app: twitchsen
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: twitchsen
+          # Pinned by digest: upstream publishes `latest` only (pushed
+          # 2026-11-02, resolved 2026-12-30; its server.js is the
+          # repo's at e95bc57). A new version is a new digest here.
+          image: docker.io/zatsando/twitchsen@sha256:728a892834532294d54a0ec219bd47ab6e8ad08802cf1565641cfc4022923f63
+          env:
+            # PORT=4444, STATIC_PATH=/app and the db path are the
+            # image's defaults.
+            # /root in the image; streamlink caches under it.
+            - name: HOME
+              value: /tmp
+          ports:
+            - containerPort: 4444
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/db
+            - name: tmp
+              mountPath: /tmp
+          # The app has no health route; / is the static page.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 4444
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            # Room for a few relayed streams plus a streamlink (python)
+            # per channel being resolved.
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: twitchsen
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: twitchsen
+  namespace: twitchsen
+spec:
+  selector:
+    app: twitchsen
+  ports:
+    - port: 4444
+      targetPort: 4444

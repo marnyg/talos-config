@@ -1,0 +1,40 @@
+# twitch.gw.mesh.internal, behind the group gate like the *arr apps
+# (admins, the controller's global-auth-url;
+# k8s/apps/media/ingress.yaml explains the mechanism). The app has no
+# login of its own (deployment.yaml), so this gate is the whole of its
+# authentication.
+#
+# Consequence of the gate: a `media` device (the TV) gets 403 here.
+# Giving it a way in is its own auth-url for another group, not an
+# opt-out.
+#
+# The read timeout: /api/stream/<channel> waits on streamlink for up to
+# 60 s (server.js), which is nginx's default cut-off to the second.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: twitchsen
+  namespace: twitchsen
+  annotations:
+    # Dashboard tile (k8s/apps/homepage/config.yaml explains).
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: Twitch
+    gethomepage.dev/group: Media
+    gethomepage.dev/icon: twitch.png
+    gethomepage.dev/description: streams and chat, no Twitch page
+    gethomepage.dev/pod-selector: app=twitchsen
+    gethomepage.dev/weight: "36"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "90"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: twitch.gw.mesh.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: twitchsen
+                port:
+                  number: 4444

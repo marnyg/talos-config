@@ -157,6 +157,9 @@ spec:
           # YT Zero: yt.gw.mesh.internal — YouTube subscriptions as an
           # inbox, no recommendations.
           - {name: ytzero}
+          # twitchsen: twitch.gw.mesh.internal — Twitch streams and chat
+          # without the Twitch page; the video is relayed by the pod.
+          - {name: twitchsen}
           - {name: nvidia-device-plugin}
           - {name: comfyui}
           - {name: nix-cache}
