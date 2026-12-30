@@ -19,10 +19,10 @@
   volume is encrypted, healthy and in the backup group. Before the
   push, under podman with the pod's constraints: the installer's
   checks, install + user + a feed refresh from the second process.
-- Committed on a branch off `github/main` in a worktree
-  (`/tmp/talos-freshrss`, branch `freshrss`) and pushed to GitHub
-  only, like the two sessions below: this checkout's `main` is still
-  the diverged one (`c4vu`). Nothing went to Forgejo.
+- Committed on a branch off `github/main` in a worktree (removed
+  since) and pushed to GitHub only, like the two sessions below: this
+  checkout's `main` is still the diverged one (`c4vu`). Nothing went
+  to Forgejo.
 
 ### Loose threads
 
