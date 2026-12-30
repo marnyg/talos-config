@@ -1,0 +1,156 @@
+# YT Zero (github.com/Pelski/ytzero, AGPL): YouTube as a chronological
+# inbox of the channels one follows — no Google account, no API key, no
+# recommendations. The server polls each followed channel's public RSS
+# feed and keeps subscriptions, triage state, history, tags and
+# playlists in sqlite; playback is YouTube's own embed in the browser,
+# so video bytes go device → YouTube and never through this pod. One
+# pod, one Longhorn volume under /data: `db/` (the sqlite
+# file), `imgcache/` and `avatars/`, `logs/`, `bin/` (below). All of it
+# is data plane (invariant 2's exception); the volume is in the nightly
+# backup like every `longhorn-encrypted` one.
+#
+# sqlite means one process: one replica, Recreate. Upstream's way past
+# that is Postgres plus a singleton worker (their wiki, "Clustered
+# PostgreSQL deployment"); nothing here needs it.
+#
+# HTTPS: the name is https like Vaultwarden's and Actual's — passkeys
+# and installing the page as an app need a secure context. The wire is
+# plain HTTP from the gateway inward (ADR-0009 pattern), TLS terminates
+# on the device (ADR-0033, meshtls). APP_URL tells the app its origin
+# (WebAuthn, OIDC redirects) instead of deriving it per request.
+#
+# Identity: YT Zero ships with NO login (auth method None: whoever
+# reaches the port picks a profile). The group gate on the Ingress
+# (admins, ingress.yaml) decides which devices reach the page, but the
+# Service is reachable from any pod, the sandboxed agent included — so
+# set Settings → Authentication → "Shared login + profiles" on the
+# first visit (the Vaultwarden/Actual posture: the mesh gates
+# reachability, the app's login gates the data). Lock-out recovery is
+# YTZERO_AUTH_DISABLE=1 for one commit. OIDC against the SIWE bridge is
+# possible (per-person profiles); not wired. Do NOT activate the "Proxy
+# header" method: the app trusts the header from any private address
+# (YTZERO_TRUSTED_PROXIES default), which is every pod in the cluster.
+#
+# Unpinned code on the volume: the image copies its yt-dlp to
+# /data/bin on first start and (YTDLP_AUTO_UPDATE=1, the image's
+# default) lets the app replace it from GitHub — the one executable
+# here that the digest below does not pin. It only runs for the opt-in
+# YT-DLP Integration plugin (downloads, direct streams), which is off
+# by default; downloads would land in /data/downloads on this 10 Gi
+# backed-up volume, so give them a `longhorn-bulk-encrypted` volume of
+# their own before switching the plugin on.
+#
+# Non-root: the image has no USER and would run as root; it is the
+# oven/bun base, so uid 1000 (`bun`). Checked 2026-12-30 (podman, uid
+# 1000, all capabilities dropped, read-only root, empty /data, HOME
+# and /tmp as below): migrates, listens, /api/health 200 in ~4 s,
+# 57 MiB resident, everything written lands under /data. NOT checked:
+# the yt-dlp plugin and its PO-token helper (deno, under
+# /opt/ytzero/bgutil) on a read-only root — if they fail with EROFS,
+# that is where to look.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ytzero
+  namespace: ytzero
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-encrypted
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ytzero
+  namespace: ytzero
+spec:
+  replicas: 1
+  # RWO volume + sqlite: no rolling update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ytzero
+  template:
+    metadata:
+      labels:
+        app: ytzero
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ytzero
+          # Pinned by digest; the 2026.12.13 tag (== latest) resolved
+          # on 2026-12-30. Upstream releases several times a week.
+          image: ghcr.io/pelski/ytzero:2026.12.13@sha256:c4a7d12935c36a521426965e24b7cf281f04780883109540107f309eb39ab6fa
+          env:
+            # Every path (DB_PATH, IMG_CACHE_DIR, LOG_PATH, …) is the
+            # image's default, all under /data.
+            - name: APP_URL
+              value: https://yt.gw.mesh.internal
+            # Fixes the instance timezone (schedules, daily limits,
+            # log rotation); the picker in Settings turns read-only.
+            - name: TZ
+              value: Europe/Oslo
+            # /root in the image; bun, deno and yt-dlp cache under it.
+            - name: HOME
+              value: /tmp
+          ports:
+            - containerPort: 3001
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+          # A schema migration after an image bump runs before the
+          # port opens (5 min of grace).
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3001
+            periodSeconds: 5
+            failureThreshold: 60
+          # 503 when the database cannot be queried.
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3001
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ytzero
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ytzero
+  namespace: ytzero
+spec:
+  selector:
+    app: ytzero
+  ports:
+    - port: 3001
+      targetPort: 3001

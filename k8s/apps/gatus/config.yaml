@@ -203,6 +203,12 @@ data:
         interval: 60s
         conditions: ["[STATUS] == 200"]
         alerts: [{type: ntfy}]
+      - name: ytzero
+        group: apps
+        url: http://ytzero.ytzero.svc:3001/api/health
+        interval: 60s
+        conditions: ["[STATUS] == 200"]
+        alerts: [{type: ntfy}]
       # Not "is the pod up" but "does the capturer need the owner":
       # 503 when the bank refused the refresh token, when the yearly
       # BankID login has under 14 days left, or when no run completed in

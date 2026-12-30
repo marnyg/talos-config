@@ -1,0 +1,6 @@
+# `ytzero`: YT Zero, a self-hosted subscription inbox for YouTube. Only
+# YT Zero lives here. Inherits the cluster-wide PSS restricted default.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ytzero

@@ -154,6 +154,9 @@ spec:
           # Excalidraw (epic oupr): draw.gw.mesh.internal — our build of
           # the client, its store and the collaboration relay.
           - {name: excalidraw}
+          # YT Zero: yt.gw.mesh.internal — YouTube subscriptions as an
+          # inbox, no recommendations.
+          - {name: ytzero}
           - {name: nvidia-device-plugin}
           - {name: comfyui}
           - {name: nix-cache}

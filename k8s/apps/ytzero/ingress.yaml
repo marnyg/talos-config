@@ -1,0 +1,46 @@
+# yt.gw.mesh.internal, behind the group gate like Vaultwarden and the
+# *arr apps (admins, the controller's global-auth-url;
+# k8s/apps/media/ingress.yaml explains the mechanism): a device outside
+# `admins` never reaches the page. YT Zero's own login is the second
+# gate and has to be switched on by hand (deployment.yaml).
+#
+# Consequence of the gate: a `media` device (the TV) gets 403 here, and
+# so do YT Zero's TV apps and Invidious-compatible clients on it. Giving
+# them a way in is its own auth-url for another group, not an opt-out.
+#
+# The read timeout keeps nginx from cutting a long manual channel sync
+# (upstream raises its own idle timeout for it) or a held-open
+# connection at 60 s. The body cap covers a Google Takeout import and a
+# backup restore; 256m is a guess, upstream documents no limit.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ytzero
+  namespace: ytzero
+  annotations:
+    # Dashboard tile; https because passkeys and the installed app
+    # need a secure context (deployment.yaml).
+    gethomepage.dev/enabled: "true"
+    gethomepage.dev/name: YT Zero
+    gethomepage.dev/group: Media
+    gethomepage.dev/icon: youtube.png
+    gethomepage.dev/description: YouTube subscriptions, no feed
+    gethomepage.dev/href: https://yt.gw.mesh.internal
+    gethomepage.dev/pod-selector: app=ytzero
+    gethomepage.dev/weight: "35"
+    nginx.ingress.kubernetes.io/proxy-body-size: 256m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: yt.gw.mesh.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ytzero
+                port:
+                  number: 3001
