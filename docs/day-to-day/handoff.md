@@ -3,7 +3,39 @@
 <!-- "Where we left off." Overwritten at the end of each meaningful session by docs-update.
      Backward-looking. Resets each session. -->
 
-## Last session (2026-12-30): YT Zero at `yt.gw.mesh.internal`
+## Last session (2026-12-30, later): twitchsen at `twitch.gw.mesh.internal` (`ptsz`)
+
+- **Live** (`8fbb03b`). `k8s/apps/twitchsen/`: a Twitch player without
+  the Twitch page (github.com/zachvlat/twitchsen 1.7.1), upstream image
+  by digest, uid 1000 on a read-only root, sqlite (follows, themes) on
+  one `longhorn-encrypted` volume (1 Gi, nightly backup group), admins
+  gate, Gatus row, homepage tile under Media. The header of
+  `deployment.yaml` carries every why.
+- **Verified** from the desktop over the real gateway: the page 200 on
+  http and https, a live channel resolved by streamlink in the pod, its
+  playlist rewritten to the relay and a 1.9 MB MPEG-TS segment fetched
+  through it; a request with no token gets 401 at the ingress. Not
+  watched in a browser.
+- Committed on a branch off `github/main` in a worktree and pushed to
+  GitHub only: this checkout's `main` is still the diverged one
+  (`c4vu`) and gets the commits with that rebase. Nothing went to
+  Forgejo.
+
+### Loose threads
+
+- **The app has no login and no setting for one**: the admins gate is
+  its whole authentication, and the Service is reachable from any pod
+  (follows and theme CSS, read/write). Accepted for a list of channel
+  names.
+- The video is relayed by the pod (3-8 Mbit/s per viewer); a remote
+  device pulls that through the hub's relay.
+- `index.html` loads hls.js from cdn.jsdelivr.net with no integrity
+  hash, and live status asks api.ivr.fi about the followed channels
+  (`LIVE_STATUS=off` stops the latter).
+- Upstream publishes `latest` only; a new version is a new digest by
+  hand. The TV (`media` group) gets 403 by design.
+
+## Earlier the same day (2026-12-30): YT Zero at `yt.gw.mesh.internal`
 
 - **Live** (`6a474a5`). `k8s/apps/ytzero/`: upstream image 2026.12.13
   by digest (github.com/Pelski/ytzero), uid 1000 on a read-only root,
